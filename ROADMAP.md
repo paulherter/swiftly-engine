@@ -13,13 +13,13 @@ Last reviewed: 2026-11-30
 - Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
 - API keys and watch progress that follows you across devices.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
-- Streaming that plays almost anything: direct play, remuxing and hardware-assisted transcoding with subtitles.
 - Built-in media requests with Radarr and Sonarr.
 - Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
 
 ## In progress
 
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
+- Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
 - Storage and library scanner.
 
 ## Done
