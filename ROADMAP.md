@@ -12,19 +12,20 @@ Last reviewed: 2026-11-30
 - Metadata and artwork from online providers and local files, with a way to identify titles by hand.
 - Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
 - API keys and watch progress that follows you across devices.
+- Web interface for browsing, playing and administering the server, with a short guided setup.
 - Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
 
 ## In progress
 
-- Web interface for browsing, playing and administering the server, with a short guided setup. Sign-in, home, library and title pages are built; playback, setup, administration and requests are open.
 - Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in; the web page and Seerr-compatible routes are open.
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
-- Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
+- Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests.
 - Scrub previews (trickplay) generated in the background after each scan, and intro, recap and credits detection (from chapters and from comparing episodes of a season) with skip buttons for Jellyfin-compatible apps.
 - Storage and library scanner.
 
 ## Done
 
+- Subtitles that play everywhere: subtitle files next to a video (`.srt`, `.vtt`, `.ass`) and text tracks inside the file show up in the track list and are sent as WebVTT, extracted once and cached with a size limit. Picture subtitles (PGS, VobSub) stay as they are for direct play and are burned in only when you pick one during a transcode.
 - Smoother seeking and more client routes: byte ranges honour conditional requests, files send a modification date, downloads work for users with permission, display preferences are kept per user and client, and the session and SyncPlay lists answer like Jellyfin. A file's real length now wins over a guessed runtime.
 - Mixed folders: a media folder that holds movies and series side by side is detected automatically and shows both, instead of dropping the movies. Existing libraries are corrected on the next start.
 - Libraries with a few film folders among many series folders are detected as mixed too, and a library read under older naming rules is read again once by itself.
