@@ -30,6 +30,7 @@ Last reviewed: 2026-11-30
 
 ## Done
 
+- Radarr and Sonarr "Connect > Emby/Jellyfin" works with an engine API key: the connection test passes, a new file is picked up by a targeted scan of just its folder within seconds (bursts are merged), and their messages appear in the activity log. Admins create, list and delete API keys on the web admin API too.
 - More Jellyfin apps work without missing screens: item counts, filters, years, studios, people, search hints, user list, library refresh (also for Radarr and Sonarr), scheduled tasks, storage and plugin lists, filtering by person and studio, and chapters in item details. Every request path the Swiftly Player makes is replayed in a test.
 - Moving from Jellyfin without loss: point the server at a copy of your `jellyfin.db` and it brings over users (admin flag, library access, age limit), passwords (checked once at the first sign-in, then stored with a stronger hash), watched marks, play counts, resume positions, favourites, ratings, the "date added" of every title (so Recently Added keeps its order, also after rescans) and the TMDB, TVDB and IMDb ids (which also fixes titles that were matched wrongly). Items are matched by ids first, then by file path, then by name and year. A dry run shows what would happen and which titles were not found; running it twice changes nothing.
 
