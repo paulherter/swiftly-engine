@@ -17,8 +17,10 @@ Last reviewed: 2026-11-30
 
 ## In progress
 
-- Web interface for browsing, playing and administering the server, with a short guided setup. Sign-in, home, library, search, title pages, the watchlist, the requests page and the player (Direct Play, resume, audio, version and subtitle menu; streams for files a browser cannot play start, and audio, subtitle and version switches work on them) are built and run against a real engine; setup and administration are open.
-- Moving from Jellyfin, part 2: avatars and display preferences (need an API key or the config folder), and the same import for Plex and Emby.
+- Collections (box sets) list their members and people have their own page, in the Swiftly API (web pages for both are open); an NFO set name now creates a collection.
+- Web interface for browsing, playing and administering the server, with a short guided setup. Sign-in, home, library, search, title pages, the watchlist, the requests page and the player (Direct Play, resume, audio, version and subtitle menu; streams for files a browser cannot play start, switching tracks on a stream is still open) are built and run against a real engine; setup and administration are open. The admin area is built: overview with what is playing now and requests waiting, libraries with counts and rescan, and people with their limits and devices.
+- Profile pictures: users can set and remove their own picture (Jellyfin-compatible), and the Jellyfin import copies existing ones over.
+- Moving from Jellyfin, part 2: display preferences, and the same import for Plex and Emby.
 - Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in, and Swiftly Player's request screens work against the engine without a Seerr (Seerr-compatible `/api/v1` routes: sign-in, search, discover, title pages, requests, quota, Radarr/Sonarr choices); the web page lists your requests and suggestions and lets you withdraw or send one; the request sheet with season choice is open. A real Seerr next to the engine can be switched on with two settings: signed-in users are then signed in to it automatically, with one Seerr account per user.
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
 - Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests.
@@ -27,6 +29,7 @@ Last reviewed: 2026-11-30
 
 ## Done
 
+- More Jellyfin apps work without missing screens: item counts, filters, years, studios, people, search hints, user list, library refresh (also for Radarr and Sonarr), scheduled tasks, storage and plugin lists, filtering by person and studio, and chapters in item details. Every request path the Swiftly Player makes is replayed in a test.
 - Moving from Jellyfin without loss: point the server at a copy of your `jellyfin.db` and it brings over users (admin flag, library access, age limit), passwords (checked once at the first sign-in, then stored with a stronger hash), watched marks, play counts, resume positions, favourites, ratings, the "date added" of every title (so Recently Added keeps its order, also after rescans) and the TMDB, TVDB and IMDb ids (which also fixes titles that were matched wrongly). Items are matched by ids first, then by file path, then by name and year. A dry run shows what would happen and which titles were not found; running it twice changes nothing.
 
 - Subtitles that play everywhere: subtitle files next to a video (`.srt`, `.vtt`, `.ass`) and text tracks inside the file show up in the track list and are sent as WebVTT, extracted once and cached with a size limit. Picture subtitles (PGS, VobSub) stay as they are for direct play and are burned in only when you pick one during a transcode.
