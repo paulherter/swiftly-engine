@@ -11,13 +11,15 @@ Last reviewed: 2026-11-30
 - Swiftly API as the primary interface: changes-only sync, live library updates over WebSocket, a playback plan in one call and Quick Connect.
 - Jellyfin-compatible API: search and filters for more apps and Seerr, live updates over WebSocket.
 - Metadata and artwork from online providers and local files, with a way to identify titles by hand.
+- Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
+- API keys and watch progress that follows you across devices.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
-- Streaming that plays almost anything: direct play, remuxing and hardware-assisted transcoding with subtitles.
 - Built-in media requests with Radarr and Sonarr.
 - Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
 
 ## In progress
 
+- Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
 - Storage and library scanner.
 
 ## Done
@@ -30,3 +32,4 @@ Last reviewed: 2026-11-30
 - Accounts and keys: API keys, password change that signs out other devices, a PIN for sign-in at home, user and permission management, a device list, live sessions with what is playing, and play statistics kept locally for a year.
 - Reverse proxy support: forwarded client addresses are used only from proxies you list, so home and remote clients are told apart correctly.
 - A home screen call in the Swiftly API: continue watching, next up and the latest items per library.
+- Metadata and artwork: the running server fills titles, plots, genres and cast from NFO files and local images after every scan, adds TMDB with your own key, and serves resized images from a size-limited cache.
