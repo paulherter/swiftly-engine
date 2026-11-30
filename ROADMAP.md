@@ -8,11 +8,9 @@ Last reviewed: 2026-11-30
 ## Planned
 
 - Library scanner that finds your movies and series quickly, keeps their identity when files are renamed or moved, and makes titles searchable within seconds.
-- Fast, compact storage with full-text search and automatic backups before upgrades.
 - Swiftly API as the primary interface: changes-only sync, live library updates over WebSocket, a playback plan in one call and Quick Connect.
-- Jellyfin-compatible API, so existing apps and Seerr connect without changes.
-- Sign-in with passwords, API keys and Quick Connect, plus watch progress that follows you across devices.
-- Metadata and artwork from online providers and local files, with a way to identify titles by hand.
+- Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
+- API keys and watch progress that follows you across devices.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
 - Streaming that plays almost anything: direct play, remuxing and hardware-assisted transcoding with subtitles.
 - Built-in media requests with Radarr and Sonarr.
@@ -20,10 +18,12 @@ Last reviewed: 2026-11-30
 
 ## In progress
 
-- Storage, library scanner and the first API endpoints.
+- Storage and library scanner.
+- Metadata and artwork: NFO files, local images, TMDB with your own key, resized images with cache headers, genres, cast and a manual identify. Wiring into the running server is next.
 
 ## Done
 
 - Project skeleton: workspace, data contracts, test kit and a synthetic test library generator.
 - Security checks in CI (dependency audit, secret redaction).
+- Jellyfin-compatible sign-in (passwords, Quick Connect), library browsing, series and episodes, direct play with seeking and watch progress, so a Jellyfin client can connect and play.
 - File name recognition for movies, series, seasons, extras and music, tested against more than 500 real-world names.
