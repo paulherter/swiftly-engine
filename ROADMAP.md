@@ -27,6 +27,9 @@ Last reviewed: 2026-11-30
 
 - Smoother seeking and more client routes: byte ranges honour conditional requests, files send a modification date, downloads work for users with permission, display preferences are kept per user and client, and the session and SyncPlay lists answer like Jellyfin. A file's real length now wins over a guessed runtime.
 - Mixed folders: a media folder that holds movies and series side by side is detected automatically and shows both, instead of dropping the movies. Existing libraries are corrected on the next start.
+- Libraries with a few film folders among many series folders are detected as mixed too, and a library read under older naming rules is read again once by itself.
+- Counts and lists in /Items always agree: items that disappeared from disk are left out of both.
+- Series whose folder carries the English title of a German show, or an alias, are matched on TMDB; a "no match" from older matching rules is retried automatically. Placeholder episode titles ("Folge 3") fall back to the English title.
 - Online metadata you can see and set: TMDB titles and plots in your language, picked up from the server's time zone or locale (no setting needed; `SWIFTLY_METADATA_LANGUAGE` overrides), with English when a translation is missing, and folder names like `Series - Subtitle` still find their match, a log line with counts after every metadata pass, a health warning when TMDB refuses the key or does not answer, and a clear log line when the key file can not be read.
 - Every video gets a frame-grab picture: files that an interrupted scan never probed, or whose frame grab failed, are picked up again on the next scan, also in folders that did not change.
 - Local artwork and texts: posters, backdrops and season posters from the folders, descriptions from NFO files, clean episode titles, series artwork on episodes, and one entry per series in the latest row. A TMDB key added later fills in everything still missing.
