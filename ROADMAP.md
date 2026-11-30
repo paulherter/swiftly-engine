@@ -13,22 +13,29 @@ Last reviewed: 2026-11-30
 - Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
 - API keys and watch progress that follows you across devices.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
-- Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
+- Docker image for several CPU architectures, simple Compose templates and backups.
 - Runs without care: daily database backups (7 daily plus 4 weekly, each one checked before it counts), automatic restore of the newest good backup if the database is ever damaged, background database care, size and age limits on every cache, stuck background work is stopped and retried, and an admin health page that shows each area at a glance, including every outside connection the server makes.
 
 ## In progress
 
-- Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in; the web page and Seerr-compatible routes are open.
+- Moving from Jellyfin, part 2: avatars and display preferences (need an API key or the config folder), and the same import for Plex and Emby.
+
+- Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in, and Swiftly Player's request screens work against the engine without a Seerr (Seerr-compatible `/api/v1` routes: sign-in, search, discover, title pages, requests, quota, Radarr/Sonarr choices); the web page is open. A real Seerr next to the engine can be switched on with two settings: signed-in users are then signed in to it automatically, with one Seerr account per user.
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
-- Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
+- Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests.
 - Scrub previews (trickplay) generated in the background after each scan, and intro, recap and credits detection (from chapters and from comparing episodes of a season) with skip buttons for Jellyfin-compatible apps. A preview that can not be made is skipped for a day instead of retried over and over.
 - Storage and library scanner.
 
 ## Done
 
+- Moving from Jellyfin without loss: point the server at a copy of your `jellyfin.db` and it brings over users (admin flag, library access, age limit), passwords (checked once at the first sign-in, then stored with a stronger hash), watched marks, play counts, resume positions, favourites, ratings, the "date added" of every title (so Recently Added keeps its order, also after rescans) and the TMDB, TVDB and IMDb ids (which also fixes titles that were matched wrongly). Items are matched by ids first, then by file path, then by name and year. A dry run shows what would happen and which titles were not found; running it twice changes nothing.
+
+- Subtitles that play everywhere: subtitle files next to a video (`.srt`, `.vtt`, `.ass`) and text tracks inside the file show up in the track list and are sent as WebVTT, extracted once and cached with a size limit. Picture subtitles (PGS, VobSub) stay as they are for direct play and are burned in only when you pick one during a transcode.
+- German shows under an English folder name: when TMDB does not know the name, the series is found through TVmaze (its aliases and TheTVDB id), then titles, plots, posters and episode data come from TMDB in your language. Artwork is chosen like Jellyfin does: your language first, then text-free art, then English, then the rest, for posters, backdrops, logos and episode stills. Shows that no keyless source knows in English (for example "The Battle for the Money") still need an identify by hand.
 - Smoother seeking and more client routes: byte ranges honour conditional requests, files send a modification date, downloads work for users with permission, display preferences are kept per user and client, and the session and SyncPlay lists answer like Jellyfin. A file's real length now wins over a guessed runtime.
 - Mixed folders: a media folder that holds movies and series side by side is detected automatically and shows both, instead of dropping the movies. Existing libraries are corrected on the next start.
 - Libraries with a few film folders among many series folders are detected as mixed too, and a library read under older naming rules is read again once by itself.
+- The home rows show a series or film that sits in two folders once, the "new series" row is really ordered by the newest episode, a series without any cover borrows the picture of its first episode, and a rescan no longer replaces a TMDB title ("Ali G: Who Iz I?") with the plainer file name.
 - Counts and lists in /Items always agree: items that disappeared from disk are left out of both.
 - Series whose folder carries the English title of a German show, or an alias, are matched on TMDB; a "no match" from older matching rules is retried automatically. Placeholder episode titles ("Folge 3") fall back to the English title.
 - Online metadata you can see and set: TMDB titles and plots in your language, picked up from the server's time zone or locale (no setting needed; `SWIFTLY_METADATA_LANGUAGE` overrides), with English when a translation is missing, and folder names like `Series - Subtitle` still find their match, a log line with counts after every metadata pass, a health warning when TMDB refuses the key or does not answer, and a clear log line when the key file can not be read.
