@@ -20,6 +20,7 @@ Last reviewed: 2026-11-30
 - Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in; the web page and Seerr-compatible routes are open.
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
 - Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
+- Scrub previews (trickplay) generated in the background after each scan, and intro, recap and credits detection (from chapters and from comparing episodes of a season) with skip buttons for Jellyfin-compatible apps.
 - Storage and library scanner.
 
 ## Done
