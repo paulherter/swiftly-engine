@@ -14,11 +14,10 @@ Last reviewed: 2026-11-30
 - API keys and watch progress that follows you across devices.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
 - Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
-- Runs without care: daily database backups (7 daily plus 4 weekly, each one checked before it counts), automatic restore of the newest good backup if the database is ever damaged, background database care, size and age limits on every cache, stuck background work is stopped and retried, and an admin health page that shows each area at a glance, including every outside connection the server makes.
 
 ## In progress
 
-- Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in; the web page and Seerr-compatible routes are open.
+- Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in, and Swiftly Player's request screens work against the engine without a Seerr (Seerr-compatible `/api/v1` routes: sign-in, search, discover, title pages, requests, quota, Radarr/Sonarr choices); the web page is open.
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
 - Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
 - Scrub previews (trickplay) generated in the background after each scan, and intro, recap and credits detection (from chapters and from comparing episodes of a season) with skip buttons for Jellyfin-compatible apps.
