@@ -9,8 +9,8 @@ Last reviewed: 2026-11-30
 
 - Library scanner that finds your movies and series quickly, keeps their identity when files are renamed or moved, and makes titles searchable within seconds.
 - Swiftly API as the primary interface: changes-only sync, live library updates over WebSocket, a playback plan in one call and Quick Connect.
-- Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
-- API keys and watch progress that follows you across devices.
+- Jellyfin-compatible API: search and filters for more apps and Seerr, live updates over WebSocket.
+- Metadata and artwork from online providers and local files, with a way to identify titles by hand.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
 - Streaming that plays almost anything: direct play, remuxing and hardware-assisted transcoding with subtitles.
 - Built-in media requests with Radarr and Sonarr.
@@ -26,4 +26,7 @@ Last reviewed: 2026-11-30
 - Security checks in CI (dependency audit, secret redaction).
 - Jellyfin-compatible sign-in (passwords, Quick Connect), library browsing, series and episodes, direct play with seeking and watch progress, so a Jellyfin client can connect and play.
 - File name recognition for movies, series, seasons, extras and music, tested against more than 500 real-world names.
-- Metadata and artwork: the running server fills titles, plots, genres and cast from NFO files and local images after every scan, adds TMDB with your own key, and serves resized images from a size-limited cache.
+- Watched marks, favourites, ratings and resume points that follow you across devices: marking a series or season watched marks every episode, with unplayed counts, a correct "next up" and new episodes grouped by series.
+- Accounts and keys: API keys, password change that signs out other devices, a PIN for sign-in at home, user and permission management, a device list, live sessions with what is playing, and play statistics kept locally for a year.
+- Reverse proxy support: forwarded client addresses are used only from proxies you list, so home and remote clients are told apart correctly.
+- A home screen call in the Swiftly API: continue watching, next up and the latest items per library.
