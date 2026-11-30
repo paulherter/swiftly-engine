@@ -13,17 +13,18 @@ Last reviewed: 2026-11-30
 - Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
 - API keys and watch progress that follows you across devices.
 - Web interface for browsing, playing and administering the server, with a short guided setup.
-- Built-in media requests with Radarr and Sonarr.
 - Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
 
 ## In progress
 
+- Built-in media requests: search TMDB, request a movie or series (by season), approve, send to Radarr or Sonarr, follow download progress, and see the request turn available when the file appears. Server side is in; the web page and Seerr-compatible routes are open.
 - Live library updates over WebSocket, search and a one-call playback plan with signed stream links, in the Swiftly API and the Jellyfin-compatible API. Still open: Quick Connect.
 - Streaming that plays almost anything: HLS transcoding and remuxing with hardware encoding, limits on parallel sessions, seeks and waiting requests; subtitles next.
 - Storage and library scanner.
 
 ## Done
 
+- Mixed folders: a media folder that holds movies and series side by side is detected automatically and shows both, instead of dropping the movies. Existing libraries are corrected on the next start.
 - Local artwork and texts: posters, backdrops and season posters from the folders, descriptions from NFO files, clean episode titles, series artwork on episodes, and one entry per series in the latest row. A TMDB key added later fills in everything still missing.
 - Project skeleton: workspace, data contracts, test kit and a synthetic test library generator.
 - Security checks in CI (dependency audit, secret redaction).
