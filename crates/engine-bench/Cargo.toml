@@ -1,0 +1,22 @@
+[package]
+name = "engine-bench"
+description = "Synthetic library generator and benchmark harness (RESULTS.md writer) for the engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "engine_bench"
+path = "src/lib.rs"
+
+[[bin]]
+name = "engine-bench"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

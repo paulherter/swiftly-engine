@@ -1,0 +1,5 @@
+branch: r12
+commit: d836ac0aa0f22dbee1cd4562ad0d540dcb21701c
+uncommitted changes in: none
+crates: swiftly-rules swiftly-atomic swiftly-net
+written by scripts/sync-player-crates.sh; do not edit by hand

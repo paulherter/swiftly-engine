@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+# vendor/* are copies of player crates (scripts/sync-player-crates.sh); never edit them by hand.
+members = ["crates/*", "vendor/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+ts-rs = "12"
+
+swiftly-proto = { path = "crates/swiftly-proto" }
+engine-domain = { path = "crates/engine-domain" }
+engine-testkit = { path = "crates/engine-testkit" }
+
+# Player crates, vendored. Only types, no ICU, no HTTP stack.
+swiftly-rules = { path = "vendor/swiftly-rules", default-features = false }
+swiftly-atomic = { path = "vendor/swiftly-atomic" }
+swiftly-net = { path = "vendor/swiftly-net", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(swiftly_loom)"] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+clone_on_ref_ptr = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+await_holding_refcell_ref = "deny"
+await_holding_lock = "deny"
+
+# Smaller target folders: no debug info for dependencies, line tables only for our crates.
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"

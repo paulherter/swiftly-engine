@@ -1,0 +1,13 @@
+[package]
+name = "swiftly-atomic"
+description = "Crash-safe file writes: temp file in the same folder, fsync, rename, fsync of the folder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

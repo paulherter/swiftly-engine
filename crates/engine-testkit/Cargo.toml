@@ -1,0 +1,20 @@
+[package]
+name = "engine-testkit"
+description = "Test doubles for the engine: in-memory repositories and fake ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The in-process server for adapter tests. Empty stub until M2 (it must stay off for
+# engine-scan's tests, otherwise there would be a cycle).
+server = []
+
+[dependencies]
+engine-domain.workspace = true
+swiftly-proto.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,589 @@
+# kind|argument   (kinds: movies shows mixed music extra external season seasonn ids ext ignore)
+# Own corpus: names follow public naming conventions (Plex/Kodi/Jellyfin docs, scene releases); expected values come from our rule logic via insta snapshots.
+# --- movies: year basics
+movies	The Matrix (1999).mkv
+movies	The Matrix (1999)/The Matrix (1999).mkv
+movies	Movies/The Matrix (1999)/The Matrix (1999).mkv
+movies	The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv
+movies	The Matrix 1999.mkv
+movies	Inception.2010.2160p.UHD.BluRay.x265.HDR.Atmos-GRP.mkv
+movies	Inception (2010) [1080p].mp4
+movies	Pulp Fiction.mkv
+movies	pulp_fiction_1994_dvdrip_xvid.avi
+movies	The Wolf of Wall Street (2013).mkv
+movies	The Wolf of Wall Street 2 (2013).mkv
+movies	The Wolf of Wall Street - 2 (2013).mkv
+movies	The Wolf of Wall Street 2001 (2013).mkv
+movies	Arrival.2016.2160p.Blu-Ray.HEVC.mkv
+movies	Rain Man 1988 REMASTERED 1080p BluRay x264 AAC - JEFF.mp4
+movies	curse.of.chucky.2013.stv.unrated.multi.1080p.bluray.x264-rough.mkv
+movies	Last.Call.for.Nowhere.WEB-DL.1080p.mkv
+movies	Super movie 480p.mp4
+movies	Super movie Multi.mp4
+movies	Super movie 480p 2001.mp4
+movies	Super movie [480p].mp4
+movies	480 Super movie [tmdbid=12345].mp4
+movies	Crouching.Tiger.Hidden.Dragon.4k.mkv
+movies	Crouching.Tiger.Hidden.Dragon.UltraHD.mkv
+movies	Crouching.Tiger.Hidden.Dragon-HDC.mkv
+movies	Crouching.Tiger.Hidden.Dragon.BDrip-HDC.mkv
+movies	Crouching.Tiger.Hidden.Dragon.4K.UltraHD.HDR.BDrip-HDC.mkv
+movies	American.Psycho.mkv
+movies	American Psycho.mkv
+movies	Mr. Robot Movie (2020).mkv
+movies	Dr. Strangelove (1964).mkv
+movies	X-Men Days of Future Past (2014).mkv
+movies	Spider-Man No Way Home (2021) 2160p.mkv
+movies	Charlotte's Web (2006).mkv
+movies	Ocean's Eleven (2001).mkv
+movies	Mad Max Fury Road 2015 1080p.mkv
+movies	Fast & Furious 6 (2013).mkv
+movies	Se7en (1995).mkv
+movies	10 Cloverfield Lane (2016).mkv
+movies	28 Days Later (2002).mkv
+movies	Ghost in the Shell (1995).mkv
+movies	The Lord of the Rings - The Fellowship of the Ring (2001).mkv
+movies	Harry Potter and the Deathly Hallows - Part 2 (2011).mkv
+movies	Hot Fuzz (2007) 720p.mkv
+movies	Movie.Name.2019.WEBRip.x264-RARBG.mp4
+movies	Some.Movie.2020.720p.HDTV.x264-GRP.mkv
+movies	Some.Movie.2020.WEB.H264-GRP.mkv
+movies	Some Movie (2020) DTS-HD MA 5.1.mkv
+movies	Some.Movie.2021.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTG.mkv
+movies	Some Movie 2022 HDR10 DV 2160p.mkv
+movies	Some.Movie.2023.1080p.WEBRip.10bit.HEVC.mkv
+movies	Some.Movie.2023.REPACK.1080p.WEB-DL.mkv
+movies	Some.Movie.2023.PROPER.720p.BluRay.mkv
+movies	Some.Movie.1080p.BluRay.mkv
+movies	Some.Movie.720p.mkv
+# --- movies: problem years
+movies	2012 (2009).mkv
+movies	1917 (2019).mkv
+movies	1917.2019.1080p.BluRay.mkv
+movies	300 (2006).mkv
+movies	300 2006.mkv
+movies	300 2 (2006).mkv
+movies	300 - 2 (2006).mkv
+movies	300 2001 (2006).mkv
+movies	Blade Runner 2049 (2017).mkv
+movies	Blade.Runner.2049.2017.1080p.BluRay.mkv
+movies	2001 A Space Odyssey (1968).mkv
+movies	2001.A.Space.Odyssey.1968.1080p.mkv
+movies	2012.mkv
+movies	2012.1080p.BluRay.mkv
+movies	1984 (1984).mkv
+movies	Nineteen Eighty-Four (1984).mkv
+movies	Mission Impossible 3.mkv
+movies	Mission Impossible 3 (2006).mkv
+movies	Red Riding in the Year of Our Lord 1983 (2009).mkv
+movies	Bad Boys 2006.mkv
+movies	Bad Boys 2007.mkv
+movies	1408 (2007).mkv
+movies	The Year 1999 (2001).mkv
+movies	Movie [2010].mkv
+movies	Movie (1899).mkv
+movies	Movie (2100).mkv
+movies	7 Psychos.mkv/7 Psychos.mkv
+# --- movies: umlauts and unicode
+movies	Das Boot (1981).mkv
+movies	Über den Dächern von Nizza (1955).mkv
+movies	Die Päpstin (2009) 1080p.mkv
+movies	Männer.Wie.Wir.2003.German.DL.1080p.BluRay.x264-GRP.mkv
+movies	Jäger des verlorenen Schatzes (1981).mkv
+movies	Léon (1994).mkv
+movies	Amélie (2001).mkv
+movies	Amélie (Le Fabuleux Destin d'Amélie Poulain) (2001).mkv
+movies	Das Leben der Anderen 2006 German 1080p BluRay x264-GRP.mkv
+movies	Fack ju Göhte (2013).mkv
+movies	Die unendliche Geschichte (1984)/Die unendliche Geschichte (1984).mkv
+movies	Straße der Verdammten (1999).mkv
+movies	千と千尋の神隠し (2001).mkv
+movies	Сталкер (1979).mkv
+movies	Ξενία.2018.mkv
+movies	Café Society (2016).mkv
+movies	Ärzte ohne Grenzen.mkv
+movies	Ölprinz.2010.mkv
+# --- movies: editions
+movies	Blade Runner (1982) Director's Cut.mkv
+movies	Blade Runner (1982) {edition-Final Cut}.mkv
+movies	Blade Runner The Final Cut (1982).mkv
+movies	Aliens (1986) Extended Edition.mkv
+movies	Aliens.1986.Extended.Cut.1080p.BluRay.mkv
+movies	Das Boot (1981) Director's Cut.mkv
+movies	Das Boot (1981) Erweiterte Fassung.mkv
+movies	Dune (2021) IMAX 2160p.mkv
+movies	Apocalypse Now (1979) Redux.mkv
+movies	Terminator 2 (1991) Theatrical Cut.mkv
+movies	Terminator 2 (1991) Special Edition.mkv
+movies	Heat (1995) Remastered.mkv
+movies	Kingdom of Heaven (2005) Unrated.mkv
+movies	Kingdom of Heaven (2005) Ultimate Edition.mkv
+movies	Zack Snyder's Justice League (2021).mkv
+movies	The Lord of the Rings (2001) Extended.mkv
+# --- movies: 3D
+movies	Super movie.3d.mp4
+movies	Super movie.3d.hsbs.mp4
+movies	Super movie 3d hsbs.mp4
+movies	Super movie (2009) 3d hsbs.mkv
+movies	Super movie (2009).hsbs.mkv
+movies	Super movie [3d].mp4
+movies	Super movie [fsbs].mp4
+movies	Super movie.sbs3d.mp4
+movies	Avatar (2009) 3D HTAB.mkv
+movies	Oblivion (2013)/Oblivion.3d.hsbs.mkv
+# --- movies: multi-part
+movies	Bad Boys (2006) part1.mkv
+movies	Bad Boys (2006) part2.mkv
+movies	Bad Boys (2006) parta.mkv
+movies	Bad Boys (2006).part1.stv.unrated.multi.1080p.bluray.x264-rough.mkv
+movies	Bad Boys (2006) cd1.avi
+movies	Bad Boys (2006) cd2.avi
+movies	Bad Boys (2006) - Disc 1.avi
+movies	Bad Boys (2006) dvd2.avi
+movies	Bad Boys (2006) pt3.avi
+movies	Bad Boys (2006) disk 2.avi
+movies	Bad Boys (2006) [cd1].avi
+movies	Bad Boys.cd2.avi
+movies	Gone With The Wind (1939)/CD1/gone.mkv
+movies	Gone With The Wind (1939)/Disc 2/gone.mkv
+movies	Gone With The Wind (1939)/cd1.mkv
+movies	Gone With The Wind (1939)/Gone With The Wind (1939) part1.mkv
+movies	Movie (2010) part 1.mkv
+# --- movies: folder fallback and multi-version
+movies	Movie (2010)/movie.mkv
+movies	Movie (2010)/Movie.mkv
+movies	Movie (2010)/Movie (2010).mkv
+movies	Movie (2010)/Movie (2010) - 1080p.mkv
+movies	Movie (2010)/Movie (2010) - 2160p HDR.mkv
+movies	Movie (2010)/Movie (2010) - Director's Cut.mkv
+movies	Movie (2010)/Movie (2010) - [hsbs].mkv
+movies	Movie (2010)/Movie (2010) [1080p].mkv
+movies	Movie (2010)/Movie (2010) - 1925 version.mkv
+movies	X-Men Days of Future Past/X-Men Days of Future Past - 1080p.mkv
+movies	X-Men Days of Future Past/X-Men Days of Future Past - apple.mkv
+movies	The Phantom of the Opera (1925)/The Phantom of the Opera (1925) - 1929 version.mkv
+movies	Iron Man (2008)/Iron Man (2008).mkv
+movies	Iron Man/Iron Man.mkv
+movies	Movie (2010)/Other Name.mkv
+movies	Action/Movie.mkv
+movies	The Matrix (1999) {tmdb-603}/The Matrix (1999) {tmdb-603}.mkv
+# --- movies: provider ids
+movies	The Matrix (1999) [tmdbid-603].mkv
+movies	The Matrix (1999) {tmdb-603}.mkv
+movies	The Matrix (1999) {imdb-tt0133093}.mkv
+movies	The Matrix (1999) [imdbid-tt0133093] [tmdbid-603].mkv
+movies	The Matrix {tmdb-603}/The Matrix.mkv
+movies	Some Movie (2010) [tvdbid-12345].mkv
+movies	Some Movie (2010) tmdbid=555.mkv
+movies	Some Movie (2010) [tmdbid=555].mkv
+movies	Some Movie (2010) {IMDB-TT0000001}.mkv
+# --- movies: brackets and groups
+movies	[HorribleSubs] Some Anime Movie [1080p].mkv
+movies	[OCN] 애타는 로맨스 720p-NEXT.mkv
+movies	[Tsundere] Kore wa Zombie Desu ka of the Dead [BDRip h264 1920x1080 FLAC].mkv
+movies	Movie [Extended] (2010).mkv
+movies	Movie (Director's Cut) (2010).mkv
+movies	Movie (Alternative Title) (2010).mkv
+movies	After The Sunset - [0004].mkv
+movies	Some Movie (2010) [1080p] [x265] [10bit].mkv
+movies	Some Movie 1920x1080.mkv
+# --- movies: stubs, discs, extras and samples
+movies	video.dvd.disc
+movies	video.hddvd.disc
+movies	video.bluray.disc
+movies	video.bd25.disc
+movies	video.vhs.disc
+movies	video.hdtv.disc
+movies	video.disc
+movies	Brave (2007)/Brave (2006).bluray.disc
+movies	Oblivion/Oblivion.dvd.disc
+movies	Brave (2012)/Brave (2012).iso
+movies	Brave (2012)/Brave (2012).img
+movies	Movie (2010)/VIDEO_TS/VTS_01_1.vob
+movies	Movie (2010)/Movie (2010)-trailer.mp4
+movies	Movie (2010)/Movie (2010) - trailer.mp4
+movies	Movie (2010)/Movie.2010.TRAILER.mp4
+movies	Movie (2010)/trailer.mp4
+movies	Movie (2010)/Trailers/First trailer.mp4
+movies	Movie (2010)/Featurettes/Making of.mkv
+movies	Movie (2010)/Behind The Scenes/Day 1.mkv
+movies	Movie (2010)/Deleted Scenes/Scene 4.mkv
+movies	Movie (2010)/Movie (2010)-sample.mkv
+movies	Movie (2010)/sample.mkv
+movies	Movie (2010)/Sample/movie-sample.mkv
+movies	Movie (2010)/extras/bonus.mkv
+movies	Movie (2010)/Movie (2010)-featurette.mkv
+movies	Movie (2010)/Movie (2010)-scene2.mkv
+movies	Movie (2010)/theme.mp3
+movies	Movie (2010)/Resample test.mkv
+# --- shows: SxxEyy and variants
+shows	Breaking Bad/Season 1/Breaking Bad - S01E01 - Pilot.mkv
+shows	Breaking Bad (2008)/Season 01/Breaking.Bad.S01E02.720p.BluRay.x264-GRP.mkv
+shows	The Simpsons/Season 25/The Simpsons.S25E09.Steal this episode.mp4
+shows	anything_s01e02.mp4
+shows	anything_s1e2.mp4
+shows	anything_s01.e02.mp4
+shows	anything_1x02.mp4
+shows	The Walking Dead 4x01.mp4
+shows	the_simpsons-s02e01_18536.mp4
+shows	Season 1/S01E02 blah.avi
+shows	Season 1/S01x02 blah.avi
+shows	Season 1/S01xE02 blah.avi
+shows	Season 1/seriesname S01E02 blah.avi
+shows	Season 1/seriesname 01x02 blah.avi
+shows	Season 1/01x02 blah.avi
+shows	Season 1/s01 - e02.mkv
+shows	Season 2009/S2009E02 blah.avi
+shows	Season 2009/2009x02 blah.avi
+shows	Series/LA X, Pt. 1_s06e32.mp4
+shows	Love.Death.and.Robots.S01.1080p.NF.WEB-DL.DDP5.1.x264-NTG/Love.Death.and.Robots.S01E01.Sonnies.Edge.1080p.NF.WEB-DL.DDP5.1.x264-NTG.mkv
+shows	The.Series.Name.S01E04.WEBRip.x264-Baz[Bar]/the.series.name.s01e04.webrip.x264-Baz[Bar].mkv
+shows	Watchmen (2019)/Watchmen 1x03 [WEBDL-720p][EAC3 5.1][h264][-TBS] - She Was Killed by Space Junk.mkv
+shows	The Daily Show/The Daily Show 25x22 - [WEBDL-720p][AAC 2.0][x264] Noah Baumbach-TBS.mkv
+shows	Castle Rock 2x01 Que el rio siga su curso [WEB-DL HULU 1080p h264 Dual DD5.1 Subs].mkv
+shows	Running Man/Running Man S2017E368.mkv
+shows	The Grand Tour (2016)/Season 1/S01E01 The Holy Trinity.mkv
+shows	Show Name/Staffel 1/Show Name - S01E03 - Titel mit Umlauten äöü.mkv
+shows	Tatort/Staffel 3/Tatort - S03E10 - Der große Schmerz.mkv
+shows	Dark/Staffel 2/Dark.S02E08.German.DL.1080p.WEB.h264-GRP.mkv
+shows	Show/Season 02/S02E03 blah.avi
+shows	Show/Season 0/S00E01 Pilot Special.mkv
+shows	Show/Specials/Show - S00E02 - Extra.mkv
+shows	Show/Season 3/show.s03e12.720p.hdtv.x264-grp.mkv
+shows	Show/s03e12.mkv
+shows	Show Name - Season 1 Episode 5.mkv
+shows	Show Name/Staffel 4 Folge 7.mkv
+shows	Show Name/Saison 2 Episode 3 - Titre.mkv
+shows	Show/Season 1/Show - ep05.mkv
+shows	Show/Season 1/Show.E05.mkv
+shows	Show/Season 1/Foo_ep_02.avi
+shows	Show/Season 2/Episode 16 - Some Title.avi
+shows	Show/Season 2/Episode - 16.avi
+# --- shows: multi-episode
+shows	Season 1/Elementary - S01E23-E24-E26 - The Woman.mp4
+shows	Show/Season 1/Show S01E01E02.mkv
+shows	Show/Season 1/Show S01E01-E02.mkv
+shows	Show/Season 1/Show S01E01-02.mkv
+shows	Show/Season 1/Show S01E01-E03 Title.mkv
+shows	Show/Season 1/Show s01e01e02e03.mkv
+shows	Show/Season 1/Show S01E01-S01E02.mkv
+shows	Season 2/Elementary - 02x03-04-15 - Ep Name.mp4
+shows	Season 2/Elementary - 02x03 - 02x04 - 02x15 - Ep Name.mp4
+shows	Season 02/Elementary - 02x03 - x04 - x15 - Ep Name.mp4
+shows	Season 02/02x03x04x15 - Ep Name.mp4
+shows	Season 02/02x03-E15 - Ep Name.mp4
+shows	Season 2009/Elementary - S2009E23-E24-E26 - The Woman.mp4
+shows	Show/Season 1/02-03 - blah.avi
+shows	Show/Season 2/02-04.avi
+# --- shows: daily / date based
+shows	anything_1996.11.14.mp4
+shows	anything_1996-11-14.mp4
+shows	james.corden.2017.04.20.anne.hathaway.720p.hdtv.x264-crooks.mkv
+shows	ABC News 2018_03_24_19_00_00.mkv
+shows	Jeopardy 2023 07 14 HDTV x264 AC3.mkv
+shows	anything_14.11.1996.mp4
+shows	A Daily Show - (2015-01-15) - Episode Name - [720p].mkv
+shows	Last Man Standing_KTLADT_2018_05_25_01_28_00.wtv
+shows	Tagesschau/Tagesschau 2024-02-30.mkv
+shows	Tagesschau/Tagesschau 2024-02-28.mkv
+# --- shows: absolute numbering and anime
+shows	[HorribleSubs] Made in Abyss - 13 [720p].mkv
+shows	[Erai-raws] Jujutsu Kaisen - 03 [720p][Multiple Subtitle].mkv
+shows	Season 2/[HorribleSubs] Hunter X Hunter - 136[720p].mkv
+shows	[YuiSubs] Tensura Nikki - Tensei Shitara Slime Datta Ken/[YuiSubs] Tensura Nikki - Tensei Shitara Slime Datta Ken - 12 (NVENC H.265 1080p).mkv
+shows	[Baz-Bar]Foo - [1080p][Multiple Subtitle]/[Baz-Bar] Foo - 05 [1080p][Multiple Subtitle].mkv
+shows	[SubsPlease] One Piece - 1001 (1080p) [ABCD1234].mkv
+shows	[Group] Show - 05v2 [720p].mkv
+shows	Case Closed (1996-2007)/Case Closed - 317.mkv
+shows	GJ Club (2013)/GJ Club - 07.mkv
+shows	One Piece/Season 21/One Piece 1001.mkv
+shows	The Simpsons/The Simpsons - 02 - Ep Name.avi
+shows	The Simpsons/The Simpsons - 02.avi
+shows	The Simpsons/The Simpsons 112.avi
+shows	The Simpsons/The Simpsons 82.avi
+shows	Seinfeld/Seinfeld 0807 The Checks.avi
+shows	Oregairu/Oregairu Zoku 11 - Hayama Hayato.mkv
+shows	Show/Part 2.mkv
+shows	Show/Season 1/Part III.mkv
+# --- shows: bare numbers, only optimistic
+shows	The Simpsons/02.avi
+shows	The Simpsons/02 - Ep Name.avi
+shows	The Simpsons/02-Ep Name.avi
+shows	The Simpsons/02.EpName.avi
+shows	Show/Season 2/16 Some Title.avi
+shows	Show/Season 2/7 - 12 Angry Men.avi
+shows	Show/Season 2/02 - blah 14 blah.avi
+shows	Show/Season 1/05.mkv
+shows	Series/4-12 - The Woman.mp4
+shows	Series/1-12 - The Woman.mp4
+shows	Show/Season 1/Behind the scenes.mkv
+shows	Show/Season 1/Extras/Making of.mkv
+shows	Show/Season 1/Show - S01E01-trailer.mkv
+shows	Show/Season 1/sample.mkv
+# --- mixed: strict only, optimistic only inside a season folder
+mixed	Movies/The Matrix (1999)/The Matrix (1999).mkv
+mixed	Shows/Breaking Bad/Season 1/Breaking Bad - S01E01.mkv
+mixed	Shows/Breaking Bad/Season 1/05.mkv
+mixed	Shows/Breaking Bad/05.mkv
+mixed	Blade Runner 2049 (2017).mkv
+mixed	Blade Runner 2049.mkv
+mixed	Movies/Movie 3.mkv
+mixed	Show Name/Show Name 102.mkv
+mixed	Some.Movie.2020.1080p.mkv
+mixed	Show Name/Show.Name.S03.1080p.WEB-DL/Show.Name.S03E05.1080p.WEB-DL.mkv
+mixed	Some Show - 1x05.mkv
+mixed	Shows/Dark/Staffel 1/Dark - S01E01 - Geheimnisse.mkv
+mixed	Shows/Dark/Staffel 1/Dark - 01 - Geheimnisse.mkv
+mixed	Home Videos/Birthday 2019.mp4
+mixed	Concert 1080p.mkv
+movies	Movies/Dune 2021 1x1.mkv
+# --- movies lib never reads episodes
+movies	Movie S01E01.mkv
+# --- music
+music	Pink Floyd/The Wall (1979)/01 - In the Flesh.flac
+music	Pink Floyd/The Wall (1979)/CD1/01 - In the Flesh.flac
+music	Pink Floyd/The Wall (1979)/CD2/03 - Hey You.flac
+music	Pink Floyd/The Wall (1979)/Disc 2/2-03 - Hey You.flac
+music	Pink Floyd/The Wall/2-03 - Hey You.flac
+music	Pink Floyd/The Wall/1-01 In the Flesh.mp3
+music	Pink Floyd/The Wall/01. In the Flesh.mp3
+music	Pink Floyd/The Wall/01_In_the_Flesh.mp3
+music	Pink Floyd/The Wall/01-In the Flesh.mp3
+music	Pink Floyd/The Wall/In the Flesh.mp3
+music	Pink Floyd/The Wall/12 Stop.m4a
+music	Pink Floyd/The Wall/105 Strange.m4a
+music	Michael Jackson/Bad (2012 Remaster)/01 Bad.mp3
+music	Michael Jackson/[1987] Bad/01 Bad.mp3
+music	Michael Jackson/1987 - Bad/01 Bad.mp3
+music	Michael Jackson/Bad [FLAC]/01 Bad.flac
+music	Michael Jackson/Bad (1987) [MP3 320]/01 Bad.mp3
+music	Michael Jackson/Bad/Disc 01 (Hugo Wolf · 24 Lieder)/05 Lied.flac
+music	Rammstein/Mutter (2001)/01 - Mein Herz brennt.mp3
+music	Die Ärzte/Jazz ist anders (2007)/02 - Männer sind Schweine.mp3
+music	Björk/Homogenic (1997)/01 Hunter.flac
+music	Various Artists/Hits 2020/05 - Song - Artist.mp3
+music	Singles/Song Name.mp3
+music	Song.mp3
+music	Artist/Album/Disc 1/Disc 2.flac
+music	Artist/Album/cd 3/07 - Seven.opus
+music	Artist/Album (Deluxe Edition) (2019)/10 - Ten.flac
+music	Artist/Album/1999.mp3
+music	Artist/Album/99 Luftballons.mp3
+music	AC-DC/Back in Black (1980)/01 - Hells Bells.mp3
+music	Beatles/Abbey Road/17 - Her Majesty.wav
+music	Beatles/Abbey Road/01 - Come Together.m4a
+# --- extras
+extra	Movie (2010)/Movie (2010)-trailer.mp4
+extra	Movie (2010)/Movie (2010).mkv
+extra	trailer.mp4
+extra	trailer2.mp4
+extra	trailer.mp3
+extra	sample.mkv
+extra	stuff trailerthings.mkv
+extra	300-trailer.mp4
+extra	300.trailer.mp4
+extra	300_trailer.mp4
+extra	300 - trailer.mp4
+extra	300-scene.mp4
+extra	300-scene2.mp4
+extra	300-clip.mp4
+extra	300-deleted.mp4
+extra	300-deletedscene.mp4
+extra	300-interview.mp4
+extra	300-behindthescenes.mp4
+extra	300-featurette.mp4
+extra	300-short.mp4
+extra	300-extra.mp4
+extra	300-other.mp4
+extra	theme.mp3
+extra	theme.mkv
+extra	Movie/theme-music/song.mp3
+extra	Movie/backdrops/theme.mp4
+extra	Movie/Behind The Scenes/a.mkv
+extra	Movie/deleted scenes/a.mkv
+extra	Movie/Interviews/a.mkv
+extra	Movie/Scenes/a.mkv
+extra	Movie/Samples/a.mkv
+extra	Movie/shorts/a.mkv
+extra	Movie/Trailers/a.mkv
+extra	Movie/Featurettes/a.mkv
+extra	Movie/clips/a.mkv
+extra	Movie/extra/a.mkv
+extra	Movie/Extras/a.mkv
+extra	Movie/Other/a.mkv
+extra	Movie/Extras/poster.jpg
+extra	Movie/Extras/a.srt
+extra	Movie/Subs/a.mkv
+extra	Show/Season 1/Extras/a.mkv
+# --- external files
+external	Movie|Movie.srt
+external	Movie|Movie.en.srt
+external	Movie|Movie.eng.srt
+external	Movie|Movie.en.forced.srt
+external	Movie|Movie.forced.en.srt
+external	Movie|Movie.en.default.srt
+external	Movie|Movie.en.sdh.srt
+external	Movie|Movie.en.cc.srt
+external	Movie|Movie.hi.en.srt
+external	Movie|Movie.hi.srt
+external	Movie|Movie.de.forced.default.srt
+external	Movie|Movie.German.srt
+external	Movie|Movie.deu.ass
+external	Movie|Movie.pt-BR.srt
+external	Movie|Movie.zh-Hans.srt
+external	Movie|Movie.fr.title.srt
+external	Movie|Movie.Commentary.en.srt
+external	Movie|Movie.foreign.srt
+external	Movie|Movie.DEFAULT.FORCED.srt
+external	Movie|Movie.en.vtt
+external	Movie|Movie.en.mks
+external	Movie|Movie.de.aac
+external	Movie|Movie.en.mka
+external	Movie|Movie.lrc
+external	Movie|Movie.en.lrc
+external	Movie|Other.en.srt
+external	Movie|Subs/Movie.en.srt
+external	Movie|Movie.en.nfo
+external	Movie (2010)|movie (2010).EN.SRT
+external	Mövie|Mövie.de.srt
+external	Movie|Movie.en.sub
+external	Movie|Movie.en.idx
+# --- season folders
+season	Season 1
+season	Season 01
+season	Season 2 (2019)
+season	SEASON 12
+season	Staffel 1
+season	Staffel 03
+season	Saison 2
+season	Temporada 4
+season	Stagione 5
+season	Säsong 2
+season	Seizoen 3
+season	Series 2
+season	S01
+season	S1
+season	s02
+season	S01E01
+season	2nd Season
+season	1st Season
+season	Season 2009
+season	Season 0
+season	Specials
+season	specials
+season	Sonderfolgen
+season	Season
+season	Season One
+season	Extras
+season	2
+season	1999
+season	第2季
+season	시즌 1
+season	シーズン 1
+season	Season 1 Extras
+season	Show S02
+season	Seasoning 3
+seasonn	2
+seasonn	10
+seasonn	1999
+seasonn	Season 4
+seasonn	0
+# --- provider ids
+ids	Movie (2010) [tmdbid-123]
+ids	Movie (2010) {tmdb-123}
+ids	Movie (2010) {imdb-tt0123456}
+ids	Movie (2010) [imdbid-tt0123456]
+ids	Movie [tvdbid-77] {tmdb-5}
+ids	Movie tmdbid=9
+ids	Movie [tmdbid=9]
+ids	Movie {TMDB-9}
+ids	Movie [anidbid-4242]
+ids	Movie [tmdbid-]
+ids	Movie [tmdbid-abc]
+ids	Movie [imdbid-123]
+ids	Movie [tmdbid-1] [tmdbid-1]
+ids	Movie [tmdbid-99999999999999999999]
+ids	Movie tmdb-5
+# --- extensions
+ext	mkv
+ext	.MKV
+ext	mp4
+ext	ts
+ext	bin
+ext	iso
+ext	vob
+ext	disc
+ext	mp3
+ext	FLAC
+ext	m4b
+ext	srt
+ext	ass
+ext	idx
+ext	lrc
+ext	jpg
+ext	webp
+ext	nfo
+ext	txt
+ext	exe
+ext	
+# --- ignore globs
+ignore	Movie/sample.mkv
+ignore	Movie/metadata/a.nfo
+ignore	Movie/extrafanart/a.jpg
+ignore	Movie/.actors/a.jpg
+ignore	@eaDir/Movie/a.jpg
+ignore	Movie/lost+found/a
+ignore	Movie/.DS_Store
+ignore	Movie/._Movie.mkv
+ignore	Movie/Thumbs.db
+ignore	Movie/Movie.mkv
+ignore	Movie/Subs/Movie.en.srt
+ignore	Movie.trickplay/10.jpg
+ignore	Movie/small.jpg
+movies	The English Patient (1996).mkv
+movies	The.German.Doctor.2013.1080p.mkv
+movies	The French Dispatch (2021).mkv
+movies	The Limited Series Movie (2010).mkv
+shows	Show/Season 8/Show 0807.mkv
+shows	Show 1080.mkv
+shows	Show 2160.mkv
+shows	Show/Season 3/Show 0105.mkv
+music	Album Artist/Some Album/100 Years.flac
+music	Artist/Album/Disc 2/105 Strange.flac
+music	Artist/Album/Disc 1/2-03 Song.flac
+music	Artist/Album/205 Song.flac
+music	Artist/Album/005 Song.flac
+movies	Blade Runner 2049 (2017).mkv
+movies	Blade.Runner.2049.2017.1080p.mkv
+movies	Blade Runner 2049.mkv
+movies	Future Film (2040).mkv
+shows	Show.2040-01-02.mkv
+# --- NAM lessons (scan-naming-media-lessons §4)
+shows	Season 3/S003 E009.avi
+shows	Season 3/The Series S3 E9 - The title.avi
+shows	Season 3/Season 3 Episode 9.avi
+shows	The Sopranos/Season 3/The Sopranos Season 3 Episode 09 - The Telltale Moozadell.avi
+shows	Season 2/Episode 21 - 94 Meetings.mp4
+shows	Season 2/16 - 12 Some Title.avi
+shows	Season 2/2. Infestation.avi
+shows	Season 1/02 - blah-02 a.avi
+shows	[VCB-Studio] Re Zero kara Hajimeru Isekai Seikatsu [21][Ma10p_1080p][x265_flac].mkv
+shows	[CASO&Sumisora][Oda_Nobuna_no_Yabou][04][BDRIP][1920x1080][x264_AAC][7620E503].mp4
+shows	[BBT-RMX] Ranma ½ - 154 [50AC421A].mkv
+shows	[tvN] 혼술남녀.E01-E16.720p-NEXT.mkv
+shows	Show/Season 1/Show S01E01 (German).mkv
+movies	[rec].mkv
+movies	St. Vincent (2014).mkv
+movies	Super movie(2009).mp4
+movies	3.Days.to.Kill.2014.720p.BluRay.x264.YIFY.mkv
+movies	Maximum Ride - 2016 - WEBDL-1080p - x264 AC3.mkv
+movies	My Movie (1997) - GreatestReleaseGroup 2019.mp4
+movies	My Movie 2013-12-09.mkv
+movies	My Movie 2013-12-09 2013.mkv
+movies	Run lola run (lola rennt) (2009).mp4
+movies	Star Trek 1 - The motion picture.mkv
+movies	Star Trek 2- The wrath of khan.mkv
+movies	Red Riding in the Year of Our Lord 1983 (2009).mkv
+movies	Bad Boys (2006).mkv
+movies	Avengers part1.mkv
+movies	Amélie (2001).mkv

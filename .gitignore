@@ -1,0 +1,31 @@
+# Build output
+/target/
+/*-target/
+**/*.rs.bk
+
+# Web UI
+/web/node_modules/
+/web/.svelte-kit/
+/web/build/
+/crates/engine-web/dist/
+
+# Local data and secrets
+*.db
+*.db-shm
+*.db-wal
+/config/
+/cache/
+.env
+.env.*
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Generated and merge leftovers
+/target-*
+**/bindings/
+*.orig
+*.rej

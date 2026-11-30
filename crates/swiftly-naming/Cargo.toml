@@ -1,0 +1,16 @@
+[package]
+name = "swiftly-naming"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Pure file and folder name parser for the media library scanner (no I/O)."
+
+[dependencies]
+
+[dev-dependencies]
+insta = "1.49"
+proptest = "1.12"
+
+[lints]
+workspace = true

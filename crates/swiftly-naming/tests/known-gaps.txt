@@ -1,0 +1,12 @@
+# Names whose expected result we do not meet yet (source: scan-naming lessons NAM-xx).
+# Format: id<TAB>kind<TAB>argument<TAB>reason. Not part of the golden corpus; a fix moves the line into corpus.txt.
+NAM-10	shows	Season 1/4x01 – 20 Hours in America (1).mkv	expected S1 E1 (folder wins over the NxM token); we give S4 E1
+NAM-11	shows	test/01-03.avi	expected multi-episode 1..3; we give S1 E3 with no range
+NAM-12	shows	Log Horizon 2/[HorribleSubs] Log Horizon 2 - 03 [720p].mkv	expected E3; we give absolute number 3 without a season
+NAM-16	shows	Season 4/The.Legend.of.Condor.Heroes.2017.E07.V2.web-dl.1080p.mkv	E7 and year 2017 are right, but V2 (version marker) leaks into the episode title
+NAM-19	shows	[tvN] 연애말고 결혼 E01~E16 END HDTV.H264.720p-WITH.mkv	expected E1-E16 with END dropped; the `~` range is not parsed
+NAM-20	shows	2026年01月05日00時55分00秒-[新]違国日記【ＡＮｉＭｉＤＮｉＧＨＴ！！！】＃１.mp4	expected title 違国日記 with the recording timestamp stripped; no CJK timestamp or full-width bracket rule yet
+NAM-21	shows	Show - Season 02/S02E03.mkv	S2 E3 is right but the series title is the folder name `Show - Season 02` instead of `Show`
+NAM-22	shows	Oshi no Ko/Oshi no Ko - 05.mkv	expected season 1 E5; we give absolute number 5 without a season
+NAM-33	movies	300a.mkv	expected a stack of 3 titled `300`; stacking is a scanner concern, the parser keeps `300a`
+NAM-40	movies	Amélie (2001).mkv	expected the same title as the NFC form; the crate has no Unicode normalization yet (the scanner must normalise to NFC first)
