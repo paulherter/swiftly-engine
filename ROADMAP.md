@@ -7,7 +7,6 @@ Last reviewed: 2026-11-30
 
 ## Planned
 
-- Quick Connect: sign in a new device with a short code from a signed-in one.
 - Library scanner that finds your movies and series quickly, keeps their identity when files are renamed or moved, and makes titles searchable within seconds.
 - Metadata and artwork from online providers and local files, with a way to identify titles by hand.
 - Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
@@ -17,6 +16,8 @@ Last reviewed: 2026-11-30
 
 ## In progress
 
+- Music for Jellyfin-compatible music apps (Finamp, Symfonium): artists, albums and tracks in album order, music genres, instant mixes, lyrics from `.lrc` files, and playback through `Audio/{id}/universal` (direct play with ranges, or a transcode to MP3, AAC or Opus when the app asks for it). Still open: playlists, embedded cover art and tags, and lyrics inside files.
+- Web: collections list, collection page, actor page, sign-in with a code or QR from your phone, and a scan progress bar on the start page.
 - Collections (box sets) list their members and people have their own page, in the Swiftly API (web pages for both are open); an NFO set name now creates a collection.
 - Web interface for browsing, playing and administering the server, with a short guided setup. Sign-in, home, library, search, title pages, the watchlist, the requests page and the player (Direct Play, resume, audio, version and subtitle menu; streams for files a browser cannot play start, switching tracks on a stream is still open) are built and run against a real engine; setup and administration are open. The admin area is built: overview with what is playing now and requests waiting, libraries with counts and rescan, and people with their limits and devices.
 - Profile pictures: users can set and remove their own picture (Jellyfin-compatible), and the Jellyfin import copies existing ones over.
