@@ -19,7 +19,6 @@ Last reviewed: 2026-11-30
 ## In progress
 
 - Storage and library scanner.
-- Metadata and artwork: NFO files, local images, TMDB with your own key, resized images with cache headers, genres, cast and a manual identify. Wiring into the running server is next.
 
 ## Done
 
@@ -27,3 +26,4 @@ Last reviewed: 2026-11-30
 - Security checks in CI (dependency audit, secret redaction).
 - Jellyfin-compatible sign-in (passwords, Quick Connect), library browsing, series and episodes, direct play with seeking and watch progress, so a Jellyfin client can connect and play.
 - File name recognition for movies, series, seasons, extras and music, tested against more than 500 real-world names.
+- Metadata and artwork: the running server fills titles, plots, genres and cast from NFO files and local images after every scan, adds TMDB with your own key, and serves resized images from a size-limited cache.
