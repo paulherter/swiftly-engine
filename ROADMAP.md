@@ -10,12 +10,14 @@ Last reviewed: 2026-11-30
 - Library scanner that finds your movies and series quickly, keeps their identity when files are renamed or moved, and makes titles searchable within seconds.
 - Metadata and artwork from online providers and local files, with a way to identify titles by hand.
 - Jellyfin-compatible API for more apps and Seerr: users, API keys, search, filters, favourites and played marks.
+- More Jellyfin apps work without errors: the small settings and probe calls of the official web client, Streamyfin, Infuse, Finamp and Symfonium are answered (device options, languages, countries and age ratings, client logs, package list, extra parts), `ExcludeItemTypes` is honoured, and a person with limited libraries or an age limit never sees a hidden title in any list, search, suggestion or detail call. Every client's call list is replayed in the automated tests.
 - API keys and watch progress that follows you across devices.
 - Docker image for several CPU architectures, simple Compose templates, backups and an import of users and watch history from Jellyfin.
 - Runs without care: daily database backups (7 daily plus 4 weekly, each one checked before it counts), automatic restore of the newest good backup if the database is ever damaged, background database care, size and age limits on every cache, stuck background work is stopped and retried, and an admin health page that shows each area at a glance, including every outside connection the server makes.
 
 ## In progress
 
+- A published, versioned API description for app developers: the server serves an OpenAPI document at `/swiftly/v1/openapi.json`, a frozen copy guards it so a route or field can never disappear or be renamed, new values in lists never break older apps, the playback plan now carries skippable parts (intro, recap, outro), preview-thumbnail details and chapters, and `/system` lists the features a server offers.
 - Optimized versions for slow connections: smaller copies (1080p and 720p) of what you are likely to watch next, made at night and skipped while someone is watching, within a storage limit.
 - Sound for every file in the browser: films with Dolby Digital, DTS or TrueHD audio play with sound in every browser.
 - Docker image that starts cleanly for anyone: set `PUID` and `PGID` (or run as your own user), the folders and the graphics group are fixed for you, the server answers "migrating" while the database updates, stops cleanly within 30 seconds, and the Compose files ship with safe defaults and log rotation.
