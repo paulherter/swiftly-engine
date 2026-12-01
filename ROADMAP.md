@@ -3,7 +3,7 @@
 Swiftly Engine is a self-hosted media server written in Rust. It is in early development and nothing is released yet.
 This page lists what is planned, what is in progress and what is done. It has no dates: we ship when it works.
 
-Last reviewed: 2026-11-30
+Last reviewed: 2026-12-01
 
 ## Planned
 
@@ -45,6 +45,7 @@ Last reviewed: 2026-11-30
 
 ## Done
 
+- Documentation for the first alpha: a rewritten README (install, ports, what the server connects to), a guide for moving from Jellyfin, Emby and Plex, a FAQ, a limitations page with a scorecard, a changelog, a security policy, a code of conduct, issue templates and Compose files for Docker, Intel, AMD, NVIDIA, Unraid, Synology and TrueNAS with their test status.
 - Harder sign-in: one account can only be tried 20 times a minute across all addresses, a flood of password checks gets a clear "busy, try again" answer (503) instead of piling up work, the server refuses to start if its login timing guard cannot be prepared, every way to set a password asks for at least 8 characters, absurd password-hash settings in imported files are refused before any work is done, API answers carry strict referrer and content-security headers, and media files are opened first and checked afterwards.
 
 - Radarr and Sonarr "Connect > Emby/Jellyfin" works with an engine API key: the connection test passes, a new file is picked up by a targeted scan of just its folder within seconds (bursts are merged), and their messages appear in the activity log. Admins create, list and delete API keys on the web admin API too. Item lists and details carry the real file path (`Fields=Path`, `MediaSources[].Path`) for administrators and API keys, like Jellyfin, so path mapping and availability checks work; other users never see server paths. A Radarr/Sonarr path the engine does not know (different mount) is logged once and shown as a warning in the admin overview.
