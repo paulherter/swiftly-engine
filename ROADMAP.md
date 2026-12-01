@@ -17,7 +17,7 @@ Last reviewed: 2026-11-30
 ## In progress
 
 - Music for Jellyfin-compatible music apps (Finamp, Symfonium): artists, albums and tracks in album order, music genres, instant mixes, lyrics from `.lrc` files, and playback through `Audio/{id}/universal` (direct play with ranges, or a transcode to MP3, AAC or Opus when the app asks for it). Still open: playlists, embedded cover art and tags, and lyrics inside files.
-- Web: collections list, collection page, actor page, sign-in with a code or QR from your phone, and a scan progress bar on the start page.
+- Web: a first-run setup page (setup key, name and password for the first account) and a sign-in that shows "too many tries" and "server busy" with a short wait before the button comes back; the web pages now run cross-origin isolated (needed for threaded subtitle and decoder code) with a strict content security policy. Web: collections list, collection page, actor page, sign-in with a code or QR from your phone, and a scan progress bar on the start page.
 - Collections (box sets) list their members and people have their own page, in the Swiftly API (web pages for both are open); an NFO set name now creates a collection.
 - Web interface for browsing, playing and administering the server, with a short guided setup. Sign-in, home, library, search, title pages, the watchlist, the requests page and the player (Direct Play, resume, audio, version and subtitle menu; streams for files a browser cannot play start, switching tracks on a stream is still open) are built and run against a real engine; setup and administration are open. The admin area is built: overview with what is playing now and requests waiting, libraries with counts and rescan, and people with their limits and devices.
 - Profile pictures: users can set and remove their own picture (Jellyfin-compatible), and the Jellyfin import copies existing ones over.
@@ -29,6 +29,8 @@ Last reviewed: 2026-11-30
 - Storage and library scanner.
 
 ## Done
+
+- Harder sign-in: one account can only be tried 20 times a minute across all addresses, a flood of password checks gets a clear "busy, try again" answer (503) instead of piling up work, the server refuses to start if its login timing guard cannot be prepared, every way to set a password asks for at least 8 characters, absurd password-hash settings in imported files are refused before any work is done, API answers carry strict referrer and content-security headers, and media files are opened first and checked afterwards.
 
 - Radarr and Sonarr "Connect > Emby/Jellyfin" works with an engine API key: the connection test passes, a new file is picked up by a targeted scan of just its folder within seconds (bursts are merged), and their messages appear in the activity log. Admins create, list and delete API keys on the web admin API too. Item lists and details carry the real file path (`Fields=Path`, `MediaSources[].Path`) for administrators and API keys, like Jellyfin, so path mapping and availability checks work; other users never see server paths. A Radarr/Sonarr path the engine does not know (different mount) is logged once and shown as a warning in the admin overview.
 - More Jellyfin apps work without missing screens: item counts, filters, years, studios, people, search hints, user list, library refresh (also for Radarr and Sonarr), scheduled tasks, storage and plugin lists, filtering by person and studio, and chapters in item details. Every request path the Swiftly Player makes is replayed in a test.
