@@ -16,6 +16,7 @@ Last reviewed: 2026-11-30
 
 ## In progress
 
+- Docker image that starts cleanly for anyone: set `PUID` and `PGID` (or run as your own user), the folders and the graphics group are fixed for you, the server answers "migrating" while the database updates, stops cleanly within 30 seconds, and the Compose files ship with safe defaults and log rotation.
 - Music for Jellyfin-compatible music apps (Finamp, Symfonium): artists, albums and tracks in album order, music genres, instant mixes, lyrics from `.lrc` files, and playback through `Audio/{id}/universal` (direct play with ranges, or a transcode to MP3, AAC or Opus when the app asks for it). Still open: playlists, embedded cover art and tags, and lyrics inside files.
 - Web: a first-run setup page (setup key, name and password for the first account) and a sign-in that shows "too many tries" and "server busy" with a short wait before the button comes back; the web pages now run cross-origin isolated (needed for threaded subtitle and decoder code) with a strict content security policy. Web: collections list, collection page, actor page, sign-in with a code or QR from your phone, and a scan progress bar on the start page.
 - Collections (box sets) list their members and people have their own page, in the Swiftly API (web pages for both are open); an NFO set name now creates a collection.
