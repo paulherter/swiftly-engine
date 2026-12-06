@@ -10,12 +10,10 @@ Last reviewed: 2026-12-06
 - Music: an equaliser in the web player, a page for music request rights and quotas, and tag and rename tools for music files.
 - Web settings for what is now set only through the API: session limit, lockout and the SyncPlay right per person, the subtitle look and size per account, and the easy PIN.
 - More music downloaders beyond slskd and Lidarr.
-- A books and audiobooks library type.
 
 ## In progress
 
 - Real-app runs for the Jellyfin apps that were only checked by replaying their calls: Infuse, Swiftfin and Symfonium. Findroid, Finamp, Streamyfin, Feishin and Kodi with JellyCon (films) have been played against a real server.
-- Import from Jellyfin 12.x. Jellyfin 10.11 is supported; 12.x is in test.
 - Support for the official Jellyfin Android app, which loads the server's own web client.
 
 ## Done
