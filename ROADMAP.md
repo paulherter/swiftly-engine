@@ -20,6 +20,7 @@ Last reviewed: 2026-12-21
 
 ## Done
 
+- Moving from Jellyfin was run against a real Jellyfin with 10 people (read from a copy, the server left untouched): every watched mark, resume point, favourite, collection and playlist came over, a second run changed nothing. The server id is now also read when Jellyfin's `device.txt` starts with a byte order mark.
 - Follow an artist: a person can follow artists of the library (`PUT` and `DELETE /swiftly/v1/music/artists/{id}/follow`, the list at `GET /swiftly/v1/music/follows`), and when a library scan adds a new album by a followed artist, that person gets a "new album" notice in their inbox (switchable per person like the other notices). Follows are private to each person.
 - Music stays apart from films: the video home of Swiftly Player no longer shows a Music row, and tests now prove it both ways. Film lists, latest, search, resume and next up never return a song, album or artist (the music library is only a view of its own), and Subsonic apps never receive a movie, show or episode in any list, search, genre, favourite or by-id answer.
 - Music keeps the day you liked a song, album or artist: "Recently liked" lists (the Swiftly API `GET /music/tracks?favorite=true`, Subsonic `getStarred` and `getStarred2`, and the `starred` date of every item) now put the newest favourite on top, and playing a song never changes its date. Unliking clears it, liking again starts a new day. Older favourites start from their last change.
