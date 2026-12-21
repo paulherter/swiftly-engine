@@ -3,7 +3,7 @@
 Swiftly Engine is a self-hosted media server written in Rust. It is in alpha (0.1.0-alpha.1): it runs day to day, and the database layout can still change between alphas.
 This page lists what is planned, what is in progress and what is done. It has no dates: we ship when it works.
 
-Last reviewed: 2026-12-10
+Last reviewed: 2026-12-21
 
 ## Planned
 
@@ -13,6 +13,7 @@ Last reviewed: 2026-12-10
 
 ## In progress
 
+- Getting ready for the first beta: a fresh install on an empty host (with and without internet) now also signs in, plays a film and saves its progress the way Swiftly Player does, as a repeatable check.
 - Real-app runs for the Jellyfin apps that were only checked by replaying their calls: Infuse, Swiftfin and Symfonium. Findroid, Finamp, Streamyfin, Feishin and Kodi with JellyCon (films) have been played against a real server.
 - Support for the official Jellyfin Android app, which loads the server's own web client.
 
