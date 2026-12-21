@@ -9,7 +9,7 @@ Last reviewed: 2026-12-21
 
 - Profile switch on a device with an optional PIN (each person signs in with their own account until then).
 - Music: an equaliser in the web player, a page for music request rights and quotas, and tag and rename tools for music files.
-- Web settings for what is now set only through the API: session limit, lockout and the SyncPlay right per person, the subtitle look and size per account, and the easy PIN.
+- Web settings for what is now set only through the API: session limit and lockout per person, the subtitle look and size per account, and the easy PIN.
 - More music downloaders beyond slskd and Lidarr.
 
 ## In progress
@@ -20,6 +20,12 @@ Last reviewed: 2026-12-21
 
 ## Done
 
+- Removed: sign-in through a directory (LDAP) and single sign-on (OIDC). People who used it keep their account, rights and watch state; an account without a password of its own gets one from an administrator. Why: hidden, never run against a real directory or provider, and sign-in should stay simple.
+- Removed: SyncPlay (watching together), in the web player and for Jellyfin apps. Jellyfin apps get the answer of an account without the right and hide it. Remote control of another session stays. Why: it was never used for real, and the engine keeps only what it can run really well.
+- Removed: Web Push (alerts sent to a browser even when it is closed). Why: it was never tried on a phone and needs HTTPS. The bell in the app stays, and it is the place where Wish notices show up.
+- Removed: the DLNA/UPnP server for TVs and hi-fi players without an app. Why: it was never tried on a real TV, had no subtitles and no conversion, and Swiftly Player runs on every platform.
+- Removed: own channels made from the library (channel rules, a made-up schedule, their playlist and guide files). Why: not wanted, hidden and never used. The built-in channel lists stay.
+- Removed: recording of Live TV (timers, series timers, the recordings list and the recording settings). Watching Live TV stays; Jellyfin apps that ask for timers or recordings get empty lists. Why: nobody asked for it, and it wrote files and ran ffmpeg for hours without a real use.
 - A music wish through slskd is searched on Soulseek within seconds of its approval, and a second wish no longer gets stuck behind it. Before, a search that slskd did not mark complete was thrown away and every retry waited 30 s, then 1, 2, 4 and 8 minutes for all wishes at once (the first search came after about 17 minutes), and the oldest failing wish was picked again and again. Now a search that has answers is used, a failed one is tried again after 5 s (up to 2 minutes), the next wish gets its turn, and a new wish starts a round at once (rounds at least 5 s apart).
 - Every administrator-only call of the Jellyfin-compatible API now refuses a plain person, proven method by method against Jellyfin's own list: a test walks the router's routes (a new admin route without a decision fails the build) and asks each with valid parameters, also on the person's own id. Four sign-in and plugin lists (`/Auth/Providers`, `/Auth/PasswordResetProviders`, `/Repositories`, `/Devices/Options`) and the tuner type list were open to every person and are now administrators-only; deleting a tuner and changing a series recording answered 400 or 404 before the check and now answer 403 first.
 - Another device now sees where a film really is: between two progress reports of a player (Swiftly Player sends one every 10 seconds) the session list moves the position on with the clock, as Jellyfin does, and holds it while paused and at the end of the title. Before, it showed the last report, up to 10 seconds behind and 0 seconds right after the start.
