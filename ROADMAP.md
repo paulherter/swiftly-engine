@@ -20,6 +20,7 @@ Last reviewed: 2026-12-21
 
 ## Done
 
+- Another device now sees where a film really is: between two progress reports of a player (Swiftly Player sends one every 10 seconds) the session list moves the position on with the clock, as Jellyfin does, and holds it while paused and at the end of the title. Before, it showed the last report, up to 10 seconds behind and 0 seconds right after the start.
 - The session list only shows devices that are really there: a device with no open connection that sent nothing for five minutes is no longer listed, so after a reinstall (new device id) hand-over and remote control stop offering a ghost copy of the same device. Connected devices stay however quiet they are.
 - Each value has one place. The environment is only for paths, the port and the first setup: the TMDB key (or its key file), the Seerr address and key file, and `SWIFTLY_ANONYMOUS_IMAGES=false` are copied into the server's settings once at the first start that sees them and ignored after that, so the settings page (or the setup wizard) is the one place to change them. If a value cannot be saved the environment still works for that run; the key is never written to a log.
 - The metadata language and country come from the server's time zone and are no longer asked in the setup wizard; the two fields appear (in the wizard) only when the hidden Advanced switch is on. A language chosen earlier is kept.
