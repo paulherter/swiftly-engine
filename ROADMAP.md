@@ -7,6 +7,7 @@ Last reviewed: 2026-12-21
 
 ## Planned
 
+- Profile switch on a device with an optional PIN (each person signs in with their own account until then).
 - Music: an equaliser in the web player, a page for music request rights and quotas, and tag and rename tools for music files.
 - Web settings for what is now set only through the API: session limit, lockout and the SyncPlay right per person, the subtitle look and size per account, and the easy PIN.
 - More music downloaders beyond slskd and Lidarr.
@@ -19,11 +20,9 @@ Last reviewed: 2026-12-21
 
 ## Done
 
-- Profile switch on a signed-in device, at home and away: `GET /swiftly/v1/profiles` lists the people of the household and `POST /swiftly/v1/auth/switch` signs the same device in as one of them with their PIN (from the home network or from outside). Five wrong PINs lock that PIN for 15 minutes, outside tries count too, and a person with no PIN still switches only at home.
 - Follow an artist: a person can follow artists of the library (`PUT` and `DELETE /swiftly/v1/music/artists/{id}/follow`, the list at `GET /swiftly/v1/music/follows`), and when a library scan adds a new album by a followed artist, that person gets a "new album" notice in their inbox (switchable per person like the other notices). Follows are private to each person.
 - Music stays apart from films: the video home of Swiftly Player no longer shows a Music row, and tests now prove it both ways. Film lists, latest, search, resume and next up never return a song, album or artist (the music library is only a view of its own), and Subsonic apps never receive a movie, show or episode in any list, search, genre, favourite or by-id answer.
 - Music keeps the day you liked a song, album or artist: "Recently liked" lists (the Swiftly API `GET /music/tracks?favorite=true`, Subsonic `getStarred` and `getStarred2`, and the `starred` date of every item) now put the newest favourite on top, and playing a song never changes its date. Unliking clears it, liking again starts a new day. Older favourites start from their last change.
-- Swiftly Wish is the one request service offered: Settings no longer lists Seerr as the service that answers requests. A Seerr you already use keeps working until you move its requests over with the Seerr move.
 - The README says how to update (`docker compose pull`, and how to go back) and how to restore a backup; the move guide takes Jellyfin and Seerr over in one go.
 - The setup wizard ticks a music folder by itself: it counts the songs in it (before, it counted only videos and left music unticked). The web setup was clicked through from the token to a playing film in Chromium and WebKit, on a phone and a desktop width.
 - Swiftly Player works against the engine as it does against Jellyfin: the list of calls the player makes was read again from its current code (245 calls: 118 Jellyfin calls, the engine's own API, Swiftly Wish's Seerr-compatible API and the music API) and every one is answered. New: other devices now show up as controllable once they report what they can do, so handing a film over to another device and steering it from a phone works; a listen played offline keeps the time it happened; the watched state of one title can be read on its own; "similar artists" and "more like this album" answer; the Swiftly Wish status check that apps use to find it answers; and the profile picture is served to Subsonic apps.
