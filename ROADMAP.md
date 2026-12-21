@@ -20,6 +20,7 @@ Last reviewed: 2026-12-21
 
 ## Done
 
+- Jumping through a converted film many times in a minute, or going through many titles on one account, no longer ends in "server is busy": the limits on conversion starts now only catch a client that loops (40 a minute per playback, 120 per account; before 10 and 30).
 - Kodi and the Jellyfin web client can read `/System/Configuration` and its `encoding` part as a plain person, like on Jellyfin (they got a 403 and a 404); the answer holds fixed values only.
 - Jellyfin apps find the same top of the library: a "Collections" view as soon as there is a box set (box sets no longer stand between the films), `/Items` without a parent and `/Items/Root` answer the views and the root folder, and `Ancestors` leads from an episode up to its library. An imported person's display settings are saved (the old Jellyfin id got a 404), a film answers an empty instant mix, a bad id in a filter matches nothing instead of failing the call, and the filter lists know every year and the tags.
 - Jellyfin apps play the episode you chose: `/Shows/{id}/Episodes` now starts at the asked episode, gives the one before and after it, takes a season number, pages and shuffles like Jellyfin. Before, the Android TV app always started at season 1 episode 1, and Swiftfin's next and previous pointed to the first episodes. Series with more than 1000 episodes are listed completely, and episodes sorted by name come in airing order.
