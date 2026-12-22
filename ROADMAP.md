@@ -7,6 +7,7 @@ Last reviewed: 2026-12-22
 
 ## Planned
 
+- The page for updates in the web admin area: the server side is done (see Done), the button and the switch "Automatic" are reachable only through the API so far. Updates start with the first public release.
 - Profile switch on a device with an optional PIN (each person signs in with their own account until then).
 - Music: an equaliser in the web player, a page for music request rights and quotas, and tag and rename tools for music files.
 - Web settings for what is now set only through the API: session limit and lockout per person, the subtitle look and size per account, and the easy PIN.
@@ -20,6 +21,7 @@ Last reviewed: 2026-12-22
 
 ## Done
 
+- Updates inside the one container, like Plex or Home Assistant: no second container and no Docker socket. Once a day the server looks for a newer version (version number only, can be switched off; administrators get one notice per version). One call downloads it, checks its signature and checksum, copies the database and restarts. A small launcher starts the newest checked version; a newer image always wins over an older download. When a new version crashes, hangs or takes the container down, the launcher puts the database copy back and starts the previous version; once a version came up, the copy is never put back. With automatic updates on, this happens at night, when nobody plays and the release is at least three days old.
 - The playlist of a film whose picture goes through untouched names what the film really weighs; it said 8 Mbit/s for every film.
 - A song that is converted into a file (mp3, m4a, FLAC) keeps to the highest sample rate the app names, as playlists and films already do.
 - Apple's player no longer waits for a long song that has to be converted: it needs the length of a file before it plays, so it is led to the song as a playlist, which names the length at once and can be jumped in. Other players that ask for the first bytes only get the song while it is being converted.
