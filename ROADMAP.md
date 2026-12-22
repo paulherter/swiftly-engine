@@ -20,6 +20,15 @@ Last reviewed: 2026-12-22
 
 ## Done
 
+- The playlist of a film whose picture goes through untouched names what the film really weighs; it said 8 Mbit/s for every film.
+- A song that is converted into a file (mp3, m4a, FLAC) keeps to the highest sample rate the app names, as playlists and films already do.
+- Apple's player no longer waits for a long song that has to be converted: it needs the length of a file before it plays, so it is led to the song as a playlist, which names the length at once and can be jumped in. Other players that ask for the first bytes only get the song while it is being converted.
+- Trailers named in NFO files are read, also the links Kodi writes for its YouTube plugin; they stand before the ones from the net.
+- Music apps can keep bookmarks (a place in a long track, per person) and list internet radio stations; administrators add, change and delete the stations from the app. The app opens a station itself, the server fetches nothing.
+- Converted sound keeps to the highest sample rate an app names (say 44.1 kHz), and the playlist of a converted song names the real weight of the song; it said 8 Mbit/s for every song.
+- When only the picture of a film has to be converted, sound the app can play is passed through untouched instead of being converted a second time, as long as it fits the bitrate the app asks for.
+- A long song or audiobook that has to be converted starts at once: the first playable part goes out while the rest is still being converted. The app waited up to 20 seconds in silence before. Short songs still come as a finished file with their length, and a conversion that fails on the way is reported as broken, not as a shorter song.
+- Switching subtitles off in the web player is remembered like any other choice: the next episode and every other app start without them. Only a chosen subtitle was kept before.
 - Converted sound follows the app and the file, no longer one recipe for all: 5.1 stays 5.1 for an app that takes six channels (it came as stereo or with made-up channels), stereo comes at 256 instead of 192 kbit/s, and the limits an app names for channels and bitrate are kept.
 - Music apps that ask for a song the way Jellyfin apps do get the original file when they can play it. Their profile's music part was not read, so every song was converted or refused; now the app's own choice of format, bitrate and channels decides.
 - Long songs and audiobooks saved as AAC (m4a) play when the app reads them while they are still being converted. A conversion that took longer than 20 seconds reached the app as a file without an index: no length, no sound.
