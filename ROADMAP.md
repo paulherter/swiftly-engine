@@ -12,6 +12,7 @@ Last reviewed: 2026-12-22
 - Music: an equaliser in the web player, a page for music request rights and quotas, and tag and rename tools for music files.
 - Web settings for what is now set only through the API: session limit and lockout per person, the subtitle look and size per account, and the easy PIN.
 - More music downloaders beyond slskd and Lidarr.
+- A page for the switch that sends Wish notices to phones through the relay (today only through the API), and the bell of the web taking the server's words for notices.
 
 ## In progress
 
@@ -21,6 +22,8 @@ Last reviewed: 2026-12-22
 
 ## Done
 
+- A clean stop waits for a database read that is still under way, up to two seconds. Before, such a read could leave extra files next to the database when the server was stopped in that moment; nothing was lost, the next start cleaned them up.
+- Wish notices on the phone through Swiftly Player, also with the app closed (server side; the push relay is not online yet and the app part is still to come). The server sends a notice encrypted for this one phone; the relay and Apple see no title and no name. An app that is open gets no push on top. A child's notices wait for its hours, and signing out, a revoked device or a deleted account ends them. When the relay is slow or gone, nothing else on the server waits for it: the notice is tried again for a while and stays under the bell. Administrators can switch it off through the API (`/admin/notice-relay`), then nothing leaves the server. A notice whose title is hidden when the others arrive is not lost: it comes once the title opens. Test notices are limited to five a day per person. Notices now also come in words (German, English), apps can confirm them and send themselves a test one.
 - Updates inside the one container, like Plex or Home Assistant: no second container and no Docker socket. Once a day the server looks for a newer version (version number only, can be switched off; administrators get one notice per version). One call downloads it, checks its signature and checksum, copies the database and restarts. A small launcher starts the newest checked version; a newer image always wins over an older download. When a new version crashes, hangs or takes the container down, the launcher puts the database copy back and starts the previous version; once a version came up, the copy is never put back. With automatic updates on, this happens at night, when nobody plays and the release is at least three days old.
 - The playlist of a film whose picture goes through untouched names what the film really weighs; it said 8 Mbit/s for every film.
 - A song that is converted into a file (mp3, m4a, FLAC) keeps to the highest sample rate the app names, as playlists and films already do.
@@ -31,10 +34,10 @@ Last reviewed: 2026-12-22
 - When only the picture of a film has to be converted, sound the app can play is passed through untouched instead of being converted a second time, as long as it fits the bitrate the app asks for.
 - A long song or audiobook that has to be converted starts at once: the first playable part goes out while the rest is still being converted. The app waited up to 20 seconds in silence before. Short songs still come as a finished file with their length, and a conversion that fails on the way is reported as broken, not as a shorter song.
 - Switching subtitles off in the web player is remembered like any other choice: the next episode and every other app start without them. Only a chosen subtitle was kept before.
+- The bell keeps to what a person may see: a notice about a title that a closed library, an age limit, a blocked tag or a missing rating hides from them, or about requests they no longer manage, is in no list, count, live socket or message to the phone. It comes back when the title is open to them again.
 - Converted sound follows the app and the file, no longer one recipe for all: 5.1 stays 5.1 for an app that takes six channels (it came as stereo or with made-up channels), stereo comes at 256 instead of 192 kbit/s, and the limits an app names for channels and bitrate are kept.
 - Music apps that ask for a song the way Jellyfin apps do get the original file when they can play it. Their profile's music part was not read, so every song was converted or refused; now the app's own choice of format, bitrate and channels decides.
 - Long songs and audiobooks saved as AAC (m4a) play when the app reads them while they are still being converted. A conversion that took longer than 20 seconds reached the app as a file without an index: no length, no sound.
-- The bell keeps to what a person may see: a notice about a title that a closed library, an age limit, a blocked tag or a missing rating hides from them, or about requests they no longer manage, is in no list, count or live socket. It comes back when the title is open to them again.
 - An image build never takes compiled parts of another checkout from the shared build cache any more; two branches built one after the other could mix before.
 - Lists in Jellyfin apps match Jellyfin more closely: in a list of everything a film inside a collection you made stands as that collection (collections made automatically from TMDB hide nothing, a list of films stays a list of films), `SeriesStatus` finds running and ended series, a series carries its `Status`, and an app that wants no total gets the length of the page.
 - Films and series name their producers and every writer, not only the director and the first writers, and series know whether they still run. Both come with the TMDB answer a title asks for anyway or from the NFO file; titles that are already there are read once more by themselves.
