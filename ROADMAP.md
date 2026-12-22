@@ -3,7 +3,7 @@
 Swiftly Engine is a self-hosted media server written in Rust. It is in alpha (0.1.0-alpha.1): it runs day to day, and the database layout can still change between alphas.
 This page lists what is planned, what is in progress and what is done. It has no dates: we ship when it works.
 
-Last reviewed: 2026-12-21
+Last reviewed: 2026-12-22
 
 ## Planned
 
@@ -20,10 +20,15 @@ Last reviewed: 2026-12-21
 
 ## Done
 
+- The first page of the web app no longer jumps on narrow screens while its typeface loads.
 - A channel logo no longer comes to somebody without a sign-in who only knows the channel's id; it needs the tag from the channel list. Posters are as open as before.
 - Notices wait for a child's hours: outside of them the live notice stream of an app is silent, and what came meanwhile arrives when the hours open.
 - A new password also puts the music apps out: the app passwords of that person are gone and a song that plays right then ends.
 - Your language decides the sound and the subtitles a film or episode starts with, and every app gets the same answer: the language you chose in the settings beats an English default track, commentary and audio description are passed over, and the five subtitle modes work as in Jellyfin. With "remember the track" on, a choice counts for the whole series and in every app. A track an app names itself stays what it was. Whoever may not convert hears the file's own default instead of an error. Before, the setting was stored and only the web player used it.
+- A film in several files (cd1, cd2) is one film: Jellyfin apps get the further files as parts (`AdditionalParts`) and play them one after the other, "Continue watching" opens the right file at the right place, and the film counts as seen near the end of the last file, not of the first. The web player shows one time bar over all files, goes on with the next one by itself and jumps between them. Credits are no longer guessed at the end of the first file.
+- The known security advisories are checked every night against the libraries the server and the web app ship with, not only when something is built; a check that could not run is reported as such.
+- Music apps (Feishin, Symfonium, Amperfy and others): stars for songs, albums and artists work (`setRating`) and show up again in every app, the "highest" list starts with your own stars, and an administrator can start a scan of the music folders from the app (`startScan`) and see when it is done. Before, both answered with an error, and the scan status always said that nothing runs.
+- Trailers from the net: films and series carry their YouTube trailers, in the library's language first, then English, in Jellyfin apps (`RemoteTrailers`, also as a list field) and in Swiftly's own API (`remoteTrailers`). They come with the TMDB answer a title asks for anyway, so there is no extra request, and trailer files next to the film still come first. A library that is already there gets them by itself after the update.
 - Seasons and episodes have their own cast: directors, writers, actors and guest stars, from the same TMDB request as before, so a scan asks nothing extra. Jellyfin apps show it on the episode page, a guest's page leads to the series, and NFO files keep guests apart (`<type>GuestStar</type>`). Portraits of guests are fetched after the scan. Episodes already in the library get their cast with the weekly refresh.
 - A film or episode you have already seen and start again shows up in "Weiterschauen" and keeps its tick, in every app and in the web UI. A place in a seen title that was last played more than 60 days ago (an import) stays out of the row.
 - Jellyfin apps learn whether they are at home (`/System/Endpoint` answers `IsLocal` and `IsInNetwork` from the caller's address), and `/Sessions/Playing/Ping` keeps a paused player's conversion and its entry in the session list alive.
