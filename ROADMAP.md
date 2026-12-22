@@ -20,7 +20,12 @@ Last reviewed: 2026-12-22
 
 ## Done
 
+- Lists in Jellyfin apps match Jellyfin more closely: in a list of everything a film inside a collection you made stands as that collection (collections made automatically from TMDB hide nothing, a list of films stays a list of films), `SeriesStatus` finds running and ended series, a series carries its `Status`, and an app that wants no total gets the length of the page.
+- Films and series name their producers and every writer, not only the director and the first writers, and series know whether they still run. Both come with the TMDB answer a title asks for anyway or from the NFO file; titles that are already there are read once more by themselves.
+- Swiftly Player and Jellyfin apps that open the page of a film through the programme route (`/LiveTv/Programs/{id}`) get the film, as from Jellyfin, no longer "not found".
+- Jellyfin apps read the metadata language and country the server really uses (`/System/Configuration`), no longer always English and the US.
 - The first page of the web app no longer jumps on narrow screens while its typeface loads.
+- The push relay that will bring Wish notices to iPhones (not switched on yet) works on web hosts with an old curl, where every push failed before, and its health page says no when Apple cannot be reached or refuses the key. One server can no longer use up a phone's share of notices, signing out has its own limit, and caps for everybody together keep the relay's database and log small.
 - A channel logo no longer comes to somebody without a sign-in who only knows the channel's id; it needs the tag from the channel list. Posters are as open as before.
 - Notices wait for a child's hours: outside of them the live notice stream of an app is silent, and what came meanwhile arrives when the hours open.
 - A new password also puts the music apps out: the app passwords of that person are gone and a song that plays right then ends.
