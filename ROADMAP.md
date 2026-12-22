@@ -20,6 +20,7 @@ Last reviewed: 2026-12-22
 
 ## Done
 
+- The bell keeps to what a person may see: a notice about a title that a closed library, an age limit, a blocked tag or a missing rating hides from them, or about requests they no longer manage, is in no list, count or live socket. It comes back when the title is open to them again.
 - An image build never takes compiled parts of another checkout from the shared build cache any more; two branches built one after the other could mix before.
 - Lists in Jellyfin apps match Jellyfin more closely: in a list of everything a film inside a collection you made stands as that collection (collections made automatically from TMDB hide nothing, a list of films stays a list of films), `SeriesStatus` finds running and ended series, a series carries its `Status`, and an app that wants no total gets the length of the page.
 - Films and series name their producers and every writer, not only the director and the first writers, and series know whether they still run. Both come with the TMDB answer a title asks for anyway or from the NFO file; titles that are already there are read once more by themselves.
