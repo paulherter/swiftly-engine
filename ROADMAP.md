@@ -20,6 +20,9 @@ Last reviewed: 2026-12-22
 
 ## Done
 
+- Converted sound follows the app and the file, no longer one recipe for all: 5.1 stays 5.1 for an app that takes six channels (it came as stereo or with made-up channels), stereo comes at 256 instead of 192 kbit/s, and the limits an app names for channels and bitrate are kept.
+- Music apps that ask for a song the way Jellyfin apps do get the original file when they can play it. Their profile's music part was not read, so every song was converted or refused; now the app's own choice of format, bitrate and channels decides.
+- Long songs and audiobooks saved as AAC (m4a) play when the app reads them while they are still being converted. A conversion that took longer than 20 seconds reached the app as a file without an index: no length, no sound.
 - The bell keeps to what a person may see: a notice about a title that a closed library, an age limit, a blocked tag or a missing rating hides from them, or about requests they no longer manage, is in no list, count or live socket. It comes back when the title is open to them again.
 - An image build never takes compiled parts of another checkout from the shared build cache any more; two branches built one after the other could mix before.
 - Lists in Jellyfin apps match Jellyfin more closely: in a list of everything a film inside a collection you made stands as that collection (collections made automatically from TMDB hide nothing, a list of films stays a list of films), `SeriesStatus` finds running and ended series, a series carries its `Status`, and an app that wants no total gets the length of the page.
