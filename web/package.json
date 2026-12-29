@@ -32,7 +32,7 @@
   "dependencies": {
     "@fontsource-variable/onest": "^5.2.0",
     "@lucide/svelte": "^1.84.0",
-    "hls.js": "^1.7.4",
+    "hls.js": "^1.7.5",
     "jassub": "2.5.38",
     "libpgs": "0.9.0",
     "qrcode-generator": "^2.0.4"
