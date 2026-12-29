@@ -7,7 +7,8 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+]
 
 [licenses]
 version = 2
@@ -24,6 +25,8 @@ allow = [
     "CC0-1.0",
     # Permissive data license of the Mozilla root certificate list (webpki-root-certs, via reqwest).
     "CDLA-Permissive-2.0",
+    # Boost licence (permissive, MPL-compatible): xxhash-rust, pulled in by notify.
+    "BSL-1.0",
 ]
 unused-allowed-license = "allow"
 confidence-threshold = 0.9

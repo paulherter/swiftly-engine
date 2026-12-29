@@ -1,0 +1,112 @@
+{
+  "dry_run": false,
+  "users": {
+    "in_jellyfin": 3,
+    "created": 0,
+    "existing": 3,
+    "admins": 1,
+    "password_kept": 0,
+    "reset_required": 0,
+    "folder_limited": 1,
+    "folder_limited_unresolved": 0,
+    "folder_mapped_by_content": 1,
+    "library_access": [
+      {
+        "user": "kid",
+        "library": "",
+        "reason": "hidden_missing",
+        "here": null,
+        "right": "watch",
+        "count": 2,
+        "titles": [
+          "Dune",
+          "Not in the engine"
+        ]
+      }
+    ],
+    "aliases_added": 0,
+    "with_avatar_in_db": 1,
+    "avatars_copied": 0,
+    "avatars_missing": 0
+  },
+  "items": {
+    "episode": {
+      "total": 1,
+      "by_provider": 0,
+      "by_path": 0,
+      "by_name": 0,
+      "by_structure": 1,
+      "unmatched": 0
+    },
+    "movie": {
+      "total": 4,
+      "by_provider": 1,
+      "by_path": 1,
+      "by_name": 1,
+      "by_structure": 0,
+      "unmatched": 1
+    },
+    "season": {
+      "total": 1,
+      "by_provider": 0,
+      "by_path": 0,
+      "by_name": 0,
+      "by_structure": 1,
+      "unmatched": 0
+    },
+    "series": {
+      "total": 1,
+      "by_provider": 1,
+      "by_path": 0,
+      "by_name": 0,
+      "by_structure": 0,
+      "unmatched": 0
+    }
+  },
+  "data": {
+    "rows_read": 7,
+    "played": 5,
+    "resume": 1,
+    "favourites": 2,
+    "rows_usable": 6,
+    "created": 0,
+    "updated": 0,
+    "unchanged": 6,
+    "parked": 1,
+    "dropped": 1,
+    "skipped": 0
+  },
+  "changes": {
+    "redirects_added": 0,
+    "redirects_unchanged": 6,
+    "added_at_set": 0,
+    "added_at_unchanged": 5,
+    "provider_ids_added": 0,
+    "provider_ids_corrected": 0,
+    "provider_ids_unchanged": 3,
+    "titles_set": 0
+  },
+  "playlists": {
+    "in_source": 1,
+    "created": 0,
+    "existing": 1,
+    "members_added": 0,
+    "members_unmatched": 0,
+    "skipped_empty": 0
+  },
+  "skipped_types": {
+    "Audio": 1
+  },
+  "unmatched": [
+    {
+      "kind": "movie",
+      "name": "Not in the engine",
+      "year": 2000,
+      "has_watch_data": true
+    }
+  ],
+  "unmatched_total": 1,
+  "notes": [
+    "Avatars are files in the Jellyfin config folder: give imagesDir (a folder with copies of them) to import them."
+  ]
+}

@@ -1,0 +1,20 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+manifestVersion: 1
+id: swiftly-engine
+category: media
+name: Swiftly Engine
+version: "0.1.0-beta.1"
+tagline: Your own media server. Movies, series, music and Live TV, with many Jellyfin apps.
+description: >-
+  Self-hosted media server with a Jellyfin-compatible API and its own web interface.
+developer: Swiftly
+website: https://github.com/paulherter/swiftly-engine
+dependencies: []
+repo: https://github.com/paulherter/swiftly-engine
+support: https://github.com/paulherter/swiftly-engine/issues
+port: 8096
+path: "/web/"
+gallery: []
+releaseNotes: ""
+submitter: Swiftly
+submission: ""

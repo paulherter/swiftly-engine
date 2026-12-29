@@ -1,0 +1,36 @@
+name: Client compatibility
+description: An app or device does not work with the server, or shows an error
+labels: [compatibility]
+body:
+  - type: input
+    id: client
+    attributes:
+      label: App and version
+      description: For example Swiftfin 1.4 on iPhone, Findroid on Android TV, Infuse on Apple TV. Say which API it uses (Jellyfin-compatible or Swiftly).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Engine version
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it fail?
+      options: [Sign-in, Home or library lists, Search, Title page, Playback, Subtitles, Seeking or resume, Watched marks or favourites, Music, Live TV, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what does the same app do on another server?
+      description: If you can compare with Jellyfin, say what it shows there.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log lines
+      description: Lines around the failure, including any "unknown route" lines. Remove tokens and private paths first.

@@ -1,0 +1,28 @@
+[package]
+name = "engine-images"
+description = "Image decode guard, resize to webp/jpeg, blurhash, disk cache with blake3 keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["webp"]
+# libwebp through the `webp` crate (C, built with cc). Without it the output is JPEG only (builds without a C compiler).
+webp = ["dep:webp"]
+
+[dependencies]
+blake3.workspace = true
+engine-media = { path = "../engine-media" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+webp = { version = "0.3", optional = true, default-features = false }
+blurhash = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,388 @@
+{
+ "client": "androidtv",
+ "note": "Jellyfin for Android TV (Kotlin SDK 1.8.12): MediaBrowser header, home rows with imageTypeLimit and NextUp cutoff, DisplayPreferences usersettings, PlaybackInfo with enableDirectStream/AlwaysBurnIn, stream.container URL, Capabilities with query params, ActiveEncodings stop.",
+ "auth": "androidtv",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Splashscreen?format=jpg&blur=0",
+   "auth": "client",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "client",
+   "body": {
+    "Username": "alice",
+    "Pw": "secret-pass"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Initiate",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Connect?secret=0123456789abcdef",
+   "auth": "client",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Me"
+  },
+  {
+   "method": "GET",
+   "path": "/UserImage?userId={user}&tag=x",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}&includeHidden=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&includeItemTypes=Movie&recursive=true&sortBy=SortName&sortOrder=Ascending&fields=PrimaryImageAspectRatio&fields=ChildCount&imageTypeLimit=1&enableTotalRecordCount=true&startIndex=0&limit=100"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&includeItemTypes=Movie&includeItemTypes=Series&recursive=true&filters=IsFavorite&sortBy=SortName&fields=PrimaryImageAspectRatio&imageTypeLimit=1&limit=50"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&includeItemTypes=Movie&recursive=true&sortBy=DateCreated&sortOrder=Descending&filters=IsUnplayed&limit=50&imageTypeLimit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&recursive=true&sortBy=PremiereDate&sortOrder=Descending&limit=50&nameStartsWith=M"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&searchTerm=mov&limit=24&includeItemTypes=Movie&includeItemTypes=Series&includeItemTypes=Episode&recursive=true&imageTypeLimit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}&parentId={library}&limit=50&imageTypeLimit=1&fields=PrimaryImageAspectRatio&groupItems=true"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}&limit=50&imageTypeLimit=1&enableTotalRecordCount=false&mediaTypes=Video&fields=PrimaryImageAspectRatio&excludeItemTypes=Audio"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}&limit=50&imageTypeLimit=1&enableTotalRecordCount=false&fields=PrimaryImageAspectRatio&nextUpDateCutoff=2026-01-01T00%3A00%3A00.000Z&enableResumable=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/Upcoming?userId={user}&limit=50&imageTypeLimit=1&fields=PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Genres?userId={user}&parentId={library}&sortBy=SortName&includeItemTypes=Movie"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists?userId={user}&limit=50&sortBy=SortName"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists/AlbumArtists?userId={user}&limit=50&sortBy=SortName"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{series}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Similar?userId={user}&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/LocalTrailers?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/SpecialFeatures?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Intros?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/AdditionalParts?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/InstantMix?userId={user}&limit=50",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Playlists/{playlist}/Items?userId={user}&limit=50",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?userId={user}&fields=ItemCounts&fields=PrimaryImageAspectRatio&imageTypeLimit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}&fields=Overview&fields=MediaSources&fields=MediaStreams&fields=ChildCount&imageTypeLimit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/MediaSegments/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/DisplayPreferences/usersettings?userId={user}&client=androidtv"
+  },
+  {
+   "method": "POST",
+   "path": "/DisplayPreferences/usersettings?userId={user}&client=androidtv",
+   "body": {
+    "Id": "usersettings",
+    "SortBy": "SortName",
+    "SortOrder": "Ascending",
+    "RememberIndexing": false,
+    "CustomPrefs": {
+     "homesection0": "resume"
+    },
+    "Client": "androidtv"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "MediaSourceId": "{source}",
+    "StartTimeTicks": 0,
+    "DeviceProfile": {
+     "Name": "AndroidTV",
+     "MaxStreamingBitrate": 100000000,
+     "DirectPlayProfiles": [
+      {
+       "Container": "mp4,m4v,mkv,webm",
+       "Type": "Video",
+       "VideoCodec": "h264,hevc,vp9",
+       "AudioCodec": "aac,ac3,eac3,opus,mp3"
+      }
+     ],
+     "TranscodingProfiles": [
+      {
+       "Container": "ts",
+       "Type": "Video",
+       "Protocol": "hls",
+       "Context": "Streaming",
+       "VideoCodec": "h264",
+       "AudioCodec": "aac",
+       "MaxAudioChannels": "6",
+       "MinSegments": 1,
+       "BreakOnNonKeyFrames": false,
+       "CopyTimestamps": false
+      }
+     ],
+     "CodecProfiles": [],
+     "ContainerProfiles": [],
+     "ResponseProfiles": [],
+     "SubtitleProfiles": [
+      {
+       "Format": "srt",
+       "Method": "External"
+      },
+      {
+       "Format": "ass",
+       "Method": "Encode"
+      }
+     ]
+    },
+    "EnableDirectStream": true,
+    "EnableDirectPlay": true,
+    "MaxAudioChannels": 6,
+    "AllowVideoStreamCopy": true,
+    "AllowAudioStreamCopy": true,
+    "AutoOpenLiveStream": true,
+    "AlwaysBurnInSubtitleWhenTranscoding": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "MediaSourceId": "{source}",
+    "StartTimeTicks": 0,
+    "DeviceProfile": {
+     "Name": "AndroidTV",
+     "MaxStreamingBitrate": 100000000,
+     "DirectPlayProfiles": [
+      {
+       "Container": "mp4,m4v,mkv,webm",
+       "Type": "Video",
+       "VideoCodec": "h264,hevc,vp9",
+       "AudioCodec": "aac,ac3,eac3,opus,mp3"
+      }
+     ],
+     "TranscodingProfiles": [
+      {
+       "Container": "ts",
+       "Type": "Video",
+       "Protocol": "hls",
+       "Context": "Streaming",
+       "VideoCodec": "h264",
+       "AudioCodec": "aac",
+       "MaxAudioChannels": "6",
+       "MinSegments": 1,
+       "BreakOnNonKeyFrames": false,
+       "CopyTimestamps": false
+      }
+     ],
+     "CodecProfiles": [],
+     "ContainerProfiles": [],
+     "ResponseProfiles": [],
+     "SubtitleProfiles": [
+      {
+       "Format": "srt",
+       "Method": "External"
+      },
+      {
+       "Format": "ass",
+       "Method": "Encode"
+      }
+     ]
+    },
+    "EnableDirectStream": false,
+    "EnableDirectPlay": false,
+    "AudioStreamIndex": 1,
+    "SubtitleStreamIndex": -1,
+    "AllowVideoStreamCopy": true,
+    "AllowAudioStreamCopy": true,
+    "AutoOpenLiveStream": true
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream?container=mkv&mediaSourceId={source}&static=true&tag=abc",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/Subtitles/0/Stream.srt",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/Trickplay/320/0.jpg",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Capabilities?playableMediaTypes=Video&playableMediaTypes=Audio&supportedCommands=DisplayMessage&supportedCommands=SetSubtitleStreamIndex&supportedCommands=SetAudioStreamIndex&supportsMediaControl=true&supportsPersistentIdentifier=false"
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PositionTicks": 0,
+    "CanSeek": true,
+    "IsPaused": false,
+    "IsMuted": false,
+    "PlayMethod": "DirectPlay",
+    "PlaySessionId": "ps1",
+    "VolumeLevel": 100
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PositionTicks": 100000000,
+    "CanSeek": true,
+    "IsPaused": false,
+    "IsMuted": false,
+    "PlayMethod": "DirectPlay",
+    "PlaySessionId": "ps1",
+    "EventName": "TimeUpdate"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PositionTicks": 200000000,
+    "PlaySessionId": "ps1"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/Videos/ActiveEncodings?deviceId=dev-1&playSessionId=ps1"
+  },
+  {
+   "method": "POST",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary?maxHeight=600&quality=90&tag=abc",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Backdrop?maxWidth=1920&quality=90",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/ClientLog/Document",
+   "data404": true,
+   "body": {
+    "x": "y"
+   }
+  }
+ ]
+}

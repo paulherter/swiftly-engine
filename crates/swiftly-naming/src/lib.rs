@@ -4,6 +4,7 @@
 //! strict order, strict first and optimistic last, and every result carries
 //! the [`Confidence`] of the rule family that matched.
 
+mod artists;
 mod episode;
 mod ext;
 mod external;
@@ -17,14 +18,15 @@ mod text;
 mod title;
 mod video;
 
+pub use artists::{artist_key, primary_artist, split_artist_names};
 pub use ext::extension_kind;
-pub use external::external_file;
-pub use extras::{classify_extra, is_ignored_path};
+pub use external::{external_file, same_language};
+pub use extras::{classify_extra, dir_is_extras, is_ignored_path};
 pub use format::{format_episode, format_movie};
 pub use ids::provider_ids_in;
-pub use music::parse_music;
+pub use music::{is_disc_dir, parse_music};
 pub use season::{parse_season_dir, parse_season_dir_in};
-pub use text::normalize_title;
+pub use text::{is_generic_episode_title, normalize_title};
 pub use video::parse_video;
 
 /// Version of the rule set. Bump it with every rule change so a rescan can

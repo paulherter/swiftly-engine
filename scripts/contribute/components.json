@@ -1,0 +1,1121 @@
+{
+ "title": "Components of the Swiftly Engine web interface",
+ "output": "COMPONENTS.md",
+ "intro": [
+  "Every shared interface component of the web interface, with its file. Look here before you build anything that is visible.",
+  "",
+  "## How to choose",
+  "",
+  "1. Find what you need in the tables below and open the file. Use the component as it is.",
+  "2. It almost fits? Extend the shared component: add a mode, a state or a property. Do not copy it into your page.",
+  "3. Nothing fits? Say so in the pull request, then add a new shared component beside the others in `web/src/lib/parts/`, not inside a page.",
+  "4. One component serves the phone and the wide window. Look at both when you change one.",
+  "5. Colors, sizes, corners, type and motion come from the design tokens. A component already uses them; your code should not need raw values.",
+  "",
+  "Import with `#lib`, for example `import Btn from '#lib/parts/Btn.svelte'`. When a folder has an older and a newer part for the same thing, the note says which one to take.",
+  "",
+  "After you add, rename or remove a component, update `scripts/contribute/components.json` and run `python3 scripts/contribute/components.py`. `--check` tells what is missing.",
+  "",
+  "In the examples, long arguments and wording are shortened to `…`. The wording inside `t('…')` is the key of a text; see the Texts section of [CONTRIBUTING.md](CONTRIBUTING.md#texts)."
+ ],
+ "systems": {
+  "web": {
+   "label": "Web",
+   "complete": true,
+   "parts": [
+    "web/src/lib/parts/*.svelte",
+    "web/src/lib/parts/ask.ts",
+    "web/src/lib/parts/menu.ts",
+    "web/src/lib/parts/toast.ts",
+    "web/src/lib/parts/share.ts",
+    "web/src/lib/parts/hold.ts",
+    "web/src/lib/parts/motion.ts",
+    "web/src/lib/parts/path.ts",
+    "web/src/lib/parts/stage.ts",
+    "web/src/lib/ui/*.svelte",
+    "web/src/lib/ui/music/*.svelte",
+    "web/src/lib/settings/*.svelte",
+    "web/src/lib/title/*.svelte",
+    "web/src/lib/player/ui/*.svelte"
+   ],
+   "usage": [
+    "web/src/routes/**/*.svelte",
+    "web/src/lib/**/*.svelte"
+   ],
+   "usage_exclude": [
+    "routes/settings/home/",
+    "routes/setup/",
+    "routes/login/",
+    "settings/system/tasks/",
+    "routes/books/",
+    "routes/photos/"
+   ],
+   "short": {
+    "parts/": "web/src/lib/parts/",
+    "ui/": "web/src/lib/ui/",
+    "music/": "web/src/lib/ui/music/",
+    "player/": "web/src/lib/player/ui/"
+   }
+  }
+ },
+ "groups": [
+  {
+   "id": "buttons",
+   "name": "Buttons and chips"
+  },
+  {
+   "id": "rows",
+   "name": "Rows and settings"
+  },
+  {
+   "id": "tiles",
+   "name": "Tiles and rails"
+  },
+  {
+   "id": "navigation",
+   "name": "Navigation"
+  },
+  {
+   "id": "menus",
+   "name": "Menus"
+  },
+  {
+   "id": "sheets",
+   "name": "Sheets and dialogs"
+  },
+  {
+   "id": "states",
+   "name": "States: loading, empty, error, messages"
+  },
+  {
+   "id": "input",
+   "name": "Input"
+  },
+  {
+   "id": "headers",
+   "name": "Pages with a head"
+  },
+  {
+   "id": "player",
+   "name": "Player"
+  },
+  {
+   "id": "motion",
+   "name": "Motion"
+  },
+  {
+   "id": "surfaces",
+   "name": "Icons and backgrounds"
+  }
+ ],
+ "common_types": [],
+ "forbid": [
+  "/Users/",
+  "https?://"
+ ],
+ "signature_limit": 420,
+ "internal_intro": "These belong to one page or one job. Do not build a second one, and do not use them elsewhere.",
+ "internal": {
+  "web": {
+   "HomeWish.svelte": "A part of one page.",
+   "VideoWish.svelte": "A part of one page.",
+   "MusicWish.svelte": "A part of one page.",
+   "MusicFind.svelte": "A part of one page.",
+   "PhotoViewer.svelte": "A part of one page.",
+   "EpisodeBatch.svelte": "A part of one page.",
+   "CastEditor.svelte": "A part of one page.",
+   "AddToPlaylist.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "ApproveSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "DeclineSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "DeleteRequestSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "EditRequestSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "FixTitle.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "ReportIssueSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "RequestSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "SubtitleSearch.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "DeleteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "InviteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "MusicEditSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "ChannelsMenu.svelte": "A menu of the video player.",
+   "EpisodesMenu.svelte": "A menu of the video player.",
+   "LookMenu.svelte": "A menu of the video player.",
+   "SettingsMenu.svelte": "A menu of the video player.",
+   "TracksMenu.svelte": "A menu of the video player.",
+   "PageHead.svelte": "The head of the older settings pages. New ones have none: the frame shows the title.",
+   "path.ts": "Shortens the path of a folder for a row.",
+   "stage.ts": "Decides where a menu or a sheet is attached."
+  }
+ },
+ "components": [
+  {
+   "id": "button",
+   "name": "Button",
+   "group": "buttons",
+   "needs": [
+    "a button with a word",
+    "the main action of a page",
+    "a bare word to press"
+   ],
+   "purpose": "The button with a word. `main` is white and 52 high (44 with `compact`), `side` is the quiet surface, `word` is a bare word in the accent.",
+   "note": "One white main button per page. Everything beside it is `side` or a round button. `busy` turns inside the button, `done` draws the watched part in it.",
+   "web": [
+    "Btn"
+   ]
+  },
+  {
+   "id": "round-button",
+   "name": "Round button",
+   "group": "buttons",
+   "needs": [
+    "a button with only an icon",
+    "the actions beside the play button",
+    "back, bell, profile"
+   ],
+   "purpose": "The round glass button with one icon; `small` is the smaller one.",
+   "note": "`label` is what a screen reader says. It is required.",
+   "web": [
+    "Round"
+   ]
+  },
+  {
+   "id": "chip",
+   "name": "Chip",
+   "group": "buttons",
+   "needs": [
+    "a filter",
+    "a small button on glass that opens something"
+   ],
+   "purpose": "A glass chip, 32 high. `on` lights it in the accent; leave it out for a chip that only opens something.",
+   "web": [
+    "Chip"
+   ]
+  },
+  {
+   "id": "select-chip",
+   "name": "Chip with a menu",
+   "group": "buttons",
+   "needs": [
+    "sort by, group by",
+    "a chip that opens a list of choices"
+   ],
+   "purpose": "A chip that shows the chosen value and opens the menu of the others. `lit` marks a choice that is not the usual one.",
+   "web": [
+    "SelectButton"
+   ]
+  },
+  {
+   "id": "settings-group",
+   "name": "Settings group",
+   "group": "rows",
+   "needs": [
+    "a group of rows in the settings",
+    "a card"
+   ],
+   "purpose": "A group of settings rows under a small heading.",
+   "note": "`foot` is a line below the group. It is for a fact the person has to know, never to explain a row.",
+   "web": [
+    "Cells"
+   ]
+  },
+  {
+   "id": "settings-row",
+   "name": "Settings row",
+   "group": "rows",
+   "needs": [
+    "a row with a value",
+    "a row with a switch",
+    "a row that leads to another page"
+   ],
+   "purpose": "One row of the settings: icon, title, value and what follows it. With `on` it is a switch, `end` says whether it leads on (`go`) or opens a menu (`menu`).",
+   "note": "In the settings window the same row is 44 high, without the icon. The component does that.",
+   "web": [
+    "Cell"
+   ]
+  },
+  {
+   "id": "settings-choice",
+   "name": "Settings row with a choice",
+   "group": "rows",
+   "needs": [
+    "one value out of a list in the settings"
+   ],
+   "purpose": "A settings row whose value stands at the end; a press opens the list with a tick. `level` puts a slider into the row in the settings window.",
+   "web": [
+    "Choice"
+   ]
+  },
+  {
+   "id": "settings-hub",
+   "name": "List of settings pages",
+   "group": "rows",
+   "needs": [
+    "a settings page that only leads to others"
+   ],
+   "purpose": "The pages under one settings page, as rows. It reads them from `web/src/lib/settings/pages.ts`.",
+   "web": [
+    "Hub"
+   ]
+  },
+  {
+   "id": "switch",
+   "name": "Switch",
+   "group": "rows",
+   "needs": [
+    "a switch in a row that has buttons of its own"
+   ],
+   "purpose": "The bare switch of a row that is no button itself. A plain row with a switch is the settings row with `on`.",
+   "web": [
+    "Toggle"
+   ]
+  },
+  {
+   "id": "segments",
+   "name": "Segments",
+   "group": "rows",
+   "needs": [
+    "two to four words side by side on a settings row"
+   ],
+   "purpose": "The switch between a few words on a settings row; the field glides under the chosen one.",
+   "web": [
+    "Segs"
+   ]
+  },
+  {
+   "id": "sheet-row",
+   "name": "Sheet row",
+   "group": "rows",
+   "needs": [
+    "a row in a sheet",
+    "a list to tick in a sheet"
+   ],
+   "purpose": "A row of a sheet, 52 high. `item` has an icon and two lines, `choice` a value and an arrow, `switch` a switch, `pick` a ring that fills.",
+   "web": [
+    "Row"
+   ]
+  },
+  {
+   "id": "sheet-row-menu",
+   "name": "Sheet row with a menu",
+   "group": "rows",
+   "needs": [
+    "one value out of a list in a sheet"
+   ],
+   "purpose": "A row of a sheet with its value; pressed, it opens the menu of the others.",
+   "web": [
+    "PickRow"
+   ]
+  },
+  {
+   "id": "letter-rail",
+   "name": "Letter rail",
+   "group": "rows",
+   "needs": [
+    "jump to a letter in a long list"
+   ],
+   "purpose": "The letters at the side of a library that stands by name. Press or drag along it.",
+   "web": [
+    "LetterRail"
+   ]
+  },
+  {
+   "id": "file-rows",
+   "name": "File details",
+   "group": "rows",
+   "needs": [
+    "container, picture, sound and subtitles of a file"
+   ],
+   "purpose": "What the chosen file is, as rows.",
+   "web": [
+    "FileRows"
+   ]
+  },
+  {
+   "id": "season-rows",
+   "name": "Seasons to tick",
+   "group": "rows",
+   "needs": [
+    "choose seasons for a request"
+   ],
+   "purpose": "The seasons of a series to tick. One that is there or asked for says so and stays as it is.",
+   "web": [
+    "SeasonRows"
+   ]
+  },
+  {
+   "id": "song-rows",
+   "name": "Songs",
+   "group": "rows",
+   "needs": [
+    "a list of songs"
+   ],
+   "purpose": "The rows of songs. A press plays from there on; the menu button and the right click open the same menu.",
+   "note": "`PagedSongs` loads a long list as it is scrolled.",
+   "web": [
+    "Songs",
+    "PagedSongs",
+    "Plus",
+    "Waves"
+   ]
+  },
+  {
+   "id": "movable-rows",
+   "name": "Rows to reorder",
+   "group": "rows",
+   "needs": [
+    "change the order of songs"
+   ],
+   "purpose": "Songs whose order can be changed, with a handle that is pulled or moved with the arrow keys.",
+   "web": [
+    "Movable"
+   ]
+  },
+  {
+   "id": "tile",
+   "name": "Tile",
+   "group": "tiles",
+   "needs": [
+    "a film, series or episode in a list"
+   ],
+   "purpose": "The tile of a title: picture, name, second line, and the marks for watched and progress. `shape` is a poster or landscape.",
+   "web": [
+    "Tile"
+   ]
+  },
+  {
+   "id": "rail",
+   "name": "Rail",
+   "group": "tiles",
+   "needs": [
+    "a row of tiles with a heading that scrolls sideways"
+   ],
+   "purpose": "A heading with a row of tiles below it.",
+   "web": [
+    "Rail"
+   ]
+  },
+  {
+   "id": "shelf",
+   "name": "Library page",
+   "group": "tiles",
+   "needs": [
+    "a whole library with filter, order and posters"
+   ],
+   "purpose": "A library: its title, the chips for filter and order, the posters, and the letters at the side when it stands by name.",
+   "web": [
+    "Shelf"
+   ]
+  },
+  {
+   "id": "picture",
+   "name": "Picture",
+   "group": "tiles",
+   "needs": [
+    "any picture from the server"
+   ],
+   "purpose": "A picture from the server. It fades in once; without one it is a quiet surface with the icon of its kind.",
+   "note": "Never an `<img>` of your own: the component asks for the right size.",
+   "web": [
+    "Art"
+   ]
+  },
+  {
+   "id": "stack-tile",
+   "name": "Collection or playlist tile",
+   "group": "tiles",
+   "needs": [
+    "a collection or a playlist among others"
+   ],
+   "purpose": "The poster of the first title, the name, and how many are in it.",
+   "web": [
+    "StackTile",
+    "CollectionTile",
+    "PlaylistTile"
+   ]
+  },
+  {
+   "id": "extra-tile",
+   "name": "Extra tile",
+   "group": "tiles",
+   "needs": [
+    "a trailer or a featurette"
+   ],
+   "purpose": "One extra as a landscape tile, kind and runtime under the title.",
+   "web": [
+    "ExtraTile"
+   ]
+  },
+  {
+   "id": "outside-tile",
+   "name": "Tile of a title that is not here",
+   "group": "tiles",
+   "needs": [
+    "a title that can be requested"
+   ],
+   "purpose": "A title from outside the library: where its request stands, or a plus.",
+   "web": [
+    "OutTile"
+   ]
+  },
+  {
+   "id": "people",
+   "name": "People",
+   "group": "tiles",
+   "needs": [
+    "the cast"
+   ],
+   "purpose": "Round pictures with name and part, for a rail or a grid.",
+   "web": [
+    "People"
+   ]
+  },
+  {
+   "id": "face",
+   "name": "Profile picture",
+   "group": "tiles",
+   "needs": [
+    "the picture of a person who uses the server"
+   ],
+   "purpose": "The round picture of a person, or the first letter while there is none.",
+   "web": [
+    "Face"
+   ]
+  },
+  {
+   "id": "channel-logo",
+   "name": "Channel logo",
+   "group": "tiles",
+   "needs": [
+    "the logo of a TV channel"
+   ],
+   "purpose": "The logo of a channel on its tile. A dark one gets a light plate, a missing one shows the number.",
+   "web": [
+    "ChannelLogo"
+   ]
+  },
+  {
+   "id": "music-tile",
+   "name": "Music tile",
+   "group": "tiles",
+   "needs": [
+    "an album, artist or playlist"
+   ],
+   "purpose": "The tile of music: a square cover, round for an artist, and two lines.",
+   "web": [
+    "MusicTile",
+    "ArtistTile",
+    "ReleaseTile"
+   ]
+  },
+  {
+   "id": "music-cover",
+   "name": "Music cover",
+   "group": "tiles",
+   "needs": [
+    "the cover of an album"
+   ],
+   "purpose": "The one picture of music, square, as large as its place.",
+   "web": [
+    "Cover",
+    "Heart"
+   ]
+  },
+  {
+   "id": "music-genres",
+   "name": "Genre tiles",
+   "group": "tiles",
+   "needs": [
+    "choose a music genre"
+   ],
+   "purpose": "The genres as low tiles, each in its own fixed color.",
+   "web": [
+    "Genres"
+   ]
+  },
+  {
+   "id": "music-again",
+   "name": "Listen again",
+   "group": "tiles",
+   "needs": [
+    "music that was played lately"
+   ],
+   "purpose": "Equal rows of cover and words for what was played lately.",
+   "web": [
+    "Again"
+   ]
+  },
+  {
+   "id": "top-bar",
+   "name": "Top bar",
+   "group": "navigation",
+   "needs": [
+    "the bar at the top"
+   ],
+   "purpose": "The bar at the top: back, title, search, bell and profile. The root layout places it.",
+   "web": [
+    "Topbar"
+   ]
+  },
+  {
+   "id": "side-bar",
+   "name": "Side bar",
+   "group": "navigation",
+   "needs": [
+    "the areas in a wide window"
+   ],
+   "purpose": "The side bar of a wide window. The areas come from `web/src/lib/nav.svelte.ts`.",
+   "note": "`Side` is the one of the music half.",
+   "web": [
+    "SideNav",
+    "Side"
+   ]
+  },
+  {
+   "id": "product-switch",
+   "name": "Player and Music switch",
+   "group": "navigation",
+   "needs": [
+    "change between video and music"
+   ],
+   "purpose": "The switch between video and music, only for somebody who has music.",
+   "web": [
+    "ProductSwitch"
+   ]
+  },
+  {
+   "id": "view-switch",
+   "name": "Title with a menu",
+   "group": "navigation",
+   "needs": [
+    "change between films, series and collections"
+   ],
+   "purpose": "The title of a library page that opens the menu of its neighbours.",
+   "web": [
+    "ViewSwitch"
+   ]
+  },
+  {
+   "id": "tabs",
+   "name": "Tabs",
+   "group": "navigation",
+   "needs": [
+    "seasons",
+    "parts of one page"
+   ],
+   "purpose": "The tabs over a line; the mark glides. `arrow` lets the first tab open a menu.",
+   "web": [
+    "Tabs"
+   ]
+  },
+  {
+   "id": "bell",
+   "name": "Bell",
+   "group": "navigation",
+   "needs": [
+    "messages of the server"
+   ],
+   "purpose": "The bell in the top bar with the unread count and the list of messages.",
+   "web": [
+    "NoticeBell"
+   ]
+  },
+  {
+   "id": "settings-frame",
+   "name": "Settings frame",
+   "group": "navigation",
+   "needs": [
+    "the frame around every settings page"
+   ],
+   "purpose": "The areas on the left and the page on the right; on a phone one after the other.",
+   "note": "A settings page does not place it. It is listed in `web/src/lib/settings/pages.ts` and gets the frame by itself.",
+   "web": [
+    "Frame",
+    "Over"
+   ]
+  },
+  {
+   "id": "menu",
+   "name": "Menu",
+   "group": "menus",
+   "needs": [
+    "a list of actions",
+    "one value out of a list",
+    "a right click"
+   ],
+   "purpose": "The one menu, under its button. Call `openMenu()`; the rows are data.",
+   "web": [
+    "parts/menu.ts::openMenu",
+    "closeMenu",
+    "Menu"
+   ]
+  },
+  {
+   "id": "menu-surface",
+   "name": "Free surface under a button",
+   "group": "menus",
+   "needs": [
+    "something under a button that is not a list of rows"
+   ],
+   "purpose": "The surface a menu stands on, placed and closed the same way. Use the menu if rows are enough.",
+   "web": [
+    "Pop"
+   ]
+  },
+  {
+   "id": "hold",
+   "name": "Long press and right click",
+   "group": "menus",
+   "needs": [
+    "the second way into a tile or a row"
+   ],
+   "purpose": "One gesture for right click, menu key and a finger that stays for half a second.",
+   "web": [
+    "hold"
+   ]
+  },
+  {
+   "id": "sheet",
+   "name": "Sheet",
+   "group": "sheets",
+   "needs": [
+    "a window over the page",
+    "a form",
+    "details"
+   ],
+   "purpose": "The one sheet: from below on a phone, where it follows the finger; in the middle of a wide window. `end` holds its buttons.",
+   "note": "Import `web/src/lib/parts/Sheet.svelte`. The one in `ui/` is for contents that bring their own rows.",
+   "web": [
+    "parts/Sheet.svelte::Sheet",
+    "ui/Sheet.svelte::Sheet"
+   ]
+  },
+  {
+   "id": "ask",
+   "name": "Question",
+   "group": "sheets",
+   "needs": [
+    "are you sure?",
+    "delete something"
+   ],
+   "purpose": "A yes or no question before something goes away. Call `ask()`; `warn` colors the button.",
+   "web": [
+    "ask",
+    "Ask"
+   ]
+  },
+  {
+   "id": "form-sheet",
+   "name": "Form in a sheet",
+   "group": "sheets",
+   "needs": [
+    "ask for one to four values"
+   ],
+   "purpose": "A small form in a sheet. `save` answers with what is wrong, or nothing: then the sheet closes.",
+   "web": [
+    "Form",
+    "NameSheet"
+   ]
+  },
+  {
+   "id": "pick-sheet",
+   "name": "List to tick in a sheet",
+   "group": "sheets",
+   "needs": [
+    "several values out of a list in the settings"
+   ],
+   "purpose": "Several values out of a list. What was chosen goes out once, when the sheet closes.",
+   "web": [
+    "PickSheet"
+   ]
+  },
+  {
+   "id": "secret-sheet",
+   "name": "One-time key",
+   "group": "sheets",
+   "needs": [
+    "show a key that is told only once"
+   ],
+   "purpose": "A key or an address the server tells only this once.",
+   "web": [
+    "SecretSheet"
+   ]
+  },
+  {
+   "id": "share",
+   "name": "Share a link",
+   "group": "sheets",
+   "needs": [
+    "share or copy a link"
+   ],
+   "purpose": "The share window of the device, else the link into the clipboard, else a sheet with the link.",
+   "web": [
+    "share",
+    "LinkSheet"
+   ]
+  },
+  {
+   "id": "page-states",
+   "name": "States of a page",
+   "group": "states",
+   "needs": [
+    "loading, empty, error or offline of a page"
+   ],
+   "purpose": "Draws every state of a page except the finished one. `skeleton` is the quiet shape of the content while it loads.",
+   "note": "The states come from `web/src/lib/state/load.ts`. Content that is there stays while it refreshes.",
+   "web": [
+    "StateView"
+   ]
+  },
+  {
+   "id": "settings-states",
+   "name": "States of a settings page",
+   "group": "states",
+   "needs": [
+    "loading and error in the settings"
+   ],
+   "purpose": "A settings page while its data is on the way, when it did not come, and when it is there.",
+   "web": [
+    "Wait"
+   ]
+  },
+  {
+   "id": "empty",
+   "name": "Empty or failed",
+   "group": "states",
+   "needs": [
+    "nothing here yet",
+    "an error with a way on"
+   ],
+   "purpose": "A page or a list with nothing to show: icon, title, one line, the ways on.",
+   "web": [
+    "State"
+   ]
+  },
+  {
+   "id": "toast",
+   "name": "Short message",
+   "group": "states",
+   "needs": [
+    "say that something was done",
+    "say that it did not work"
+   ],
+   "purpose": "A short line at the bottom that leaves by itself. Call `toast()`.",
+   "web": [
+    "toast",
+    "parts/Toast.svelte::Toast",
+    "ui/Toast.svelte::Toast"
+   ]
+  },
+  {
+   "id": "restart",
+   "name": "Restart",
+   "group": "states",
+   "needs": [
+    "the server restarts"
+   ],
+   "purpose": "The server goes down and comes back: until then there is nothing to press.",
+   "web": [
+    "Restart"
+   ]
+  },
+  {
+   "id": "music-empty",
+   "name": "No music yet",
+   "group": "states",
+   "needs": [
+    "the music area without music"
+   ],
+   "purpose": "What the music pages say while there is no music.",
+   "web": [
+    "MusicEmpty"
+   ]
+  },
+  {
+   "id": "field",
+   "name": "Field",
+   "group": "input",
+   "needs": [
+    "one line to type in",
+    "a password",
+    "a PIN"
+   ],
+   "purpose": "One line to type in. A password gets the eye, `pin` puts digits in the middle, `tail` is a button at its end.",
+   "web": [
+    "Field"
+   ]
+  },
+  {
+   "id": "area",
+   "name": "Text area",
+   "group": "input",
+   "needs": [
+    "several lines to type in"
+   ],
+   "purpose": "Several lines to type in, three high.",
+   "web": [
+    "Area"
+   ]
+  },
+  {
+   "id": "field-name",
+   "name": "Name over a field",
+   "group": "input",
+   "needs": [
+    "a label over a field in a sheet"
+   ],
+   "purpose": "A name over a field in a sheet, with something small on the right.",
+   "web": [
+    "Lab"
+   ]
+  },
+  {
+   "id": "capsules",
+   "name": "Capsules",
+   "group": "input",
+   "needs": [
+    "choose one of a few words in a sheet"
+   ],
+   "purpose": "A choice between a few words in a sheet: capsules side by side, the chosen one white.",
+   "web": [
+    "Caps"
+   ]
+  },
+  {
+   "id": "slider",
+   "name": "Slider",
+   "group": "input",
+   "needs": [
+    "volume",
+    "a place in a film",
+    "a number on a scale"
+   ],
+   "purpose": "The line to pull on. `level` is a loudness: the percent stands beside it and the wheel turns it.",
+   "web": [
+    "Slide"
+   ]
+  },
+  {
+   "id": "name-list",
+   "name": "List of short names",
+   "group": "input",
+   "needs": [
+    "studios, tags"
+   ],
+   "purpose": "A list of short names with a field to add one.",
+   "web": [
+    "ChipList",
+    "TagList"
+   ]
+  },
+  {
+   "id": "title-page",
+   "name": "Title page",
+   "group": "headers",
+   "needs": [
+    "the page of a film, series, collection, playlist or person"
+   ],
+   "purpose": "The page of one thing with a name: the picture runs out softly at the top, the page is tinted in its color.",
+   "web": [
+    "TitlePage"
+   ]
+  },
+  {
+   "id": "episodes",
+   "name": "Episodes",
+   "group": "headers",
+   "needs": [
+    "the seasons and episodes of a series"
+   ],
+   "purpose": "The seasons of a series and the episodes of the chosen one.",
+   "web": [
+    "Episodes"
+   ]
+  },
+  {
+   "id": "music-page",
+   "name": "Music page with a head",
+   "group": "headers",
+   "needs": [
+    "the page of an album, artist or playlist"
+   ],
+   "purpose": "The frame of every music page with a head: cover, name, facts, the actions, the list below.",
+   "note": "`Page` holds the states, `Detail` draws the head.",
+   "web": [
+    "Page",
+    "Detail",
+    "About"
+   ]
+  },
+  {
+   "id": "music-list",
+   "name": "All albums or artists",
+   "group": "headers",
+   "needs": [
+    "every album or artist"
+   ],
+   "purpose": "Every album or every artist as tiles, in the orders of the server.",
+   "web": [
+    "MusicList"
+   ]
+  },
+  {
+   "id": "player-button",
+   "name": "Player button",
+   "group": "player",
+   "needs": [
+    "a button over the video"
+   ],
+   "purpose": "The one glass control of the player: round with an icon, or a pill with icon and word.",
+   "web": [
+    "GlassButton"
+   ]
+  },
+  {
+   "id": "player-menu",
+   "name": "Player menu",
+   "group": "player",
+   "needs": [
+    "a menu over the video"
+   ],
+   "purpose": "The glass over the whole picture that every menu of the player stands on, with its rows and headings.",
+   "web": [
+    "FullMenu",
+    "MenuRows",
+    "MenuRow",
+    "MenuCaption"
+   ]
+  },
+  {
+   "id": "player-transport",
+   "name": "Play and skip",
+   "group": "player",
+   "needs": [
+    "play, back and forward in the middle of the picture"
+   ],
+   "purpose": "Back, play and forward in the middle of the picture. While the picture waits, the ring stands in the place of play.",
+   "web": [
+    "player/Transport.svelte::Transport",
+    "Loader",
+    "SeekMark"
+   ]
+  },
+  {
+   "id": "player-line",
+   "name": "Timeline",
+   "group": "player",
+   "needs": [
+    "the place in the film"
+   ],
+   "purpose": "The line to pull on with the preview picture, and the times beside it.",
+   "note": "`LiveRow` is for live TV, where there is nothing to pull.",
+   "web": [
+    "Scrubber",
+    "TimeRow",
+    "LiveRow"
+   ]
+  },
+  {
+   "id": "player-frame",
+   "name": "Around the video",
+   "group": "player",
+   "needs": [
+    "title, volume, next episode or an error in the player"
+   ],
+   "purpose": "What else stands over the video: the head, the volume, the card of the next episode, the reason why nothing plays.",
+   "web": [
+    "PlayerHead",
+    "Volume",
+    "NextCard",
+    "StatusPage",
+    "PosterBackdrop"
+   ]
+  },
+  {
+   "id": "music-bar",
+   "name": "Music bar",
+   "group": "player",
+   "needs": [
+    "the music that plays now"
+   ],
+   "purpose": "The player of the music half: a bar under a wide window, a capsule over the tab bar on a phone.",
+   "web": [
+    "MusicBar",
+    "NowPlaying",
+    "music/Transport.svelte::Transport",
+    "Time",
+    "MusicCast"
+   ]
+  },
+  {
+   "id": "music-column",
+   "name": "Queue and lyrics",
+   "group": "player",
+   "needs": [
+    "what plays next",
+    "lyrics"
+   ],
+   "purpose": "The column at the right edge with the song, its lyrics or the queue.",
+   "web": [
+    "Column",
+    "QueuePanel",
+    "LyricsPanel"
+   ]
+  },
+  {
+   "id": "remote-bar",
+   "name": "Playing on another device",
+   "group": "player",
+   "needs": [
+    "what plays on another device of the same person"
+   ],
+   "purpose": "What plays on another device: a bar under a wide window, a capsule on a phone, and the large player behind it.",
+   "web": [
+    "MiniPlayer",
+    "RemotePlayer"
+   ]
+  },
+  {
+   "id": "motion",
+   "name": "Motion from a script",
+   "group": "motion",
+   "needs": [
+    "something that is moved by code",
+    "reduced motion"
+   ],
+   "purpose": "Reads a named movement from the tokens, so a script and the style sheet move alike.",
+   "note": "In CSS use the token itself, for example `transition: opacity var(--motion-fade)`.",
+   "web": [
+    "parts/motion.ts::motion",
+    "calm",
+    "readMotion"
+   ]
+  },
+  {
+   "id": "icon",
+   "name": "Icon",
+   "group": "surfaces",
+   "needs": [
+    "any icon"
+   ],
+   "purpose": "The icons of the app, its own outlines. A name with `F` at the end is the filled one for the open area.",
+   "note": "New code uses `Sign`. `Icon` is on older pages.",
+   "web": [
+    "Sign",
+    "Icon"
+   ]
+  },
+  {
+   "id": "glow",
+   "name": "Light behind a page",
+   "group": "surfaces",
+   "needs": [
+    "the soft color at the top of a main page"
+   ],
+   "purpose": "The soft light behind the top of a main page, in the color of its first picture.",
+   "note": "Place `Glow`. `Ground` stands in the root layout and draws it.",
+   "web": [
+    "Glow",
+    "Ground"
+   ]
+  }
+ ]
+}

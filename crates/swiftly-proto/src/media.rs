@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `MediaSourceInfo`, `MediaStream`, `PlaybackInfoResponse` (02 section 3.6, 4).
 
 use std::collections::BTreeMap;
@@ -80,8 +84,12 @@ pub struct MediaSourceInfo {
     pub default_subtitle_stream_index: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcoding_url: Option<String>,
+    /// A ready-made stream the client plays as it is (an optimized version's HLS master).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcoding_sub_protocol: Option<String>,
+    pub direct_stream_url: Option<String>,
+    /// `http` or `hls`; always sent (the Kotlin SDK needs it, Jellyfin's default is `http`).
+    #[serde(default = "default_sub_protocol")]
+    pub transcoding_sub_protocol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcoding_container: Option<String>,
 }
@@ -111,6 +119,9 @@ pub struct MediaStream {
     pub is_hearing_impaired: bool,
     #[serde(default)]
     pub is_interlaced: bool,
+    /// Jellyfin 10.11 `IsOriginal`; the Kotlin SDK needs it.
+    #[serde(default)]
+    pub is_original: bool,
     #[serde(default)]
     pub is_text_subtitle_stream: bool,
     #[serde(default)]
@@ -192,6 +203,18 @@ pub struct ChapterInfo {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_tag: Option<String>,
+    /// Always sent (the Kotlin SDK needs it); Jellyfin sends the zero date when there is no image.
+    #[serde(default = "default_image_date")]
+    pub image_date_modified: String,
+}
+
+fn default_sub_protocol() -> String {
+    "http".to_owned()
+}
+
+/// Jellyfin's zero `DateTime` as it writes it.
+pub fn default_image_date() -> String {
+    "0001-01-01T00:00:00.0000000Z".to_owned()
 }
 
 /// Answer of `POST /Items/{id}/PlaybackInfo`.

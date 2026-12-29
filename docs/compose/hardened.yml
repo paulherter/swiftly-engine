@@ -1,0 +1,36 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+# Strictest variant: the container never has root. Run it as your own user with `user:`
+# (PUID/PGID do nothing here). /config and /cache must already belong to that user:
+#   mkdir -p config cache && chown 1000:1000 config cache
+services:
+  swiftly-engine:
+    image: ${SWIFTLY_IMAGE:-ghcr.io/paulherter/swiftly-engine:beta}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    user: "1000:1000"          # your uid:gid
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=Europe/Berlin
+    ports:
+      # For your home network only. Never open this port to the internet: put Caddy in front (caddy.yml).
+      - "8096:8096"
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+      - /path/to/media:/media:ro
+      # - /path/on/another/disk:/backups   # optional: every backup is also copied here
+    # GPU (optional): without root the render group is not added for you.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "105"                # `stat -c %g /dev/dri/renderD128`
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

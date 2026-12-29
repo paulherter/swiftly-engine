@@ -1,0 +1,12 @@
+{
+  "badge": 10,
+  "chip": 12,
+  "inline": 14,
+  "menu": 16,
+  "row": 18,
+  "control": 20,
+  "action": 22,
+  "tab": 24,
+  "state": 36,
+  "hero": 44
+}

@@ -1,0 +1,83 @@
+[package]
+name = "engine-server"
+description = "The swiftly-engine binary: config, start checks, database safety, scanner wiring, serving"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "swiftly-engine"
+
+[lib]
+name = "engine_server"
+
+[[bin]]
+name = "swiftly-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "swiftly-launcher"
+path = "src/bin/launcher.rs"
+
+[features]
+# Never in an image: an engine of the lab that deletes titles while the version keeps that locked
+# (scripts/check-lab-delete.sh). A build with the marks of a release stops with it.
+lab-delete = ["engine-requests/testing"]
+
+[dependencies]
+engine-domain.workspace = true
+engine-auth.workspace = true
+engine-core.workspace = true
+engine-livetv = { path = "../engine-livetv" }
+engine-db.workspace = true
+engine-api-jellyfin.workspace = true
+engine-api-seerr = { path = "../engine-api-seerr" }
+engine-api-opensubsonic = { path = "../engine-api-opensubsonic" }
+engine-api-swiftly = { workspace = true, features = ["openapi"] }
+engine-meta.workspace = true
+engine-import = { path = "../engine-import" }
+engine-images.workspace = true
+blake3.workspace = true
+data-encoding = "2"
+engine-ffmpeg = { path = "../engine-ffmpeg" }
+swiftly-net.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+engine-scan = { path = "../engine-scan" }
+engine-requests = { path = "../engine-requests" }
+engine-notify = { path = "../engine-notify" }
+engine-update = { path = "../engine-update" }
+engine-subtitles = { path = "../engine-subtitles" }
+engine-hub.workspace = true
+engine-web = { path = "../engine-web" }
+rand.workspace = true
+zeroize = "1"
+engine-media = { path = "../engine-media" }
+swiftly-naming = { path = "../swiftly-naming" }
+engine-scrobble = { path = "../engine-scrobble" }
+swiftly-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["signal", "sync", "rt-multi-thread", "time", "net", "macros"] }
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+figment = { version = "0.10", features = ["toml", "env"] }
+hyper = { version = "1", features = ["http1", "server"] }
+tz-rs = "0.7"
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "service"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "thread", "process", "fs"] }
+
+[dev-dependencies]
+base64 = "0.22"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tempfile = "3"
+ed25519-dalek = "3"
+rusqlite = { version = "0.43", features = ["bundled"] }
+http-body-util.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+engine-api-swiftly = { path = "../engine-api-swiftly", features = ["test-peer"] }
+
+[lints]
+workspace = true

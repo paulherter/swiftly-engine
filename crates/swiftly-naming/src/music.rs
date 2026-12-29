@@ -20,6 +20,11 @@ fn year_of(s: &str) -> Option<u16> {
     None
 }
 
+/// A folder that holds one disc of an album (`CD1`, `Disc 2`): the folder above is the album's.
+pub fn is_disc_dir(name: &str) -> bool {
+    disc_dir(name).is_some()
+}
+
 /// `Disc 2`, `CD1`, `disk 01 (Title)` -> disc number.
 fn disc_dir(name: &str) -> Option<u32> {
     let l = name.trim().to_lowercase();

@@ -1,4 +1,11 @@
 {
+ "AccessSchedule": [
+  "DayOfWeek",
+  "EndHour",
+  "Id",
+  "StartHour",
+  "UserId"
+ ],
  "AuthenticateUserByName": [
   "Pw",
   "Username"
@@ -478,6 +485,15 @@
   "Version",
   "WebPath",
   "WebSocketPortNumber"
+ ],
+ "TrickplayInfoDto": [
+  "Bandwidth",
+  "Height",
+  "Interval",
+  "ThumbnailCount",
+  "TileHeight",
+  "TileWidth",
+  "Width"
  ],
  "UserConfiguration": [
   "AudioLanguagePreference",

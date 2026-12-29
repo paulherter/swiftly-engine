@@ -1,0 +1,35 @@
+[package]
+name = "engine-import"
+description = "Moves a user from Jellyfin: users, passwords, watched state, favourites, date added, provider ids (reads a copy of jellyfin.db)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-domain.workspace = true
+engine-db.workspace = true
+engine-auth.workspace = true
+swiftly-proto.workspace = true
+swiftly-naming = { path = "../swiftly-naming" }
+engine-requests = { path = "../engine-requests" }
+engine-notify = { path = "../engine-notify" }
+swiftly-net.workspace = true
+blake3.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+tokio = { workspace = true, features = ["rt", "time", "net"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+engine-db = { path = "../engine-db", features = ["testing"] }
+proptest = "1.12"
+tempfile = "3"
+engine-core.workspace = true
+axum.workspace = true
+
+[lints]
+workspace = true

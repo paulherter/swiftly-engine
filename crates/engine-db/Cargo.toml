@@ -1,0 +1,36 @@
+[package]
+name = "engine-db"
+description = "SQLite implementation of the engine-domain repository traits (writer thread, reader pool, sync revisions)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Test helpers on `Store` (temp database, inspection methods). Used by engine-db-shim.
+testing = ["dep:tempfile"]
+
+[dependencies]
+engine-domain.workspace = true
+engine-livetv = { path = "../engine-livetv" }
+swiftly-proto.workspace = true
+swiftly-naming = { path = "../swiftly-naming" }
+unicode-normalization = "0.1"
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+rusqlite = { version = "0.43", features = ["bundled", "backup", "functions", "trace"] }
+tokio = { version = "1", features = ["sync", "rt"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+# The contract tests of engine-testkit run unchanged against engine-db: the name `engine-testkit`
+# is the shim, whose `FakeRepos` is a `Store` over a temp database.
+engine-testkit = { package = "engine-db-shim", path = "../engine-db-shim" }
+real-testkit = { package = "engine-testkit", path = "../engine-testkit" }
+
+[lints]
+workspace = true

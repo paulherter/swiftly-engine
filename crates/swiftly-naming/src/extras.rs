@@ -39,7 +39,8 @@ fn suffix_kind(w: &str) -> Option<ExtraKind> {
     })
 }
 
-pub(crate) fn dir_is_extras(d: &str) -> bool {
+/// Whether a folder name is an extras folder (`trailers`, `extras`, `featurettes` ...).
+pub fn dir_is_extras(d: &str) -> bool {
     dir_kind(d, true).is_some()
 }
 

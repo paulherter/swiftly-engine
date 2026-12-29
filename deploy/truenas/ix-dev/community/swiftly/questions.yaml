@@ -1,0 +1,264 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+groups:
+  - name: Swiftly
+    description: Settings for the server
+  - name: User and Group
+    description: Who owns your media files
+  - name: Network
+    description: Ports
+  - name: Storage
+    description: Where Swiftly keeps its data and where your media is
+  - name: Graphics chip
+    description: Optional hardware conversion
+
+questions:
+  - variable: swiftly
+    label: ""
+    group: Swiftly
+    schema:
+      type: dict
+      attrs:
+        - variable: tz
+          label: Time zone
+          schema:
+            type: string
+            default: Europe/Berlin
+            $ref:
+              - definitions/timezone
+        - variable: additional_envs
+          label: Additional environment variables
+          description: Only for special cases, for example SWIFTLY_DISCOVERY=false. Most people leave this empty.
+          schema:
+            type: list
+            default: []
+            items:
+              - variable: env
+                label: Variable
+                schema:
+                  type: dict
+                  attrs:
+                    - variable: name
+                      label: Name
+                      schema:
+                        type: string
+                        required: true
+                    - variable: value
+                      label: Value
+                      schema:
+                        type: string
+
+  - variable: run_as
+    label: ""
+    group: User and Group
+    schema:
+      type: dict
+      attrs:
+        - variable: user
+          label: User id
+          description: The user that owns your media files. The default apps user is 568.
+          schema:
+            type: int
+            default: 568
+            required: true
+        - variable: group
+          label: Group id
+          description: The group that owns your media files. The default apps group is 568.
+          schema:
+            type: int
+            default: 568
+            required: true
+
+  - variable: network
+    label: ""
+    group: Network
+    schema:
+      type: dict
+      attrs:
+        - variable: web_port
+          label: Web port
+          description: Open this port in your browser, and give it to your apps.
+          schema:
+            type: dict
+            attrs:
+              - variable: bind_mode
+                label: Port bind mode
+                schema:
+                  type: string
+                  default: published
+                  enum:
+                    - value: published
+                      description: Publish port on the host for external access
+                    - value: exposed
+                      description: Expose port for inter-container communication
+                    - value: ""
+                      description: Do not bind this port
+              - variable: port_number
+                label: Port number
+                schema:
+                  type: int
+                  default: 8096
+                  min: 1025
+                  max: 65535
+                  required: true
+        - variable: discovery
+          label: Let apps find the server on the network
+          description: Turn this off when another Jellyfin on this host already uses the discovery port.
+          schema:
+            type: boolean
+            default: true
+            show_subquestions_if: true
+            subquestions:
+              - variable: discovery_port
+                label: Discovery port (UDP)
+                schema:
+                  type: dict
+                  attrs:
+                    - variable: bind_mode
+                      label: Port bind mode
+                      schema:
+                        type: string
+                        default: published
+                        enum:
+                          - value: published
+                            description: Publish port on the host for external access
+                          - value: ""
+                            description: Do not bind this port
+                    - variable: port_number
+                      label: Port number
+                      schema:
+                        type: int
+                        default: 7359
+                        min: 1025
+                        max: 65535
+                        required: true
+
+  - variable: storage
+    label: ""
+    group: Storage
+    schema:
+      type: dict
+      attrs:
+        - variable: config
+          label: Config storage
+          description: Database, backups and settings.
+          schema:
+            type: dict
+            attrs:
+              - variable: type
+                label: Type
+                schema:
+                  type: string
+                  default: ix_volume
+                  enum:
+                    - value: host_path
+                      description: Host path (a dataset you made)
+                    - value: ix_volume
+                      description: ixVolume (managed by TrueNAS)
+              - variable: ix_volume_config
+                label: ixVolume configuration
+                schema:
+                  type: dict
+                  show_if: [["type", "=", "ix_volume"]]
+                  attrs:
+                    - variable: dataset_name
+                      label: Dataset name
+                      schema:
+                        type: string
+                        default: config
+                        required: true
+                        hidden: true
+              - variable: host_path_config
+                label: Host path configuration
+                schema:
+                  type: dict
+                  show_if: [["type", "=", "host_path"]]
+                  attrs:
+                    - variable: path
+                      label: Host path
+                      schema:
+                        type: hostpath
+                        required: true
+        - variable: cache
+          label: Cache storage
+          description: Images, subtitles, previews and converted copies. It can grow, so give it room.
+          schema:
+            type: dict
+            attrs:
+              - variable: type
+                label: Type
+                schema:
+                  type: string
+                  default: ix_volume
+                  enum:
+                    - value: host_path
+                      description: Host path (a dataset you made)
+                    - value: ix_volume
+                      description: ixVolume (managed by TrueNAS)
+              - variable: ix_volume_config
+                label: ixVolume configuration
+                schema:
+                  type: dict
+                  show_if: [["type", "=", "ix_volume"]]
+                  attrs:
+                    - variable: dataset_name
+                      label: Dataset name
+                      schema:
+                        type: string
+                        default: cache
+                        required: true
+                        hidden: true
+              - variable: host_path_config
+                label: Host path configuration
+                schema:
+                  type: dict
+                  show_if: [["type", "=", "host_path"]]
+                  attrs:
+                    - variable: path
+                      label: Host path
+                      schema:
+                        type: hostpath
+                        required: true
+        - variable: media
+          label: Media folder
+          description: Your movies, series and music. Swiftly only reads it and never changes your files.
+          schema:
+            type: dict
+            attrs:
+              - variable: type
+                label: Type
+                schema:
+                  type: string
+                  default: host_path
+                  hidden: true
+              - variable: host_path_config
+                label: Host path configuration
+                schema:
+                  type: dict
+                  attrs:
+                    - variable: path
+                      label: Host path
+                      schema:
+                        type: hostpath
+                        required: true
+
+  - variable: gpu
+    label: ""
+    group: Graphics chip
+    schema:
+      type: dict
+      attrs:
+        - variable: intel_amd
+          label: Use an Intel or AMD graphics chip
+          description: Passes /dev/dri to the app. Video conversion stays off until you turn it on in Settings > Convert.
+          schema:
+            type: boolean
+            default: false
+            show_subquestions_if: true
+            subquestions:
+              - variable: render_group
+                label: Render group id
+                description: Run `stat -c %g /dev/dri/renderD128` in the TrueNAS shell. On most systems it is 107.
+                schema:
+                  type: int
+                  default: 107
+                  required: true

@@ -1,0 +1,39 @@
+[package]
+name = "engine-requests"
+description = "Media requests (Anfragen): Radarr/Sonarr clients, request use cases, availability"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# `Requests::with_released`: tests look at both positions of the fixed locks.
+testing = []
+
+[dependencies]
+engine-domain.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+swiftly-naming = { path = "../swiftly-naming" }
+swiftly-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+chacha20poly1305 = "0.10"
+unicode-normalization = "0.1"
+zeroize = "1"
+rand.workspace = true
+tokio = { workspace = true, features = ["time", "net", "sync", "rt"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+engine-requests = { path = ".", features = ["testing"] }
+engine-db = { path = "../engine-db", features = ["testing"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net", "io-util", "test-util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[lints]
+workspace = true

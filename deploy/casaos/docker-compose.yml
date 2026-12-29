@@ -1,0 +1,73 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+name: swiftly-engine
+services:
+  swiftly-engine:
+    image: ghcr.io/paulherter/swiftly-engine:beta
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Berlin
+    ports:
+      - "8096:8096"
+    volumes:
+      - /DATA/AppData/$AppID/config:/config
+      - /DATA/AppData/$AppID/cache:/cache
+      - /DATA/Media:/media:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    # Root is needed only for the first moments (PUID/PGID); then it is dropped for good.
+    cap_drop: [ALL]
+    # KILL: tini (root) must forward SIGTERM to the engine after it dropped to PUID, or a stop is unclean.
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    x-casaos:
+      envs:
+        - container: PUID
+          description:
+            en_US: User id that owns your files
+        - container: PGID
+          description:
+            en_US: Group id that owns your files
+        - container: TZ
+          description:
+            en_US: Time zone
+      ports:
+        - container: "8096"
+          description:
+            en_US: Web interface and apps
+      volumes:
+        - container: /config
+          description:
+            en_US: Database, backups and settings
+        - container: /cache
+          description:
+            en_US: Images, subtitles, previews and converted copies
+        - container: /media
+          description:
+            en_US: Your movies, series and music (read-only)
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: swiftly-engine
+  author: Swiftly
+  category: Media
+  developer: Swiftly
+  description:
+    en_US: Self-hosted media server with a Jellyfin-compatible API and its own web interface.
+  icon: https://raw.githubusercontent.com/paulherter/swiftly-engine/main/web/static/engine-icon-512.png
+  index: /web/
+  port_map: "8096"
+  tagline:
+    en_US: Your own media server. Movies, series, music and Live TV, with many Jellyfin apps.
+  title:
+    en_US: Swiftly Engine

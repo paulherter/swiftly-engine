@@ -1,0 +1,40 @@
+[package]
+name = "engine-api-seerr"
+description = "Seerr-compatible /api/v1 routes over engine-requests, for the Swiftly Player's request screens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+test-peer = ["engine-api-jellyfin/test-peer"]
+
+[dependencies]
+engine-domain.workspace = true
+engine-auth.workspace = true
+engine-core.workspace = true
+engine-requests = { path = "../engine-requests" }
+engine-api-jellyfin.workspace = true
+swiftly-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tower.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+engine-api-seerr = { path = ".", features = ["test-peer"] }
+engine-db = { path = "../engine-db", features = ["testing"] }
+engine-testkit.workspace = true
+http-body-util.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+rand.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+{
+  "extends": ["stylelint-config-standard"],
+  "overrides": [{ "files": ["**/*.svelte"], "customSyntax": "postcss-html" }],
+  "ignoreFiles": ["src/lib/tokens.generated.css", "build/**", ".svelte-kit/**"],
+  "rules": {
+    "color-no-hex": [true, { "message": "Use a colour token: var(--color-...) from design/tokens.json." }],
+    "function-disallowed-list": [["rgb", "rgba", "hsl", "hsla"], { "message": "Use a colour token: var(--color-...) from design/tokens.json." }],
+    "declaration-property-value-disallowed-list": [
+      {
+        "/^(padding|margin|gap|row-gap|column-gap)(-.*)?$/": ["/(^|\\s)[1-9]\\d*px/"],
+        "/^border(-.*)?radius$/": ["/(^|\\s)[1-9]\\d*px/"],
+        "font-family": ["/^(?!var\\()/"],
+        "box-shadow": ["/^(?!none|var\\()/"]
+      },
+      { "message": "Use a spacing, radius, font or shadow token (var(--space-*), var(--radius-*), var(--font-family), var(--shadow-*))." }
+    ],
+    "selector-class-pattern": null,
+    "selector-pseudo-class-no-unknown": [true, { "ignorePseudoClasses": ["global"] }],
+    "custom-property-pattern": null,
+    "declaration-empty-line-before": null,
+    "value-keyword-case": null,
+    "alpha-value-notation": null,
+    "color-function-notation": null,
+    "no-descending-specificity": null,
+    "property-no-vendor-prefix": null,
+    "value-no-vendor-prefix": null,
+    "declaration-block-no-redundant-longhand-properties": null,
+    "shorthand-property-no-redundant-values": null,
+    "media-feature-range-notation": null,
+    "rule-empty-line-before": null,
+    "at-rule-empty-line-before": null,
+    "comment-empty-line-before": null,
+    "selector-not-notation": null,
+    "import-notation": null
+  }
+}

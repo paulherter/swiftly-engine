@@ -1,0 +1,1891 @@
+//! Session manager: one long-lived ffmpeg per play session and stream, seek restart, limits,
+//! cleanup, idle kill, disk guards (ARCHITECTURE.md 2.6, SECURITY.md 2.6, 03 2.4).
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use engine_domain::EngineError;
+
+use crate::SEGMENT_SECS;
+use crate::argv::{AudioMode, Hw, JobSpec, VideoMode, build_argv};
+use crate::chain::{ASS_FONTS, ASS_SRC, AssBurn};
+use crate::hw::HwInfo;
+use crate::keyframes::{KeyframeIndex, SegmentPlan, cached_index};
+use crate::proc::{free_bytes, kill_group, signal_group, tail_text};
+use crate::report::{HwReport, ProbeEnv};
+use crate::tonemap::ToneMap;
+
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub heavy_global: usize,
+    pub light_global: usize,
+    /// Copy/remux sessions one user may hold at once.
+    pub light_per_user: usize,
+    pub heavy_per_user: usize,
+    /// Sound-only sessions (music over HLS), apart from both kinds above: a song never takes the
+    /// place of a picture. Per person as many as copies: the song, the next one, a second device.
+    pub sound_global: usize,
+    pub sound_per_user: usize,
+    pub max_job_bytes: u64,
+    pub min_free_bytes: u64,
+    /// A session with no segment request and no playback ping for this long stops its job and
+    /// frees its slot at once (Jellyfin: 30 s for HLS, kept alive by progress pings).
+    pub idle_kill: Duration,
+    pub session_ttl: Duration,
+    /// Segments kept behind the last requested one.
+    pub keep_segments: u32,
+    /// Segments the job may run ahead of the last request before it is paused.
+    pub ahead_segments: u32,
+    pub wait_timeout: Duration,
+    /// A request further than this many segments past the produced end restarts the job.
+    pub far_seek: u32,
+    pub busy_retry: Duration,
+    /// A new start of the same user and device replaces that device's earlier sessions only when
+    /// they have been quiet this long. A session that is being fetched (or pinged) is live and
+    /// counts against the limits instead, so a third start answers Busy and the running streams
+    /// are never torn down under their clients.
+    pub device_replace_idle: Duration,
+    /// Slots for the keyframe scan (ffprobe) that runs while a session opens.
+    pub probe_slots: usize,
+    /// Segment requests waiting for a file, per session and in total.
+    pub waiters_per_session: u32,
+    pub waiters_global: u32,
+    /// A seek restart of a running job needs this much time since the previous restart.
+    pub restart_gap: Duration,
+    /// At most this many seek restarts per session within a minute.
+    pub restart_burst: usize,
+    /// Every ffmpeg start (first starts and restarts) per user within a minute.
+    pub user_starts_per_min: usize,
+    /// Every ffmpeg start per session within a minute.
+    pub session_starts_per_min: usize,
+    /// An ffmpeg that read nothing for this long while somebody waited hangs on its disk or share.
+    pub hang_after: Duration,
+    /// How long opening a copy session waits for a scan slot or for another scan of the same
+    /// file before it answers Busy.
+    pub index_wait: Duration,
+}
+
+impl Limits {
+    pub fn auto(hw: bool) -> Self {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        Limits {
+            heavy_global: if hw { 2 } else { (cores / 4).max(1) },
+            light_global: cores * 2,
+            light_per_user: 4,
+            heavy_per_user: 1,
+            sound_global: (cores * 2).max(8),
+            sound_per_user: 4,
+            max_job_bytes: 4 << 30,
+            min_free_bytes: 2 << 30,
+            idle_kill: Duration::from_secs(30),
+            session_ttl: Duration::from_secs(600),
+            keep_segments: 100,
+            ahead_segments: 15,
+            // A cold remux of a large file on a NAS disk (spin-up, keyframe scan) can need more than
+            // 20 s for its first segment; the client's retry would then miss it again. Jellyfin waits
+            // as long as ffmpeg runs.
+            wait_timeout: Duration::from_secs(60),
+            far_seek: 4,
+            busy_retry: Duration::from_secs(10),
+            device_replace_idle: Duration::from_secs(5),
+            probe_slots: 2,
+            waiters_per_session: 8,
+            waiters_global: 64,
+            restart_gap: Duration::from_secs(1),
+            restart_burst: 30,
+            // These two only stop a client that loops; how much runs at once is limited above. The
+            // session's one has to stay above `restart_burst`: at 10 the eleventh jump in a film
+            // within a minute was refused. 30 per user was reached by going through titles quickly,
+            // and one account can be a whole family.
+            user_starts_per_min: 120,
+            session_starts_per_min: 40,
+            hang_after: Duration::from_secs(30),
+            index_wait: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A DVD folder as the input of a session: the VOBs of one title set, in play order, opened by
+/// the caller (absolute canonical paths). They play as one stream through `concat:`.
+#[derive(Debug, Clone)]
+pub struct DiscInput {
+    pub parts: Vec<PathBuf>,
+    /// Seconds of the whole set from the probes; 0 when unknown (then the VOBs are measured).
+    pub duration: f64,
+    /// Summed size and newest mtime of the VOBs.
+    pub size: u64,
+    pub mtime_ns: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenRequest {
+    /// Set for a DVD folder (`input` is then its first VOB; always an encode).
+    pub disc: Option<DiscInput>,
+    /// The client's play session id; validated to `[A-Za-z0-9_-]{1,64}`.
+    pub session_id: String,
+    /// Owner key (user id as text).
+    pub user: String,
+    /// The device row that opened the session (so a sign-out ends only its own sessions).
+    pub device: String,
+    /// Absolute path from the file row.
+    pub input: PathBuf,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub video: VideoMode,
+    pub audio: AudioMode,
+    pub audio_pos: u32,
+    /// Image subtitle to burn in (`0:s:N`); needs an H.264 encode.
+    pub burn_sub: Option<u32>,
+    /// See `JobSpec::burn_size`.
+    pub burn_size: Option<(u32, u32)>,
+    /// The source's video codec name (`h264`, `hevc`, `av1` ...) and whether it is 10-bit; the
+    /// GPU decodes it only when the hardware report proved that exact case.
+    pub src_codec: Option<String>,
+    pub src_ten_bit: bool,
+    /// The source is HDR10/HLG (PQ or HLG transfer); an SDR output tone maps it.
+    pub src_hdr: bool,
+    /// Styled text subtitle to burn in, read from the input MKV.
+    pub ass: Option<AssSource>,
+    /// The source is interlaced: the encode deinterlaces it on the CPU (no GPU decode).
+    pub deinterlace: bool,
+}
+
+/// A styled subtitle to burn in: position among the subtitle streams and the MKV's font files
+/// (already extracted; the manager links them into the job's folder).
+#[derive(Debug, Clone)]
+pub struct AssSource {
+    pub sub_pos: u32,
+    pub fonts: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SegmentFile {
+    pub path: PathBuf,
+    pub offset: u64,
+    pub len: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
+    pub plan: Arc<SegmentPlan>,
+    pub heavy: bool,
+}
+
+struct Job {
+    child: Child,
+    /// Latest `speed=` of ffmpeg in thousandths of 1x; 0 before the first report.
+    speed: Arc<AtomicU32>,
+    start: u32,
+    started: Instant,
+    stopped: bool,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = kill_group(&mut self.child);
+    }
+}
+
+struct Session {
+    key: Key,
+    user: String,
+    device: String,
+    heavy: bool,
+    dir: PathBuf,
+    base: JobSpec,
+    /// The VOBs of a DVD folder (empty: `base.input` is the one input file).
+    disc_parts: Vec<PathBuf>,
+    plan: Arc<SegmentPlan>,
+    last_req: Mutex<Instant>,
+    last_index: Mutex<u32>,
+    job: Mutex<Option<Job>>,
+    /// Held across a whole `ensure_job` (probe and start included) so two requests of one
+    /// session cannot both restart. Never taken by anything that only looks at the job, and
+    /// never held while waiting for `job` by a thread that already holds `job`.
+    start_gate: Mutex<()>,
+    quick_failures: Mutex<u32>,
+    /// GPU decode failed at start for this session: retry with software decode, GPU encode.
+    hw_decode_off: std::sync::atomic::AtomicBool,
+    /// The session was ended and its folder removed; a request that still waits for a segment
+    /// holds the session and must not start ffmpeg again.
+    ended: std::sync::atomic::AtomicBool,
+    /// The GPU tone-mapping filter failed at start: use the CPU filter.
+    tone_off: std::sync::atomic::AtomicBool,
+    /// The fixed-function (low power) encoder failed at start: use the normal one.
+    lp_off: std::sync::atomic::AtomicBool,
+    src_hdr: bool,
+    finished_ok: Mutex<bool>,
+    /// Set when the session gave up (ffmpeg keeps failing): it no longer holds a slot.
+    failed: std::sync::atomic::AtomicBool,
+    /// Its ffmpeg hangs on a disk or share that does not answer: it holds no slot until it writes
+    /// again.
+    hung: std::sync::atomic::AtomicBool,
+    /// Times of recent seek restarts of a running job (newest last, at most a minute old).
+    restarts: Mutex<VecDeque<Instant>>,
+    waiting: AtomicU32,
+}
+
+/// One running transcode job, for the admin list.
+#[derive(Debug, Clone)]
+pub struct ActiveJob {
+    pub session_id: String,
+    pub user: String,
+    pub device: String,
+    /// The video is re-encoded (a copy or audio-only job is not heavy).
+    pub heavy: bool,
+    pub running_secs: u64,
+    /// What ffmpeg reports as its speed (1.0 is real time); `None` before the first report.
+    pub speed: Option<f32>,
+}
+
+/// Sets the flag when dropped (the scan thread ended, so its pause watcher can stop).
+struct DoneGuard(Arc<AtomicBool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// True while any session has a running video encode.
+fn heavy_running(inner: &Inner) -> bool {
+    // Snapshot first: `ensure_job` takes a job lock and then the sessions lock, so the
+    // sessions lock must not be held while a job lock is taken.
+    snapshot_sessions(inner)
+        .iter()
+        .any(|s| s.heavy && lock(&s.job).is_some())
+}
+
+fn snapshot_sessions(inner: &Inner) -> Vec<Arc<Session>> {
+    lock(&inner.sessions).values().cloned().collect()
+}
+
+/// `(user, play session id)`: ids are private to the user that opened them.
+type Key = (String, String);
+
+/// A session slot taken before the slow work of `open` starts; counted by the limit check
+/// until it is dropped (after the session is in the map, or when `open` fails).
+struct Reservation {
+    inner: Arc<Inner>,
+    key: u64,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        lock(&self.inner.pending).retain(|p| p.key != self.key);
+    }
+}
+
+struct Pending {
+    key: u64,
+    user: String,
+    class: Class,
+}
+
+/// Which limit a session counts against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// The video is re-encoded.
+    Heavy,
+    /// The video is copied.
+    Light,
+    /// No video at all.
+    Sound,
+}
+
+impl Class {
+    fn of(v: &VideoMode) -> Self {
+        match v {
+            VideoMode::H264 { .. } | VideoMode::Hevc { .. } => Class::Heavy,
+            VideoMode::Copy { .. } => Class::Light,
+            VideoMode::None => Class::Sound,
+        }
+    }
+}
+
+/// Counting semaphore for the keyframe scans. `reserved` slots are for play starts only:
+/// background scans leave them free, so a person's start never waits behind background work.
+struct Slots {
+    free: Mutex<usize>,
+    cv: Condvar,
+    reserved: usize,
+}
+
+/// The scan slots of each mount: scans that hang on a dead share take none from the other disks.
+struct Probes {
+    per_mount: usize,
+    mounts: Mutex<HashMap<PathBuf, Arc<Slots>>>,
+}
+
+impl Probes {
+    fn of(&self, file: &Path) -> Arc<Slots> {
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let mount = crate::proc::mount_of(&info, file);
+        Arc::clone(
+            lock(&self.mounts)
+                .entry(mount)
+                .or_insert_with(|| Arc::new(Slots::new(self.per_mount))),
+        )
+    }
+}
+
+struct SlotGuard<'a>(&'a Slots);
+
+impl Slots {
+    fn new(total: usize) -> Self {
+        Slots {
+            free: Mutex::new(total),
+            cv: Condvar::new(),
+            // With one slot in all, background scans share it (and give it back while paused).
+            reserved: usize::from(total > 1),
+        }
+    }
+
+    /// A background scan's slot: waits while only the reserved slots are free.
+    fn take_background(&self) -> SlotGuard<'_> {
+        let mut n = lock(&self.free);
+        while *n <= self.reserved {
+            n = self
+                .cv
+                .wait(n)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *n -= 1;
+        SlotGuard(self)
+    }
+}
+
+impl Slots {
+    /// Like `take`, but gives up at `deadline`.
+    fn take_until(&self, deadline: Instant) -> Option<SlotGuard<'_>> {
+        let mut n = lock(&self.free);
+        while *n == 0 {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            n = self
+                .cv
+                .wait_timeout(n, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        *n -= 1;
+        Some(SlotGuard(self))
+    }
+}
+
+/// A scan's probe slot that the scan gives back while it is paused (a paused scan must not keep
+/// a slot a play start needs) and takes again before it continues.
+struct PausableSlot<'a> {
+    slots: &'a Slots,
+    held: Mutex<Option<SlotGuard<'a>>>,
+}
+
+impl<'a> PausableSlot<'a> {
+    fn take(slots: &'a Slots) -> Self {
+        Self {
+            slots,
+            held: Mutex::new(Some(slots.take_background())),
+        }
+    }
+
+    fn on_pause(&self, paused: bool) {
+        if paused {
+            *lock(&self.held) = None;
+        } else {
+            let g = self.slots.take_background();
+            *lock(&self.held) = Some(g);
+        }
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.free) += 1;
+        // Waiters with different thresholds (play starts, background scans): wake them all.
+        self.0.cv.notify_all();
+    }
+}
+
+/// A segment request that waits for its file. Holds one of the limited waiting places until
+/// dropped. Advance it with [`TranscodeManager::poll`].
+pub struct Waiter {
+    s: Arc<Session>,
+    inner: Arc<Inner>,
+    idx: u32,
+    want_init: bool,
+    deadline: Instant,
+    attempts: u32,
+    need_job: bool,
+    /// What ffmpeg had read [`Limits::hang_after`] before the deadline, and when that was asked.
+    read: Option<(u64, Instant)>,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.s.waiting.fetch_sub(1, Ordering::AcqRel);
+        self.inner.waiting.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct Inner {
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    cache: PathBuf,
+    root: PathBuf,
+    limits: Limits,
+    /// The active choice. Starts from the cache (or none) and is replaced when a probe ends, so
+    /// a first start never waits for the hardware test.
+    hw: Mutex<HwInfo>,
+    /// The newest hardware report (a re-test replaces it; the running choice stays).
+    report: Mutex<Option<HwReport>>,
+    testing: std::sync::atomic::AtomicBool,
+    hw_failed_until: Mutex<Option<Instant>>,
+    /// CPU filters of this ffmpeg build, looked up on first use.
+    cpu_filters: std::sync::OnceLock<crate::tonemap::CpuFilters>,
+    sessions: Mutex<HashMap<Key, Arc<Session>>>,
+    user_starts: Mutex<HashMap<String, VecDeque<Instant>>>,
+    /// Start times per `(user, id)`; outlives the session so stop/open cycles still count.
+    session_starts: Mutex<HashMap<Key, VecDeque<Instant>>>,
+    starts: std::sync::atomic::AtomicU64,
+    pending: Mutex<Vec<Pending>>,
+    next_key: std::sync::atomic::AtomicU64,
+    probe: Probes,
+    waiting: AtomicU32,
+    /// Added to the clock of idle checks; only tests move it (`advance_clock`).
+    skew: Mutex<Duration>,
+}
+
+#[derive(Clone)]
+pub struct TranscodeManager {
+    inner: Arc<Inner>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `[A-Za-z0-9_-]{1,64}`: safe as a directory name.
+pub fn valid_session_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_busy(e: &EngineError) -> bool {
+    matches!(e, EngineError::Busy { .. })
+}
+
+impl TranscodeManager {
+    /// `cache` is the `/cache` dir: transcodes live in `<cache>/transcodes/`, hwaccel and
+    /// keyframe caches next to it. Sweeps orphan session dirs of an earlier run.
+    pub fn new(
+        ffmpeg: PathBuf,
+        ffprobe: PathBuf,
+        cache: PathBuf,
+        hw: HwInfo,
+        limits: Limits,
+    ) -> Self {
+        let root = cache.join("transcodes");
+        let limits_probe = limits.probe_slots.max(1);
+        let _ = std::fs::create_dir_all(&root);
+        kill_orphans(&root, &ffmpeg);
+        sweep(&root);
+        TranscodeManager {
+            inner: Arc::new(Inner {
+                ffmpeg,
+                ffprobe,
+                cache,
+                root,
+                limits,
+                report: Mutex::new(hw.report.clone()),
+                testing: std::sync::atomic::AtomicBool::new(false),
+                hw: Mutex::new(hw),
+                hw_failed_until: Mutex::new(None),
+                cpu_filters: std::sync::OnceLock::new(),
+                sessions: Mutex::new(HashMap::new()),
+                user_starts: Mutex::new(HashMap::new()),
+                session_starts: Mutex::new(HashMap::new()),
+                starts: std::sync::atomic::AtomicU64::new(0),
+                pending: Mutex::new(Vec::new()),
+                next_key: std::sync::atomic::AtomicU64::new(0),
+                probe: Probes {
+                    per_mount: limits_probe,
+                    mounts: Mutex::default(),
+                },
+                waiting: AtomicU32::new(0),
+                skew: Mutex::new(Duration::ZERO),
+            }),
+        }
+    }
+
+    /// The clock of the idle checks: real time plus the test skew.
+    fn now(&self) -> Instant {
+        Instant::now() + *lock(&self.inner.skew)
+    }
+
+    /// Moves the idle clock forward without sleeping (tests).
+    pub fn advance_clock(&self, by: Duration) {
+        *lock(&self.inner.skew) += by;
+    }
+
+    /// Time since the session last saw a segment request, a reopen or a ping.
+    fn idle_of(&self, s: &Session) -> Duration {
+        self.now().saturating_duration_since(*lock(&s.last_req))
+    }
+
+    /// A playback progress report of the client keeps its session alive without a segment
+    /// request (a paused or fully buffered player). False when the session is unknown.
+    pub fn ping(&self, id: &str, user: &str) -> bool {
+        match self.session(id, user) {
+            Ok(s) => {
+                *lock(&s.last_req) = self.now();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The ffmpeg binary (from config, never from a request).
+    pub fn ffmpeg(&self) -> &Path {
+        &self.inner.ffmpeg
+    }
+
+    /// The `/cache` dir.
+    pub fn cache(&self) -> &Path {
+        &self.inner.cache
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    pub fn hw_info(&self) -> HwInfo {
+        lock(&self.inner.hw).clone()
+    }
+
+    /// The newest hardware report, if any probe ran.
+    pub fn hardware_report(&self) -> Option<HwReport> {
+        lock(&self.inner.report).clone()
+    }
+
+    /// A hardware test is running now.
+    pub fn hardware_testing(&self) -> bool {
+        self.inner.testing.load(Ordering::Acquire)
+    }
+
+    /// Starts the full hardware test in the background (at the first start and "Test again").
+    /// False when one already runs. The result shows in [`Self::hardware_report`] and becomes
+    /// the active choice for the next job; running jobs keep theirs.
+    pub fn start_hardware_test(&self) -> bool {
+        if self.inner.testing.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let env = ProbeEnv::system(&me.inner.ffmpeg, &me.inner.cache);
+            let info = crate::hw::retest(&env, &me.inner.cache);
+            *lock(&me.inner.report) = info.report.clone();
+            tracing::info!(hwaccel = %info.kind, "hardware test done");
+            *lock(&me.inner.hw) = info;
+            me.inner.testing.store(false, Ordering::Release);
+        });
+        true
+    }
+
+    /// The CPU filters of the ffmpeg build.
+    pub fn cpu_filters(&self) -> crate::tonemap::CpuFilters {
+        *self
+            .inner
+            .cpu_filters
+            .get_or_init(|| crate::tonemap::detect_cpu_filters(&self.inner.ffmpeg))
+    }
+
+    /// The tone-mapping filter for an HDR source: the method the hardware report proved for the
+    /// chosen device, else the CPU filter (`tonemapx`, then `zscale` + `tonemap`). Burning a
+    /// subtitle needs the CPU filter. `None` when the build has no way at all (the picture is
+    /// then converted without tone mapping; the log says so).
+    fn tone_for(&self, hw: Hw, burning: bool, gpu_off: bool) -> Option<ToneMap> {
+        let cpu = self.cpu_filters().pick();
+        let gpu = if hw == Hw::None || burning || gpu_off {
+            None
+        } else {
+            lock(&self.inner.hw).tonemap().filter(|t| t.fits(hw))
+        };
+        let pick = gpu.or(cpu);
+        if pick.is_none() {
+            tracing::warn!(
+                "no tone-mapping filter in this ffmpeg: an HDR source keeps its HDR colours"
+            );
+        }
+        pick
+    }
+
+    fn current_hw(&self) -> Hw {
+        let failed = lock(&self.inner.hw_failed_until).is_some_and(|t| Instant::now() < t);
+        if failed {
+            Hw::None
+        } else {
+            lock(&self.inner.hw).hw()
+        }
+    }
+
+    /// Checks the limits; with `reserve` the slot is taken under the same locks, so parallel
+    /// callers cannot all pass the check before any of them is counted.
+    fn check_limits(
+        &self,
+        excluding: Option<&Key>,
+        user: &str,
+        class: Class,
+        reserve: bool,
+    ) -> Result<Option<Reservation>, EngineError> {
+        let l = &self.inner.limits;
+        let busy = || EngineError::Busy {
+            retry_after: l.busy_retry,
+        };
+        if let Some(f) = free_bytes(&self.inner.root).filter(|f| *f < l.min_free_bytes) {
+            tracing::warn!(
+                free_bytes = f,
+                min = l.min_free_bytes,
+                "transcode refused: too little free disk"
+            );
+            return Err(busy());
+        }
+        // Lock order: sessions, then pending.
+        let map = lock(&self.inner.sessions);
+        let mut pending = lock(&self.inner.pending);
+        let (mut total, mut of_user) = (0, 0);
+        for (id, s) in map.iter() {
+            if excluding == Some(id)
+                || s.failed.load(Ordering::Relaxed)
+                || s.hung.load(Ordering::Relaxed)
+                || self.idle_of(s) >= l.idle_kill
+            {
+                continue;
+            }
+            if Class::of(&s.base.video) == class {
+                total += 1;
+                of_user += usize::from(s.user == user);
+            }
+        }
+        for p in pending.iter().filter(|p| p.class == class) {
+            total += 1;
+            of_user += usize::from(p.user == user);
+        }
+        let (max, max_user) = match class {
+            Class::Heavy => (l.heavy_global, l.heavy_per_user),
+            Class::Light => (l.light_global, l.light_per_user),
+            Class::Sound => (l.sound_global, l.sound_per_user),
+        };
+        if total >= max || of_user >= max_user {
+            tracing::warn!(
+                ?class,
+                user,
+                total,
+                of_user,
+                pending = pending.len(),
+                "transcode refused: all slots in use"
+            );
+            return Err(busy());
+        }
+        if !reserve {
+            return Ok(None);
+        }
+        let key = self.inner.next_key.fetch_add(1, Ordering::Relaxed);
+        pending.push(Pending {
+            key,
+            user: user.to_owned(),
+            class,
+        });
+        Ok(Some(Reservation {
+            inner: Arc::clone(&self.inner),
+            key,
+        }))
+    }
+
+    /// The place of a converted live picture (`live`): it counts like any other converted picture
+    /// of this person until the returned value is dropped.
+    pub fn reserve_live_picture(
+        &self,
+        user: &str,
+    ) -> Result<Box<dyn std::any::Any + Send>, EngineError> {
+        let r = self.check_limits(None, user, Class::Heavy, true)?;
+        Ok(Box::new(r))
+    }
+
+    /// Opens (or reuses) the session and returns its segment plan.
+    pub fn open(&self, r: OpenRequest) -> Result<SessionInfo, EngineError> {
+        if !valid_session_id(&r.session_id) {
+            return Err(EngineError::invalid(
+                "PlaySessionId",
+                "not a valid session id",
+            ));
+        }
+        let heavy = matches!(r.video, VideoMode::H264 { .. } | VideoMode::Hevc { .. });
+        // Audio only: no keyframes to cut at, so equal segments like an encode, but no GPU slot.
+        let audio_only = r.video == VideoMode::None;
+        let ass_pos = r.ass.as_ref().map(|a| a.sub_pos);
+        let skey: Key = (r.user.clone(), r.session_id.clone());
+        let dir = session_dir(&self.inner.root, &r.user, &r.session_id);
+        {
+            let mut map = lock(&self.inner.sessions);
+            if let Some(s) = map.get(&skey) {
+                let same = s.base.video == r.video
+                    && s.base.audio == r.audio
+                    && s.base.audio_pos == r.audio_pos
+                    && s.base.burn_sub == r.burn_sub
+                    && s.base.ass.map(|a| a.sub_pos) == ass_pos
+                    && s.base.input == r.input;
+                if same {
+                    *lock(&s.last_req) = self.now();
+                    return Ok(SessionInfo {
+                        plan: Arc::clone(&s.plan),
+                        heavy: s.heavy,
+                    });
+                }
+                // Another stream under the same id (audio track or burned-in subtitle change):
+                // start over. The old ffmpeg dies now: the new job writes into the same folder.
+                let old = map.remove(&skey);
+                drop(map);
+                if let Some(old) = old {
+                    end_session(&self.inner.root, &old);
+                }
+            }
+        }
+        // Like Jellyfin's TranscodeManager: a new start from the same user and device ends that
+        // device's earlier encodes first, so a closed tab or killed app never blocks the
+        // next start. Other devices of the user keep theirs (the per-user limit still holds).
+        for (_, id) in self.sessions_of_device(&r.user, &r.device) {
+            if id != r.session_id && self.session_quiet(&r.user, &id) {
+                self.kill_session(&id, &r.user);
+            }
+        }
+        let reservation = self.check_limits(None, &r.user, Class::of(&r.video), true)?;
+        let idx = match r.disc.as_ref() {
+            Some(d) => self.disc_index(d)?,
+            None => self.index_for_open(&r, heavy || audio_only)?,
+        };
+        let plan = Arc::new(plan_for(&idx, heavy || audio_only));
+        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Io(e.to_string()))?;
+        // One lock for both reads: a second lock() in the same struct literal deadlocks,
+        // because the first guard lives until the end of the statement.
+        let (hw_device, hw_decode) = {
+            let hw = lock(&self.inner.hw);
+            let decode = heavy
+                && !r.deinterlace
+                && r.burn_sub.is_none()
+                && r.ass.is_none()
+                && r.src_codec
+                    .as_deref()
+                    .is_some_and(|c| hw.can_hw_decode(c, r.src_ten_bit));
+            (hw.device.clone().unwrap_or_default(), decode)
+        };
+        let base = JobSpec {
+            input: r.input,
+            video: r.video,
+            audio: r.audio,
+            audio_pos: r.audio_pos,
+            start_segment: 0,
+            start_time: 0.0,
+            cuts: Vec::new(),
+            hw: Hw::None,
+            hw_device,
+            out_dir: dir.clone(),
+            burn_sub: r.burn_sub,
+            burn_size: r.burn_size,
+            hw_decode,
+            tone: None,
+            low_power: false,
+            ass: r.ass.as_ref().map(|a| AssBurn { sub_pos: a.sub_pos }),
+            deinterlace: r.deinterlace,
+        };
+        if let Some(a) = r.ass.as_ref().filter(|_| heavy) {
+            link_ass_sources(&dir, &base.input, &a.fonts)
+                .map_err(|e| EngineError::Io(format!("subtitle fonts: {e}")))?;
+        }
+        let s = Arc::new(Session {
+            key: skey.clone(),
+            disc_parts: r.disc.map(|d| d.parts).unwrap_or_default(),
+            user: r.user,
+            device: r.device,
+            heavy,
+            dir,
+            base,
+            plan: Arc::clone(&plan),
+            last_req: Mutex::new(self.now()),
+            last_index: Mutex::new(0),
+            job: Mutex::new(None),
+            quick_failures: Mutex::new(0),
+            hw_decode_off: std::sync::atomic::AtomicBool::new(false),
+            ended: std::sync::atomic::AtomicBool::new(false),
+            tone_off: std::sync::atomic::AtomicBool::new(false),
+            lp_off: std::sync::atomic::AtomicBool::new(false),
+            src_hdr: r.src_hdr,
+            finished_ok: Mutex::new(false),
+            failed: std::sync::atomic::AtomicBool::new(false),
+            hung: std::sync::atomic::AtomicBool::new(false),
+            restarts: Mutex::new(VecDeque::new()),
+            start_gate: Mutex::new(()),
+            waiting: AtomicU32::new(0),
+        });
+        {
+            // The slot moves from "pending" to "session" without a gap for other callers.
+            let mut map = lock(&self.inner.sessions);
+            map.insert(skey, s);
+            drop(reservation);
+        }
+        Ok(SessionInfo { plan, heavy })
+    }
+
+    /// A DVD folder plans equal segments over the summed duration (it always encodes, so there
+    /// is no keyframe index; the cached index of one VOB would be too short).
+    fn disc_index(&self, d: &DiscInput) -> Result<KeyframeIndex, EngineError> {
+        let duration = if d.duration > 0.0 {
+            d.duration
+        } else {
+            d.parts
+                .iter()
+                .filter_map(|p| crate::keyframes::quick_duration(&self.inner.ffprobe, p))
+                .sum()
+        };
+        if duration <= 0.0 {
+            return Err(EngineError::invalid(
+                "input",
+                "the length of this DVD folder is unknown",
+            ));
+        }
+        Ok(KeyframeIndex {
+            keyframes: Vec::new(),
+            duration,
+        })
+    }
+
+    /// The index a new session plans with. A cached index is exact. An encode forces its own
+    /// keyframes, so it plans equal segments from the container duration and never waits for a
+    /// scan (which then runs in the background). A copy cuts at the file's own keyframes, so it
+    /// waits for the exact scan: equal entries over 4-8 s segments stopped Safari's clock at 0.
+    fn index_for_open(&self, r: &OpenRequest, heavy: bool) -> Result<KeyframeIndex, EngineError> {
+        let (f, size, mt, cache) = (&r.input, r.size, r.mtime_ns, &self.inner.cache);
+        if let Some(i) = cached_index(f, size, mt, cache) {
+            return Ok(i);
+        }
+        let estimate = heavy
+            .then(|| crate::keyframes::quick_duration(&self.inner.ffprobe, f))
+            .flatten();
+        if let Some(duration) = estimate {
+            tracing::info!(file = %f.display(), duration, "keyframe index not built yet: the encode plans equal segments");
+            return Ok(KeyframeIndex {
+                keyframes: Vec::new(),
+                duration,
+            });
+        }
+        // Bounded: the wait for a probe slot and for another scan of the same file (not the scan
+        // itself, whose own failure is a real error) must not hang the open until the encodes end.
+        let busy = || EngineError::Busy {
+            retry_after: self.inner.limits.busy_retry,
+        };
+        let wait = self.inner.limits.index_wait;
+        let deadline = Instant::now() + wait;
+        let slots = self.inner.probe.of(f);
+        let Some(_slot) = slots.take_until(deadline) else {
+            tracing::warn!(
+                file = %f.display(),
+                waited_secs = wait.as_secs(),
+                "play start refused: no keyframe scan slot free (other starts are scanning)"
+            );
+            return Err(busy());
+        };
+        crate::keyframes::keyframe_index_with(
+            &self.inner.ffprobe,
+            f,
+            size,
+            mt,
+            cache,
+            crate::keyframes::ScanCtl {
+                wait_until: Some(deadline),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| {
+            if is_busy(&e) {
+                tracing::warn!(
+                    file = %f.display(),
+                    waited_secs = wait.as_secs(),
+                    "play start refused: another scan of this file did not finish in time"
+                );
+                busy()
+            } else {
+                e
+            }
+        })
+    }
+
+    /// Builds the keyframe index of a file in the background (one scan per file at a time, at most
+    /// the probe slots at once). Nothing happens when the index exists or is being built.
+    /// `stop` kills the scan, `pause` stops it while somebody plays.
+    pub fn warm_index(
+        &self,
+        input: &Path,
+        size: u64,
+        mtime_ns: i64,
+        stop: Option<Arc<AtomicBool>>,
+        pause: Option<Arc<AtomicBool>>,
+    ) {
+        if cached_index(input, size, mtime_ns, &self.inner.cache).is_some()
+            || crate::keyframes::index_building(input, size, mtime_ns)
+        {
+            return;
+        }
+        let (inner, input) = (Arc::clone(&self.inner), input.to_path_buf());
+        // A whole-file packet scan competes with a running encode for CPU and disk (measured on
+        // the N100: 1.5x instead of 2.1x). Without a caller's flag the scan stands still while
+        // any heavy job runs.
+        let done = Arc::new(AtomicBool::new(false));
+        let pause = pause.unwrap_or_else(|| {
+            let flag = Arc::new(AtomicBool::new(false));
+            let (f, i, d) = (Arc::clone(&flag), Arc::clone(&inner), Arc::clone(&done));
+            let _ = std::thread::Builder::new()
+                .name("keyframes-pause".into())
+                .spawn(move || {
+                    while !d.load(Ordering::Acquire) {
+                        f.store(heavy_running(&i), Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                });
+            flag
+        });
+        let pause = Some(pause);
+        let _ = std::thread::Builder::new()
+            .name("keyframes".into())
+            .spawn(move || {
+                let _done = DoneGuard(done);
+                let slots = inner.probe.of(&input);
+                let slot = PausableSlot::take(&slots);
+                let hook = |p: bool| slot.on_pause(p);
+                if let Err(e) = crate::keyframes::keyframe_index_with(
+                    &inner.ffprobe,
+                    &input,
+                    size,
+                    mtime_ns,
+                    &inner.cache,
+                    // Not `background`: this is the play start's own scan (the open waits
+                    // for it), only the slot is a background one.
+                    crate::keyframes::ScanCtl {
+                        stop: stop.as_deref(),
+                        pause: pause.as_deref(),
+                        on_pause: Some(&hook),
+                        wait_until: None,
+                        background: false,
+                    },
+                ) {
+                    tracing::debug!(file = %input.display(), error = %e, "background keyframe index failed");
+                }
+            });
+    }
+
+    /// Runs the scan on the calling thread (the media job): same dedupe, probe slot and pause.
+    pub fn build_index(
+        &self,
+        input: &Path,
+        size: u64,
+        mtime_ns: i64,
+        stop: &AtomicBool,
+        pause: &AtomicBool,
+    ) -> Result<(), EngineError> {
+        let slots = self.inner.probe.of(input);
+        let slot = PausableSlot::take(&slots);
+        let hook = |p: bool| slot.on_pause(p);
+        crate::keyframes::keyframe_index_with(
+            &self.inner.ffprobe,
+            input,
+            size,
+            mtime_ns,
+            &self.inner.cache,
+            crate::keyframes::ScanCtl {
+                stop: Some(stop),
+                pause: Some(pause),
+                on_pause: Some(&hook),
+                wait_until: None,
+                background: true,
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn session(&self, id: &str, user: &str) -> Result<Arc<Session>, EngineError> {
+        lock(&self.inner.sessions)
+            .get(&(user.to_owned(), id.to_owned()))
+            .cloned()
+            .ok_or(EngineError::NotFound)
+    }
+
+    /// The bytes of segment `index` (`-1` is the init segment), starting or restarting the job
+    /// when needed and waiting until the segment is complete. Blocking; servers use
+    /// [`begin`](Self::begin) and [`poll`](Self::poll) so no thread sleeps here.
+    pub fn segment(&self, id: &str, user: &str, index: i64) -> Result<SegmentFile, EngineError> {
+        let mut w = self.begin(id, user, index)?;
+        loop {
+            if let Some(f) = self.poll(&mut w)? {
+                return Ok(f);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// Starts waiting for segment `index` (`-1` is the init segment). Busy when the session
+    /// or the server already has too many waiting requests.
+    pub fn begin(&self, id: &str, user: &str, index: i64) -> Result<Waiter, EngineError> {
+        let l = &self.inner.limits;
+        let s = self.session(id, user)?;
+        *lock(&s.last_req) = self.now();
+        let want_init = index == crate::INIT_INDEX;
+        let idx = if want_init {
+            0u32
+        } else {
+            let i = u32::try_from(index).map_err(|_| EngineError::NotFound)?;
+            if i as usize >= s.plan.len() {
+                return Err(EngineError::NotFound);
+            }
+            i
+        };
+        let busy = || EngineError::Busy {
+            retry_after: l.busy_retry,
+        };
+        if s.waiting.fetch_add(1, Ordering::AcqRel) >= l.waiters_per_session {
+            s.waiting.fetch_sub(1, Ordering::AcqRel);
+            return Err(busy());
+        }
+        if self.inner.waiting.fetch_add(1, Ordering::AcqRel) >= l.waiters_global {
+            self.inner.waiting.fetch_sub(1, Ordering::AcqRel);
+            s.waiting.fetch_sub(1, Ordering::AcqRel);
+            return Err(busy());
+        }
+        if !want_init {
+            *lock(&s.last_index) = idx;
+            cleanup_behind(&s.dir, idx, l.keep_segments);
+        }
+        // The disk budget holds on the segment path too, not only when a job starts.
+        let over = free_bytes(&self.inner.root).is_some_and(|f| f < l.min_free_bytes)
+            || dir_bytes(&s.dir) > l.max_job_bytes && {
+                cleanup_behind(&s.dir, idx, 2);
+                dir_bytes(&s.dir) > l.max_job_bytes
+            };
+        if over {
+            s.waiting.fetch_sub(1, Ordering::AcqRel);
+            self.inner.waiting.fetch_sub(1, Ordering::AcqRel);
+            return Err(busy());
+        }
+        Ok(Waiter {
+            s,
+            inner: Arc::clone(&self.inner),
+            idx,
+            want_init,
+            deadline: Instant::now() + l.wait_timeout,
+            attempts: 0,
+            need_job: true,
+            read: None,
+        })
+    }
+
+    /// One non-blocking step: the segment when it is complete, `None` while it is not, an error
+    /// when the wait is over (deadline, ffmpeg failure, busy restart).
+    pub fn poll(&self, w: &mut Waiter) -> Result<Option<SegmentFile>, EngineError> {
+        let s = Arc::clone(&w.s);
+        if s.ended.load(Ordering::Acquire) {
+            return Err(EngineError::NotFound);
+        }
+        // Notice a job that ended cleanly (its last segment is complete then).
+        let state = self.job_state(&s);
+        if let Some(f) = self.ready(&s, w.idx, w.want_init) {
+            s.hung.store(false, Ordering::Relaxed);
+            return Ok(Some(f));
+        }
+        if matches!(state, JobState::Running) && !w.need_job {
+            let (now, hang) = (Instant::now(), self.inner.limits.hang_after);
+            // One that was halted on purpose reads nothing either: it says nothing.
+            let read = || {
+                let g = lock(&s.job);
+                g.as_ref()
+                    .filter(|j| !j.stopped)
+                    .and_then(|j| crate::proc::bytes_read(j.child.id()))
+            };
+            if now > w.deadline {
+                if w.read
+                    .is_some_and(|(n, at)| now >= at + hang && read() == Some(n))
+                {
+                    tracing::warn!(session = %s.key.1, "ffmpeg reads nothing any more (its disk or share does not answer), its place is free");
+                    s.hung.store(true, Ordering::Relaxed);
+                }
+                return Err(EngineError::Io("segment timed out".into()));
+            }
+            // Asked a little early, so that `hang` is over when the deadline comes.
+            if w.read.is_none() && now + hang + hang / 4 >= w.deadline {
+                w.read = read().map(|n| (n, now));
+            }
+            return Ok(None);
+        }
+        if !w.need_job {
+            // The job ended without the segment.
+            w.attempts += 1;
+            if let JobState::QuickFail = state {
+                if s.base.hw_decode
+                    && self.current_hw() != Hw::None
+                    && !s.hw_decode_off.swap(true, Ordering::AcqRel)
+                {
+                    // First step down: keep the GPU encode, decode in software.
+                    tracing::warn!("hardware decode failed at start, decoding in software");
+                } else if s.src_hdr
+                    && s.heavy
+                    && self.current_hw() != Hw::None
+                    && !s.tone_off.swap(true, Ordering::AcqRel)
+                {
+                    // Second step: the GPU tone-mapping filter may be what failed.
+                    tracing::warn!(
+                        "hardware tone mapping failed at start, tone mapping on the CPU"
+                    );
+                    w.attempts = w.attempts.saturating_sub(1);
+                } else if self.current_hw() != Hw::None
+                    && lock(&self.inner.hw).low_power()
+                    && !s.lp_off.swap(true, Ordering::AcqRel)
+                {
+                    // Third step: the low-power encoder is not usable on this chip/driver.
+                    tracing::warn!("low-power encode failed at start, using the normal encoder");
+                    w.attempts = w.attempts.saturating_sub(1);
+                } else if self.current_hw() != Hw::None {
+                    tracing::warn!("hardware encode failed at start, using software for 10 min");
+                    *lock(&self.inner.hw_failed_until) =
+                        Some(Instant::now() + Duration::from_secs(600));
+                } else {
+                    let mut f = lock(&s.quick_failures);
+                    *f += 1;
+                    if *f >= 2 {
+                        s.failed.store(true, Ordering::Relaxed);
+                        return Err(EngineError::Io("ffmpeg failed to start".into()));
+                    }
+                }
+            }
+            if w.attempts >= 3 {
+                s.failed.store(true, Ordering::Relaxed);
+                return Err(EngineError::Io("ffmpeg stopped before the segment".into()));
+            }
+            w.need_job = true;
+        }
+        // The init part is the same in every segment of the session: a request for it waits for whatever job runs
+        // (a resume starts at segment 281, not 0) instead of restarting it at 0. The two requests restarted each
+        // other until the restart guard answered 429, which Safari reports as a decode error.
+        let running = matches!(state, JobState::Running);
+        if w.attempts < 3 && !(w.want_init && running) {
+            let idx = if w.want_init {
+                *lock(&s.last_index)
+            } else {
+                w.idx
+            };
+            if !self.ensure_job(&s, idx)? {
+                // A second jump right after the first: the segment waits out the gap and asks again.
+                return Ok(None);
+            }
+        }
+        w.need_job = false;
+        Ok(None)
+    }
+
+    /// A segment file is complete once the next one exists (ffmpeg opens it after closing this
+    /// one) or the job ended cleanly and this is the last. Never serves a growing file.
+    fn ready(&self, s: &Session, idx: u32, init: bool) -> Option<SegmentFile> {
+        let init_path = s.dir.join("init.mp4");
+        if init && let Ok(m) = std::fs::metadata(&init_path) {
+            return Some(SegmentFile {
+                path: init_path,
+                offset: 0,
+                len: m.len(),
+            });
+        }
+        let idx = if init {
+            first_complete_segment(s)?
+        } else {
+            idx
+        };
+        let this = s.dir.join(format!("{idx}.m4s"));
+        if !this.is_file() {
+            return None;
+        }
+        if !init {
+            let last = idx as usize + 1 == s.plan.len();
+            let done = if last {
+                *lock(&s.finished_ok)
+            } else {
+                s.dir.join(format!("{}.m4s", idx + 1)).is_file()
+            };
+            if !done {
+                return None;
+            }
+        }
+        let sp = crate::fmp4::split(&this)?;
+        if !init_path.is_file() {
+            let tmp = s.dir.join("init.tmp");
+            if std::fs::write(&tmp, &sp.init).is_ok() {
+                let _ = std::fs::rename(&tmp, &init_path);
+            }
+        }
+        if init {
+            return Some(SegmentFile {
+                path: init_path,
+                offset: 0,
+                len: sp.init.len() as u64,
+            });
+        }
+        Some(SegmentFile {
+            path: this,
+            offset: sp.body_start,
+            len: sp.body_len,
+        })
+    }
+
+    fn job_state(&self, s: &Session) -> JobState {
+        let mut g = lock(&s.job);
+        let Some(j) = g.as_mut() else {
+            return JobState::Gone;
+        };
+        match j.child.try_wait() {
+            Ok(None) => JobState::Running,
+            Ok(Some(st)) => {
+                let quick = !st.success() && j.started.elapsed() < Duration::from_secs(5);
+                tracing::debug!(session = %s.key.1, start_segment = j.start, status = %st, "ffmpeg ended");
+                if st.success() {
+                    *lock(&s.finished_ok) = true;
+                } else {
+                    log_failure(s, j.start, &st.to_string());
+                }
+                *g = None;
+                if quick {
+                    JobState::QuickFail
+                } else {
+                    JobState::Gone
+                }
+            }
+            Err(_) => {
+                *g = None;
+                JobState::Gone
+            }
+        }
+    }
+
+    /// `Ok(false)`: the running audio job should restart but the previous restart is younger than the
+    /// gap; the caller waits and asks again (a scrubbing player jumps twice within a second).
+    fn ensure_job(&self, s: &Arc<Session>, index: u32) -> Result<bool, EngineError> {
+        // One start per session at a time: the second caller then sees the first one's job.
+        let _gate = lock(&s.start_gate);
+        self.ensure_job_gated(s, index)
+    }
+
+    fn ensure_job_gated(&self, s: &Arc<Session>, index: u32) -> Result<bool, EngineError> {
+        let l = &self.inner.limits;
+        let mut g = lock(&s.job);
+        let mut restart = true;
+        let mut was_alive = false;
+        if let Some(j) = g.as_mut() {
+            let alive = matches!(j.child.try_wait(), Ok(None));
+            let produced = highest_segment(&s.dir).map_or(j.start.saturating_sub(1), |h| {
+                h.max(j.start.saturating_sub(1))
+            });
+            was_alive = alive;
+            restart = !alive || index < j.start || index > produced.saturating_add(l.far_seek);
+            if !restart && j.stopped {
+                signal_group(&j.child, false);
+                j.stopped = false;
+            }
+        }
+        if !restart {
+            return Ok(true);
+        }
+        // No job lock across the limit check (it takes the sessions lock) or the landing probe
+        // (an ffmpeg run): other threads need the job lock to look at this session.
+        drop(g);
+        if was_alive {
+            // A seek restart of a running job: bounded, so a client cannot make the server
+            // start ffmpeg in a loop.
+            let mut r = lock(&s.restarts);
+            while r
+                .front()
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(60))
+            {
+                r.pop_front();
+            }
+            let in_gap = r.back().is_some_and(|t| t.elapsed() < l.restart_gap);
+            // Audio restarts cost next to nothing and a scrubbing player jumps twice a second: wait
+            // out the gap. A video restart is refused (the player retries).
+            if in_gap && r.len() < l.restart_burst && s.base.video == VideoMode::None {
+                return Ok(false);
+            }
+            if in_gap || r.len() >= l.restart_burst {
+                tracing::warn!(
+                    restarts = r.len(),
+                    in_gap,
+                    "transcode refused: restarts too close together"
+                );
+                return Err(EngineError::Busy {
+                    retry_after: Duration::from_secs(1),
+                });
+            }
+            drop(r);
+        }
+        // Every start counts, restart or not (a client cycling open/stop/open included).
+        self.allow_start(s)?;
+        if was_alive {
+            lock(&s.restarts).push_back(Instant::now());
+        }
+        self.check_limits(Some(&s.key), &s.user, Class::of(&s.base.video), false)?;
+        // The old job (if any) dies here, its group with it; its last file may be partial.
+        stop_job(s, &mut lock(&s.job));
+        *lock(&s.finished_ok) = false;
+        remove_tmp_files(&s.dir);
+        let mut spec = s.base.clone();
+        spec.hw = if s.heavy { self.current_hw() } else { Hw::None };
+        spec.hw_decode =
+            spec.hw != Hw::None && spec.hw_decode && !s.hw_decode_off.load(Ordering::Acquire);
+        spec.low_power = spec.hw != Hw::None
+            && !s.lp_off.load(Ordering::Acquire)
+            && lock(&self.inner.hw).low_power();
+        if s.heavy && s.src_hdr {
+            let burning = spec.burn_sub.is_some() || spec.ass.is_some();
+            spec.tone = self.tone_for(spec.hw, burning, s.tone_off.load(Ordering::Acquire));
+        }
+        spec.start_segment = index;
+        spec.start_time = s.plan.segments.get(index as usize).map_or(0.0, |x| x.start);
+        if index == 0 {
+            spec.start_time = 0.0;
+        }
+        let mut base = spec.start_time;
+        if !s.heavy && index > 0 && s.base.video != VideoMode::None {
+            // Where the seek really lands decides where the cuts are counted from.
+            base = crate::keyframes::landing(
+                &self.inner.ffmpeg,
+                &s.dir,
+                &spec.input,
+                spec.seek_time(),
+            )
+            .unwrap_or(base)
+            // The restart drops what lies before the segment start, so counting begins there.
+            .max(base);
+        }
+        spec.cuts = s
+            .plan
+            .segments
+            .iter()
+            .skip(index as usize + 1)
+            .map(|x| x.start - base)
+            .collect();
+        let mut cmd = Command::new(&self.inner.ffmpeg);
+        let argv = if s.disc_parts.is_empty() {
+            build_argv(&spec)
+        } else {
+            crate::disc::build_disc_argv(&spec, &s.disc_parts)
+                .map_err(|e| EngineError::invalid("input", e.to_string()))?
+        };
+        cmd.args(argv).current_dir(&s.dir);
+        crate::proc::clean_env(&mut cmd);
+        self.inner
+            .starts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::debug!(session = %s.key.1, index, was_alive, start_time = spec.start_time, argv = ?cmd.get_args().collect::<Vec<_>>(), "ffmpeg start");
+        let mut g = lock(&s.job);
+        // Under the job lock, as in `end_session`: the folder is there until the lock is free.
+        if s.ended.load(Ordering::Acquire) {
+            return Err(EngineError::NotFound);
+        }
+        // A parallel call may have started a job while the landing probe ran.
+        stop_job(s, &mut g);
+        drop_from(&s.dir, index);
+        let mut child = crate::proc::spawn_group_piped(&mut cmd, Some(&s.dir.join(ERRLOG)), true)
+            .map_err(|e| EngineError::Io(format!("ffmpeg: {e}")))?;
+        let speed = Arc::new(AtomicU32::new(0));
+        if let Some(out) = child.stdout.take() {
+            crate::proc::read_progress(out, Arc::clone(&speed));
+        }
+        // After a crash the next start finds the process by this file (see `kill_orphans`).
+        let _ = std::fs::write(s.dir.join(PIDFILE), child.id().to_string());
+        *g = Some(Job {
+            child,
+            speed,
+            start: index,
+            started: Instant::now(),
+            stopped: false,
+        });
+        Ok(true)
+    }
+
+    /// Token buckets for every ffmpeg start: per user and per session, `*_starts_per_min` within
+    /// a sliding minute. Takes a token from both only when both have one.
+    fn allow_start(&self, s: &Session) -> Result<(), EngineError> {
+        let l = &self.inner.limits;
+        let minute = Duration::from_secs(60);
+        let busy = EngineError::Busy {
+            retry_after: l.busy_retry,
+        };
+        let mut users = lock(&self.inner.user_starts);
+        users.retain(|_, q| q.back().is_some_and(|t| t.elapsed() <= minute));
+        let mut sessions = lock(&self.inner.session_starts);
+        sessions.retain(|_, q| q.back().is_some_and(|t| t.elapsed() <= minute));
+        let mine = sessions.entry(s.key.clone()).or_default();
+        while mine.front().is_some_and(|t| t.elapsed() > minute) {
+            mine.pop_front();
+        }
+        let uq = users.entry(s.user.clone()).or_default();
+        while uq.front().is_some_and(|t| t.elapsed() > minute) {
+            uq.pop_front();
+        }
+        if uq.len() >= l.user_starts_per_min || mine.len() >= l.session_starts_per_min {
+            tracing::warn!(
+                user_starts = uq.len(),
+                session_starts = mine.len(),
+                "transcode refused: too many starts this minute"
+            );
+            return Err(busy);
+        }
+        let now = Instant::now();
+        uq.push_back(now);
+        mine.push_back(now);
+        Ok(())
+    }
+
+    /// Kills the job and removes the session. Returns false when the id or owner is unknown.
+    pub fn kill_session(&self, id: &str, user: &str) -> bool {
+        let s = lock(&self.inner.sessions).remove(&(user.to_owned(), id.to_owned()));
+        let found = s.is_some();
+        if let Some(s) = s {
+            end_session(&self.inner.root, &s);
+        }
+        found
+    }
+
+    /// Kills every session of `user` (sign-out, password change, disabled or deleted account,
+    /// transcoding switched off). Returns how many there were.
+    pub fn kill_user(&self, user: &str) -> usize {
+        let ids: Vec<String> = lock(&self.inner.sessions)
+            .keys()
+            .filter(|(u, _)| u == user)
+            .map(|(_, id)| id.clone())
+            .collect();
+        ids.iter().filter(|i| self.kill_session(i, user)).count()
+    }
+
+    /// True when the session is gone or has been quiet for `device_replace_idle`.
+    fn session_quiet(&self, user: &str, id: &str) -> bool {
+        match self.session(id, user) {
+            Ok(s) => self.idle_of(&s) >= self.inner.limits.device_replace_idle,
+            Err(_) => false,
+        }
+    }
+
+    fn sessions_of_device(&self, user: &str, device: &str) -> Vec<Key> {
+        lock(&self.inner.sessions)
+            .iter()
+            .filter(|((u, _), s)| u == user && s.device == device)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Kills the sessions `device` of `user` opened; other devices of the user keep playing.
+    pub fn kill_device(&self, user: &str, device: &str) -> usize {
+        let ids: Vec<String> = lock(&self.inner.sessions)
+            .iter()
+            .filter(|((u, _), s)| u == user && s.device == device)
+            .map(|((_, id), _)| id.clone())
+            .collect();
+        ids.iter().filter(|i| self.kill_session(i, user)).count()
+    }
+
+    /// Where the files of this user's session live.
+    pub fn session_path(&self, id: &str, user: &str) -> PathBuf {
+        session_dir(&self.inner.root, user, id)
+    }
+
+    /// True while any session has a running video re-encode. The one signal background work
+    /// (library probes, media jobs) yields to.
+    pub fn heavy_active(&self) -> bool {
+        heavy_running(&self.inner)
+    }
+
+    /// Number of running ffmpeg processes.
+    pub fn running_jobs(&self) -> usize {
+        snapshot_sessions(&self.inner)
+            .iter()
+            .filter(|s| lock(&s.job).is_some())
+            .count()
+    }
+
+    /// The limits this manager runs with.
+    pub fn limits(&self) -> &Limits {
+        &self.inner.limits
+    }
+
+    /// Sessions with a running ffmpeg, oldest first.
+    pub fn active_jobs(&self) -> Vec<ActiveJob> {
+        let now = self.now();
+        let mut out: Vec<ActiveJob> = snapshot_sessions(&self.inner)
+            .iter()
+            .filter_map(|s| {
+                let (started, speed) = {
+                    let j = lock(&s.job);
+                    let j = j.as_ref()?;
+                    (j.started, j.speed.load(Ordering::Relaxed))
+                };
+                Some(ActiveJob {
+                    speed: (speed > 0).then(|| speed as f32 / 1000.0),
+                    session_id: s.key.1.clone(),
+                    user: s.user.clone(),
+                    device: s.device.clone(),
+                    heavy: s.heavy,
+                    running_secs: now.saturating_duration_since(started).as_secs(),
+                })
+            })
+            .collect();
+        out.sort_by_key(|j| std::cmp::Reverse(j.running_secs));
+        out
+    }
+
+    /// How many ffmpeg processes were started (restarts included).
+    pub fn job_starts(&self) -> u64 {
+        self.inner.starts.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn session_count(&self) -> usize {
+        lock(&self.inner.sessions).len()
+    }
+
+    /// Process id of the running job of a session (tests, diagnostics).
+    pub fn job_pid(&self, id: &str, user: &str) -> Option<u32> {
+        let s = lock(&self.inner.sessions)
+            .get(&(user.to_owned(), id.to_owned()))
+            .cloned()?;
+        lock(&s.job).as_ref().map(|j| j.child.id())
+    }
+
+    /// One housekeeping pass: idle kill, throttle, per-job budget, TTL, global watermark.
+    pub fn tick(&self) {
+        let l = &self.inner.limits;
+        let sessions: Vec<(Key, Arc<Session>)> = lock(&self.inner.sessions)
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        let low_disk = free_bytes(&self.inner.root).is_some_and(|f| f < l.min_free_bytes);
+        let mut expired = Vec::new();
+        for (id, s) in &sessions {
+            let idle = self.idle_of(s);
+            let mut g = lock(&s.job);
+            if g.is_some() && (idle >= l.idle_kill || low_disk) {
+                stop_job(s, &mut g);
+            }
+            if let Some(j) = g.as_mut() {
+                let last = *lock(&s.last_index);
+                let produced = highest_segment(&s.dir).unwrap_or(0);
+                let ahead = produced.saturating_sub(last) > l.ahead_segments;
+                if ahead != j.stopped {
+                    signal_group(&j.child, ahead);
+                    j.stopped = ahead;
+                }
+                if dir_bytes(&s.dir) > l.max_job_bytes {
+                    cleanup_behind(&s.dir, last, 2);
+                    if dir_bytes(&s.dir) > l.max_job_bytes {
+                        stop_job(s, &mut g);
+                    }
+                }
+            }
+            if g.is_none() && idle >= l.session_ttl {
+                expired.push(id.clone());
+            }
+        }
+        for id in expired {
+            let s = lock(&self.inner.sessions).remove(&id);
+            if let Some(s) = s {
+                end_session(&self.inner.root, &s);
+            }
+        }
+    }
+
+    /// Runs [`tick`](Self::tick) every `every` until the manager is dropped.
+    pub fn spawn_reaper(&self, every: Duration) {
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(every);
+                let Some(inner) = weak.upgrade() else { return };
+                TranscodeManager { inner }.tick();
+            }
+        });
+    }
+}
+
+enum JobState {
+    Running,
+    QuickFail,
+    Gone,
+}
+
+/// The end of a session that was taken out of the list: its ffmpeg dies now, not when the last
+/// waiting request lets go of it, and only then the folder goes.
+fn end_session(root: &Path, s: &Session) {
+    {
+        let mut g = lock(&s.job);
+        s.ended.store(true, Ordering::Release);
+        stop_job(s, &mut g);
+    }
+    let _ = remove_session_dir(root, &s.dir);
+}
+
+/// Kills the job; a segment that was still being written is deleted.
+fn stop_job(s: &Session, g: &mut Option<Job>) {
+    if let Some(mut j) = g.take() {
+        let ok = matches!(j.child.try_wait(), Ok(Some(st)) if st.success());
+        drop(j);
+        if ok {
+            *lock(&s.finished_ok) = true;
+        } else if let Some(h) = highest_segment(&s.dir) {
+            let _ = std::fs::remove_file(s.dir.join(format!("{h}.m4s")));
+        }
+    }
+}
+
+fn plan_for(idx: &KeyframeIndex, heavy: bool) -> SegmentPlan {
+    if heavy {
+        SegmentPlan::uniform(idx.duration, f64::from(SEGMENT_SECS))
+    } else {
+        SegmentPlan::from_keyframes(idx, f64::from(SEGMENT_SECS))
+    }
+}
+
+fn seg_number(name: &str) -> Option<u32> {
+    name.strip_suffix(".m4s")?.parse().ok()
+}
+
+/// The lowest segment ffmpeg has finished (its successor exists, or the job ended cleanly): any of
+/// them carries the session's init part.
+fn first_complete_segment(s: &Session) -> Option<u32> {
+    let mut have: Vec<u32> = std::fs::read_dir(&s.dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| seg_number(&e.file_name().to_string_lossy()))
+        .collect();
+    have.sort_unstable();
+    let done = *lock(&s.finished_ok);
+    have.iter()
+        .enumerate()
+        .find(|(i, n)| have.get(i + 1) == Some(&(**n + 1)) || done && i + 1 == have.len())
+        .map(|(_, n)| *n)
+}
+
+fn highest_segment(dir: &Path) -> Option<u32> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| seg_number(&e.file_name().to_string_lossy()))
+        .max()
+}
+
+/// Deletes segments more than `keep` behind `index`.
+pub fn cleanup_behind(dir: &Path, index: u32, keep: u32) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if let Some(n) = seg_number(&e.file_name().to_string_lossy())
+            && n.saturating_add(keep) < index
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Deletes the segments from `index` on. A restart writes them again; what an earlier job left
+/// further ahead would count as produced by the new one (throttle, seek rule).
+fn drop_from(dir: &Path, index: u32) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if seg_number(&e.file_name().to_string_lossy()).is_some_and(|n| n >= index) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// File in the session dir that takes ffmpeg's stderr (the last start only).
+const ERRLOG: &str = "ffmpeg.err";
+/// How much of ffmpeg's stderr a failure logs.
+const ERR_TAIL: usize = 4096;
+
+/// Logs the stderr tail of a failed ffmpeg run (bounded; ffmpeg prints the media path and its
+/// own messages, no tokens: the argv never reaches the log).
+fn log_failure(s: &Session, start: u32, status: &str) {
+    let tail = tail_text(&s.dir.join(ERRLOG), ERR_TAIL);
+    tracing::warn!(
+        session = %s.key.1,
+        start_segment = start,
+        status,
+        stderr = %tail,
+        "ffmpeg failed"
+    );
+}
+
+/// Links the MKV and its fonts under the fixed names the subtitle filter reads, inside the job's
+/// own folder: the filter graph never carries a path.
+fn link_ass_sources(dir: &Path, input: &Path, fonts: &[PathBuf]) -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let src = dir.join(ASS_SRC);
+    let _ = std::fs::remove_file(&src);
+    symlink(input, &src)?;
+    let fd = dir.join(ASS_FONTS);
+    std::fs::create_dir_all(&fd)?;
+    for (i, f) in fonts.iter().enumerate().take(256) {
+        let l = fd.join(format!("font-{i}"));
+        let _ = std::fs::remove_file(&l);
+        symlink(f, l)?;
+    }
+    Ok(())
+}
+
+fn remove_tmp_files(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy().ends_with(".tmp") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+const PIDFILE: &str = "job.pid";
+
+/// `<root>/<blake3(user)[..16]>/<id>`: one folder per user, so ids never clash across users.
+pub fn session_dir(root: &Path, user: &str, id: &str) -> PathBuf {
+    let h = blake3::hash(user.as_bytes()).to_hex();
+    root.join(&h.as_str()[..16]).join(id)
+}
+
+fn valid_user_dir(n: &str) -> bool {
+    n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Removes `dir` only when it is `<root>/<16 hex>/<valid id>`; an emptied user folder goes too.
+fn remove_session_dir(root: &Path, dir: &Path) -> std::io::Result<()> {
+    let user_dir = dir.parent();
+    let ok = user_dir.and_then(Path::parent) == Some(root)
+        && user_dir
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(valid_user_dir)
+        && dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(valid_session_id)
+        && root.is_absolute()
+        && root.file_name().is_some();
+    if !ok {
+        return Err(std::io::Error::other(
+            "refusing to delete outside the transcode root",
+        ));
+    }
+    let r = match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(dir),
+        Ok(_) => std::fs::remove_file(dir),
+        Err(_) => Ok(()),
+    };
+    if let Some(u) = user_dir {
+        let _ = std::fs::remove_dir(u); // only succeeds when empty
+    }
+    r
+}
+
+/// After a crash: kills the process group of every job that left a pidfile, but only when
+/// `/proc/<pid>/cmdline` still shows our ffmpeg and that session folder (the pid may belong to
+/// someone else by now). Linux only; elsewhere nothing can be verified, so nothing is killed.
+pub fn kill_orphans(root: &Path, ffmpeg: &Path) {
+    let Ok(users) = std::fs::read_dir(root) else {
+        return;
+    };
+    for u in users.flatten() {
+        let Ok(sessions) = std::fs::read_dir(u.path()) else {
+            continue;
+        };
+        for sd in sessions.flatten() {
+            let dir = sd.path();
+            let Some(pid) = std::fs::read_to_string(dir.join(PIDFILE))
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if crate::proc::cmdline_matches(pid, ffmpeg, &dir) {
+                crate::proc::kill_pid_group(pid);
+            }
+        }
+    }
+}
+
+/// Startup sweep: nothing in `root` belongs to a live session after a restart.
+pub fn sweep(root: &Path) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.parent() != Some(root) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&p);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn busy(e: &EngineError) -> bool {
+    is_busy(e)
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn ass_sources_are_links_under_fixed_names() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, lib) = (d.path().join("job"), d.path().join("lib"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let input = lib.join("it's [a].mkv");
+        std::fs::write(&input, b"x").unwrap();
+        let font = lib.join("font-3");
+        std::fs::write(&font, b"f").unwrap();
+        link_ass_sources(&dir, &input, std::slice::from_ref(&font)).unwrap();
+        link_ass_sources(&dir, &input, std::slice::from_ref(&font)).unwrap(); // again: replaces the links
+        assert_eq!(std::fs::read_link(dir.join(ASS_SRC)).unwrap(), input);
+        assert_eq!(
+            std::fs::read_link(dir.join(ASS_FONTS).join("font-0")).unwrap(),
+            font
+        );
+        // Removing the job folder removes the links, never what they point at.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(input.exists() && font.exists());
+    }
+}

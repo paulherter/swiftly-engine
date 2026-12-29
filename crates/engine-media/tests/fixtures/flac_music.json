@@ -1,0 +1,2 @@
+{"streams":[{"index":0,"codec_name":"flac","codec_type":"audio","sample_rate":"44100","channels":2,"channel_layout":"stereo","bits_per_raw_sample":"16"}],
+"format":{"format_name":"flac","duration":"215.4","bit_rate":"900000","tags":{"TITLE":"Song"}}}

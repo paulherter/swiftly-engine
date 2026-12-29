@@ -33,6 +33,64 @@ const LANGS: &[(&str, &[&str])] = &[
     ("id", &["ind", "indonesian"]),
 ];
 
+/// More codes that name one language, for [`same_language`] only: a file name with one of these
+/// short words (`no`, `is`, `et`) is not read as a language.
+const MORE_LANGS: &[&[&str]] = &[
+    &["no", "nob", "nb", "nno", "nn"],
+    &["ro", "ron", "rum"],
+    &["sk", "slk", "slo"],
+    &["bg", "bul"],
+    &["hr", "hrv"],
+    &["sr", "srp"],
+    &["sl", "slv"],
+    &["et", "est"],
+    &["lv", "lav"],
+    &["lt", "lit"],
+    &["is", "isl", "ice"],
+    &["sq", "sqi", "alb"],
+    &["mk", "mkd", "mac"],
+    &["ca", "cat"],
+    &["eu", "eus", "baq"],
+    &["gl", "glg"],
+    &["cy", "cym", "wel"],
+    &["ga", "gle"],
+    &["fa", "fas", "per"],
+    &["ms", "msa", "may"],
+    &["tl", "tgl", "fil"],
+    &["ta", "tam"],
+    &["te", "tel"],
+    &["ml", "mal"],
+    &["kn", "kan"],
+    &["mr", "mar"],
+    &["pa", "pan"],
+    &["bn", "ben"],
+    &["ur", "urd"],
+    &["ka", "kat", "geo"],
+    &["hy", "hye", "arm"],
+    &["kk", "kaz"],
+    &["af", "afr"],
+];
+
+/// Whether two tags name one language, in any spelling: `de`, `deu`, `ger`, `de-DE`, `German`.
+pub fn same_language(a: &str, b: &str) -> bool {
+    fn code(l: &str) -> String {
+        let l = l.trim().to_lowercase();
+        let base = l.split(['-', '_']).next().unwrap_or("");
+        LANGS
+            .iter()
+            .find(|(two, rest)| base == *two || rest.contains(&base))
+            .map(|(two, _)| *two)
+            .or_else(|| {
+                let same = MORE_LANGS.iter().find(|names| names.contains(&base))?;
+                same.first().copied()
+            })
+            .unwrap_or(base)
+            .to_owned()
+    }
+    let a = code(a);
+    !a.is_empty() && a == code(b)
+}
+
 fn language(tok: &str) -> Option<String> {
     let t = tok.to_lowercase();
     let (base, region) = match t.split_once('-') {
@@ -114,4 +172,21 @@ pub fn external_file(video_stem: &str, path: &RelPath) -> Option<ExternalFile> {
         out.title = Some(title.join("."));
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_language;
+
+    #[test]
+    fn every_spelling_of_a_language_is_the_same_language() {
+        for l in [
+            "de", "deu", "ger", "GER", "de-DE", "de_AT", "German", " de ",
+        ] {
+            assert!(same_language(l, "deu"), "{l}");
+        }
+        assert!(same_language("nob", "no") && same_language("rum", "ro"));
+        assert!(same_language("xyz", "XYZ"), "a code we do not know");
+        assert!(!same_language("de", "en") && !same_language("", ""));
+    }
 }

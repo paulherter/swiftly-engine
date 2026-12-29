@@ -1,0 +1,6 @@
+{"page":1,"pageSize":100,"sortKey":"date","sortDirection":"descending","totalRecords":4,"records":[
+{"id":312,"movieId":42,"sourceTitle":"The.Matrix.1999.1080p.BluRay.x264-GRP","eventType":"downloadFailed","date":"2026-12-21T10:15:02Z","downloadId":"SABnzbd_nzo_abc123","data":{"indexer":"NZBgeek","downloadClient":"SABnzbd","message":"Aborted, cannot be completed - https://sabnzbd.org/not-complete","releaseGroup":"GRP"}},
+{"id":311,"movieId":42,"sourceTitle":"The.Matrix.1999.1080p.BluRay.x264-GRP","eventType":"grabbed","date":"2026-12-21T10:10:00Z","downloadId":"SABnzbd_nzo_abc123","data":{"indexer":"NZBgeek"}},
+{"id":300,"movieId":7,"sourceTitle":"Old.Film.1990.720p","eventType":"downloadFailed","date":"2026-12-20T08:00:00Z","downloadId":"SABnzbd_nzo_old","data":{"message":"Download failed   with\n a break"}},
+{"id":299,"movieId":8,"sourceTitle":"No.Reason.2001","eventType":"downloadFailed","date":"2026-12-19T08:00:00Z","downloadId":"X1","data":{}}
+]}

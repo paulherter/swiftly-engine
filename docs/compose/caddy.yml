@@ -1,0 +1,53 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+# For use outside your home: Swiftly Engine with Caddy in front, which gets the HTTPS certificate by itself.
+# For Docker on Linux. Both use the network of the host, so the real address of every visitor arrives, IPv4 and IPv6,
+# and the server trusts a proxy on its own machine without further settings.
+# 1. Save this file as docker-compose.yml, change PUID, PGID and the media path.
+# 2. Put a file named Caddyfile next to it, with your own name instead of tv.example.org:
+#      tv.example.org {
+#          reverse_proxy 127.0.0.1:8096
+#      }
+# 3. In the router, forward the ports 80 and 443 to this machine. Never forward 8096, and never open it in the
+#    router's IPv6 firewall.
+# At home, a device that comes with a public IPv6 address counts as outside. There use the IPv4 address of this machine:
+# http://192.168.1.30:8096, with your own numbers.
+services:
+  swiftly-engine:
+    image: ${SWIFTLY_IMAGE:-ghcr.io/paulherter/swiftly-engine:beta}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    network_mode: host         # listens on 8096; no `ports` lines here
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Berlin
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+      - /path/to/media:/media:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    # Root is needed only for the first moments (PUID/PGID); then it is dropped for good.
+    cap_drop: [ALL]
+    # KILL: tini (root) must forward SIGTERM to the engine after it dropped to PUID, or a stop is unclean.
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host         # listens on 80 and 443
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  caddy-data:
+  caddy-config:

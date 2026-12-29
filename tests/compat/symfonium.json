@@ -1,0 +1,111 @@
+{
+ "client": "symfonium",
+ "note": "Symfonium (music, Jellyfin provider): library sync by paging Items, image fetches, playback reports.",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Ping"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Library/MediaFolders"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&IncludeItemTypes=MusicArtist,MusicAlbum,Audio&Recursive=true&Fields=DateCreated,Genres,MediaSources,ProviderIds,Path&StartIndex=0&Limit=500&SortBy=DateCreated"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists?userId={user}&Fields=Genres,Overview&Limit=500"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists/AlbumArtists?userId={user}&Limit=500"
+  },
+  {
+   "method": "GET",
+   "path": "/MusicGenres?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&IncludeItemTypes=Playlist&Recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary?maxHeight=600",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/stream?static=true",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 20
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserPlayedItems/{item}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserFavoriteItems/{item}",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserFavoriteItems/{item}"
+  }
+ ]
+}

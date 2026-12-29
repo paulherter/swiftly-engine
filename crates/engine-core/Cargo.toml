@@ -1,0 +1,35 @@
+[package]
+name = "engine-core"
+description = "Use cases of the engine (no HTTP): login, library, playback, progress, Quick Connect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# `Core::with_delete_files_released`: tests look at both positions of the fixed lock.
+testing = []
+
+[dependencies]
+engine-domain.workspace = true
+engine-auth.workspace = true
+engine-images.workspace = true
+engine-hub.workspace = true
+engine-livetv = { path = "../engine-livetv" }
+swiftly-naming = { path = "../swiftly-naming" }
+blake3.workspace = true
+rand.workspace = true
+engine-ffmpeg = { path = "../engine-ffmpeg" }
+swiftly-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tz-rs = "0.7"
+
+[dev-dependencies]
+engine-testkit.workspace = true
+tempfile = "3"
+proptest = "1.12"
+
+[lints]
+workspace = true

@@ -1,0 +1,69 @@
+# SEC-ADMIN: who may call which method, per method (route_classes/jellyfin_routes.txt classes a whole path).
+# Compared with Jellyfin 10.11: ELEVATED is its `RequiresElevation` policy (administrators only).
+#   ELEVATED  METHOD path   a person without administrator rights gets 403, an administrator is let in
+#   RIGHT     METHOD path   needs a right ("Live TV management") that the plain test person lacks: 403
+#   STATE     METHOD path   not decided by the role (a user's own content...):
+#                           only listed so that the route has a decision; the other tests judge it
+# Every method of every ADMIN route in jellyfin_routes.txt must have a line here.
+ELEVATED POST /items/{id}
+STATE GET /items/{id}
+RIGHT DELETE /items/{id}
+ELEVATED GET /auth/keys
+ELEVATED POST /auth/keys
+ELEVATED DELETE /auth/keys/{key}
+ELEVATED GET /devices
+ELEVATED DELETE /devices
+ELEVATED GET /devices/options
+ELEVATED POST /devices/options
+ELEVATED GET /devices/info
+ELEVATED GET /auth/providers
+ELEVATED GET /auth/passwordresetproviders
+ELEVATED POST /items/remotesearch/movie
+ELEVATED POST /items/remotesearch/series
+ELEVATED POST /items/remotesearch/musicalbum
+ELEVATED POST /items/remotesearch/musicartist
+ELEVATED POST /items/remotesearch/apply/{id}
+ELEVATED POST /items/{id}/refresh
+ELEVATED POST /library/refresh
+ELEVATED POST /library/media/updated
+ELEVATED POST /library/movies/updated
+ELEVATED POST /library/movies/added
+ELEVATED POST /library/series/updated
+ELEVATED POST /library/series/added
+ELEVATED POST /notifications/admin
+ELEVATED GET /system/activitylog/entries
+ELEVATED GET /library/virtualfolders
+ELEVATED POST /library/virtualfolders/libraryoptions
+ELEVATED GET /scheduledtasks
+ELEVATED GET /scheduledtasks/{id}
+ELEVATED POST /scheduledtasks/running/{id}
+ELEVATED DELETE /scheduledtasks/running/{id}
+ELEVATED GET /system/logs
+ELEVATED GET /system/logs/log
+ELEVATED GET /system/info/storage
+ELEVATED POST /system/restart
+RIGHT POST /collections/{id}/items
+RIGHT DELETE /collections/{id}/items
+RIGHT POST /collections
+ELEVATED GET /items/{id}/remoteimages
+ELEVATED GET /items/{id}/remoteimages/providers
+ELEVATED POST /items/{id}/remoteimages/download
+RIGHT GET /livetv/tuners/discover
+RIGHT GET /livetv/tuners/discvover
+STATE GET /livetv/timers
+RIGHT POST /livetv/timers
+STATE GET /livetv/timers/{id}
+RIGHT POST /livetv/timers/{id}
+RIGHT DELETE /livetv/timers/{id}
+STATE GET /livetv/seriestimers
+RIGHT POST /livetv/seriestimers
+STATE GET /livetv/seriestimers/{id}
+RIGHT POST /livetv/seriestimers/{id}
+RIGHT DELETE /livetv/seriestimers/{id}
+RIGHT GET /livetv/tunerhosts/types
+RIGHT POST /livetv/tunerhosts
+RIGHT DELETE /livetv/tunerhosts
+ELEVATED POST /users/new
+ELEVATED POST /users/{id}/policy
+ELEVATED DELETE /users/{id}
+ELEVATED GET /repositories

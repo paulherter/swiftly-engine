@@ -1,0 +1,3 @@
+{"page":1,"pageSize":200,"totalRecords":2,"records":[
+{"id":31,"seriesId":9,"episodeId":901,"seasonNumber":2,"size":1000.0,"sizeleft":500.0,"title":"Severance.S02E01","status":"downloading","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","statusMessages":[],"series":{"id":9,"tvdbId":371980,"tmdbId":95396,"title":"Severance"}},
+{"id":32,"seriesId":9,"episodeId":902,"seasonNumber":2,"size":1000.0,"sizeleft":1000.0,"title":"Severance.S02E02","status":"warning","trackedDownloadStatus":"warning","trackedDownloadState":"importPending","statusMessages":[{"title":"Severance.S02E02","messages":["No files found are eligible for import in /downloads/Severance.S02E02"]}],"series":{"id":9,"tvdbId":371980,"tmdbId":95396,"title":"Severance"}}]}

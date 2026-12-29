@@ -1,0 +1,63 @@
+# One source for every install template. Edit this file, then run: python3 scripts/gen-templates.py
+# `python3 scripts/gen-templates.py --check` fails when a generated file differs (it runs in scripts/round.sh).
+# Only a small YAML subset is used here (maps, lists of words, plain values), so the generator needs no extra package.
+
+# The image name and tag every template uses. The release workflow refuses to publish when it would push another
+# name or moving tag than the one written here.
+image: ghcr.io/paulherter/swiftly-engine
+tag: beta
+repo: https://github.com/paulherter/swiftly-engine
+# Raw files of the repo (Portainer, CasaOS and Umbrel load their templates from a URL).
+raw_base: https://raw.githubusercontent.com/paulherter/swiftly-engine/main
+icon: web/static/engine-icon-512.png
+
+name: swiftly-engine
+title: Swiftly Engine
+tagline: Your own media server. Movies, series, music and Live TV, with many Jellyfin apps.
+overview: Self-hosted media server with a Jellyfin-compatible API and its own web interface.
+
+port: 8096
+discovery_port: 7359
+web_path: /web/
+timezone: Europe/Berlin
+stop_grace_seconds: 30
+log_max_size: 10m
+log_max_files: 3
+# Root is needed only for the first moments (PUID/PGID); then it is dropped for good.
+caps_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+hardened_user: 1000:1000
+hardened_render_group: 105
+
+# Per store: who owns the files, and where the folders live. Media is always /media inside the container.
+stores:
+  plain:
+    puid: 1000
+    pgid: 1000
+    media: /path/to/media
+  unraid:
+    puid: 99
+    pgid: 100
+    config: /mnt/user/appdata/swiftly-engine/config
+    cache: /mnt/user/appdata/swiftly-engine/cache
+    media: /mnt/user/media
+  portainer:
+    puid: 1000
+    pgid: 1000
+    media: /mnt/media
+  casaos:
+    puid: 1000
+    pgid: 1000
+    config: /DATA/AppData/$AppID/config
+    cache: /DATA/AppData/$AppID/cache
+    media: /DATA/Media
+  umbrel:
+    puid: 1000
+    pgid: 1000
+    config: ${APP_DATA_DIR}/data/config
+    cache: ${APP_DATA_DIR}/data/cache
+    media: ${UMBREL_ROOT}/data/storage
+    version: 0.1.0-beta.1
+  truenas:
+    puid: 568
+    pgid: 568
+    version: 0.1.0-beta.1

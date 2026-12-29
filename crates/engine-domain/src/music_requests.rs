@@ -1,0 +1,623 @@
+//! Music requests ("Musikanfragen"): their own area next to the video requests, the two are
+//! kept apart.
+//!
+//! Own kinds, own table, own rights bit set and own quota. Only the state machine
+//! ([`RequestState`] and `transition`) is shared with the video area. Pure: no I/O.
+
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::requests::RequestState;
+use crate::{Id, Result};
+
+/// The two request areas. They never share a row, a right or a quota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestArea {
+    Video,
+    Music,
+}
+
+impl RequestArea {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RequestArea::Video => "video",
+            RequestArea::Music => "music",
+        }
+    }
+}
+
+impl FromStr for RequestArea {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "video" => Ok(RequestArea::Video),
+            "music" => Ok(RequestArea::Music),
+            o => Err(format!("unknown request area {o:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicRequestKind {
+    Artist,
+    Album,
+    Track,
+}
+
+impl MusicRequestKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MusicRequestKind::Artist => "artist",
+            MusicRequestKind::Album => "album",
+            MusicRequestKind::Track => "track",
+        }
+    }
+}
+
+impl FromStr for MusicRequestKind {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "artist" => Ok(MusicRequestKind::Artist),
+            "album" => Ok(MusicRequestKind::Album),
+            "track" => Ok(MusicRequestKind::Track),
+            o => Err(format!("unknown music request kind {o:?}")),
+        }
+    }
+}
+
+/// One request for music. `mbid` is the MusicBrainz id of the artist, release group or recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicRequest {
+    pub id: Id,
+    pub user_id: Id,
+    pub kind: MusicRequestKind,
+    pub mbid: String,
+    pub title: String,
+    /// The artist's name for an album or a track.
+    pub artist: Option<String>,
+    pub state: RequestState,
+    pub approved_by: Option<Id>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub error: Option<String>,
+}
+
+/// What a user may do with music requests. Own bit values: nothing here is a Seerr bit and a
+/// video right never sets one of these (setting keys `music_requests.rights.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct MusicRequestPerm(u32);
+
+impl MusicRequestPerm {
+    pub const NONE: Self = Self(0);
+    pub const REQUEST: Self = Self(1);
+    pub const AUTO_APPROVE: Self = Self(2);
+    pub const MANAGE: Self = Self(4);
+    pub const VIEW: Self = Self(8);
+    pub const ALL: Self = Self(1 | 2 | 4 | 8);
+
+    /// Unknown bits are dropped.
+    pub const fn from_bits_truncate(bits: u32) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+impl std::ops::BitOr for MusicRequestPerm {
+    type Output = Self;
+    fn bitor(self, o: Self) -> Self {
+        self.union(o)
+    }
+}
+
+/// The server-wide music quota (`music_requests.quota`): requests per `days`; `None` = no limit,
+/// which is how a server starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct MusicQuotaDefaults {
+    pub albums: Option<u32>,
+    pub days: u32,
+}
+
+impl Default for MusicQuotaDefaults {
+    fn default() -> Self {
+        MusicQuotaDefaults {
+            albums: None,
+            days: 7,
+        }
+    }
+}
+
+/// A user's music rights: the bits plus the quota. Managers and administrators are not limited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicRights {
+    pub perm: MusicRequestPerm,
+    pub quota_albums: Option<u32>,
+    pub quota_days: u32,
+    /// The quota follows the server default instead of the two values above.
+    pub quota_inherit: bool,
+}
+
+impl Default for MusicRights {
+    fn default() -> Self {
+        let q = MusicQuotaDefaults::default();
+        MusicRights {
+            // Like video requests: everybody sees the others' requests.
+            perm: MusicRequestPerm::REQUEST.union(MusicRequestPerm::VIEW),
+            quota_albums: q.albums,
+            quota_days: q.days,
+            quota_inherit: true,
+        }
+    }
+}
+
+impl MusicRights {
+    pub fn admin() -> Self {
+        MusicRights {
+            perm: MusicRequestPerm::ALL,
+            quota_albums: None,
+            quota_days: 7,
+            quota_inherit: false,
+        }
+    }
+    pub fn can_request(&self) -> bool {
+        self.perm.contains(MusicRequestPerm::REQUEST) || self.manage()
+    }
+    pub fn auto_approves(&self) -> bool {
+        self.perm.contains(MusicRequestPerm::AUTO_APPROVE) || self.manage()
+    }
+    pub fn manage(&self) -> bool {
+        self.perm.contains(MusicRequestPerm::MANAGE)
+    }
+    pub fn view_all(&self) -> bool {
+        self.perm.contains(MusicRequestPerm::VIEW) || self.manage()
+    }
+    /// The quota values of the server default, for a row that follows it.
+    pub fn with_defaults(mut self, d: MusicQuotaDefaults) -> Self {
+        if self.quota_inherit {
+            self.quota_albums = d.albums;
+            self.quota_days = d.days;
+        }
+        self
+    }
+    /// The row as stored: a row that follows the default leaves the quota out.
+    pub fn stored(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if self.quota_inherit
+            && let Some(m) = v.as_object_mut()
+        {
+            m.remove("quotaAlbums");
+            m.remove("quotaDays");
+        }
+        v
+    }
+}
+
+impl Serialize for MusicRights {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Out {
+            perm: u32,
+            request: bool,
+            auto_approve: bool,
+            manage: bool,
+            view: bool,
+            quota_albums: Option<u32>,
+            quota_days: u32,
+            quota_inherit: bool,
+        }
+        Out {
+            perm: self.perm.bits(),
+            request: self.can_request(),
+            auto_approve: self.auto_approves(),
+            manage: self.manage(),
+            view: self.view_all(),
+            quota_albums: self.quota_albums,
+            quota_days: self.quota_days,
+            quota_inherit: self.quota_inherit,
+        }
+        .serialize(s)
+    }
+}
+
+fn double_option<'de, D, T>(d: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+impl<'de> Deserialize<'de> for MusicRights {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize, Default)]
+        #[serde(default, rename_all = "camelCase")]
+        struct In {
+            perm: Option<u32>,
+            #[serde(deserialize_with = "double_option")]
+            quota_albums: Option<Option<u32>>,
+            quota_days: Option<u32>,
+            quota_inherit: Option<bool>,
+        }
+        let i = In::deserialize(d)?;
+        let base = MusicRights::default();
+        let own_quota = i.quota_albums.is_some() || i.quota_days.is_some();
+        Ok(MusicRights {
+            perm: i
+                .perm
+                .map_or(base.perm, MusicRequestPerm::from_bits_truncate),
+            quota_albums: i.quota_albums.unwrap_or(base.quota_albums),
+            quota_days: i.quota_days.unwrap_or(base.quota_days),
+            quota_inherit: i.quota_inherit.unwrap_or(!own_quota),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MusicRequestFilter {
+    pub user: Option<Id>,
+    pub state: Option<RequestState>,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+/// Does this step wake up a request that was over (declined or failed), so that it is fetched after
+/// all? Only then can a second request for the same exist beside it.
+pub fn comes_back(from: RequestState, to: RequestState) -> bool {
+    !from.is_active()
+        && matches!(
+            to,
+            RequestState::Pending | RequestState::Approved | RequestState::Processing
+        )
+}
+
+pub trait MusicRequestRepo: Send + Sync {
+    /// Inserts unless an active request (not declined or failed) for the same kind and `mbid`
+    /// exists; that one is returned. Check and insert are one transaction.
+    fn insert_unique(&self, r: &MusicRequest) -> Result<Option<MusicRequest>>;
+    /// The same for something that was there once and is not (or not whole) any more: a request
+    /// that ended as available does not stand in the way.
+    fn insert_again(&self, r: &MusicRequest) -> Result<Option<MusicRequest>>;
+    fn get(&self, id: Id) -> Result<MusicRequest>;
+    /// Writes state, approver, time and error only while the stored state is still `expected`
+    /// (compare-and-set). `false`: somebody else changed it first, or a declined or failed request
+    /// would come back (see [`comes_back`]) while another active one asks for the same (an older
+    /// one that ended as available does not count).
+    fn update_if_state(&self, r: &MusicRequest, expected: RequestState) -> Result<bool>;
+    fn delete(&self, id: Id) -> Result<()>;
+    /// Deletes only while the stored state is still `expected`. `false`: somebody else changed or
+    /// deleted it first, nothing was deleted.
+    fn delete_if_state(&self, id: Id, expected: RequestState) -> Result<bool>;
+    /// Newest first.
+    fn list(&self, f: &MusicRequestFilter) -> Result<Vec<MusicRequest>>;
+    /// Requests the user made since `since` (Unix ms), for the music quota.
+    fn count_since(&self, user: Id, since: i64) -> Result<u32>;
+}
+
+/// How much of an album the library holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AlbumHeld {
+    /// Its different live tracks.
+    pub tracks: u32,
+    /// The highest track numbers of its discs together: so many it has at least. 0: no numbers.
+    pub at_least: u32,
+}
+
+/// What the library already holds, matched by MusicBrainz id (never by name).
+pub trait MusicAvailabilityRepo: Send + Sync {
+    /// An album with this release group id and at least one live track file.
+    fn album_in_library(&self, release_group: &str) -> Result<bool>;
+    /// How much of that album is there.
+    fn album_held(&self, release_group: &str) -> Result<AlbumHeld> {
+        Ok(AlbumHeld {
+            tracks: if self.album_in_library(release_group)? {
+                u32::MAX
+            } else {
+                0
+            },
+            at_least: 0,
+        })
+    }
+    /// Has the library read all of these files, which the engine brought in for the album or song
+    /// `mbid`? Then it also notes that number on what they became, where their tags name none.
+    fn link_imported(
+        &self,
+        _files: &[std::path::PathBuf],
+        _kind: MusicRequestKind,
+        _mbid: &str,
+        _now: i64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+    /// The library's own files behind paths as somebody else sees them, from below their root
+    /// folder: two programs often see one folder at two places. `None` while the library does not
+    /// have all of them, or when one fits more than one file.
+    fn files_ending(
+        &self,
+        _tails: &[std::path::PathBuf],
+    ) -> Result<Option<Vec<std::path::PathBuf>>> {
+        Ok(None)
+    }
+    /// An artist with this id that has at least one album with a live track file.
+    fn artist_in_library(&self, artist: &str) -> Result<bool>;
+    /// The live track files of the album with this release group id (empty when it is not in
+    /// the library). Used to tell a lossy copy from a lossless one.
+    fn album_files(&self, _release_group: &str) -> Result<Vec<std::path::PathBuf>> {
+        Ok(Vec::new())
+    }
+    /// A live track file for this MusicBrainz recording id. Matched by id like the rest; a file
+    /// whose tags carry no recording id is not found here.
+    fn track_in_library(&self, _recording: &str) -> Result<bool> {
+        Ok(false)
+    }
+    /// The library album item behind `album_in_library` (for "open it" links).
+    fn album_item(&self, _release_group: &str) -> Result<Option<crate::Id>> {
+        Ok(None)
+    }
+    /// The library artist item behind `artist_in_library`.
+    fn artist_item(&self, _artist: &str) -> Result<Option<crate::Id>> {
+        Ok(None)
+    }
+}
+
+/// One artist found by the request search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicArtistHit {
+    pub mbid: String,
+    pub name: String,
+    pub disambiguation: Option<String>,
+    pub country: Option<String>,
+}
+
+/// One album (MusicBrainz release group) found by the request search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicAlbumHit {
+    /// Release group id: what a request for the album carries.
+    pub mbid: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub artist_mbid: Option<String>,
+    /// `Album`, `Single`, `EP`, ...
+    pub primary_type: Option<String>,
+    /// `Live`, `Remix`, `Compilation`, `Soundtrack`, ... (empty for a plain studio release), so a
+    /// client can keep them apart from the studio albums.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub secondary_types: Vec<String>,
+    pub year: Option<i32>,
+    /// `yyyy-mm-dd` of the first release when MusicBrainz knows the whole day (may lie ahead).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    /// The engine's own cover route (`/swiftly/v1/music/cover/...`); a 404 means "no cover".
+    pub cover_url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicSearchResult {
+    pub artists: Vec<MusicArtistHit>,
+    pub albums: Vec<MusicAlbumHit>,
+}
+
+pub type CatalogFut<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<MusicSearchResult>> + Send + 'a>>;
+
+/// One future of the catalog that answers with `T`.
+pub type CatalogAnswer<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send + 'a>>;
+
+/// One recording (a track) found by the request search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicTrackHit {
+    /// Recording id: what a request for the track carries.
+    pub mbid: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub artist_mbid: Option<String>,
+    /// Release group id of the first release the recording is on.
+    pub album_mbid: Option<String>,
+    pub album_title: Option<String>,
+    pub duration_ms: Option<u64>,
+    /// The engine's own cover route of the album; a 404 means "no cover".
+    pub cover_url: Option<String>,
+}
+
+/// One track line of an album page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumTrackLine {
+    /// Recording id; `None` when MusicBrainz gives none (the line can not be requested alone).
+    pub mbid: Option<String>,
+    pub disc: u32,
+    pub number: u32,
+    pub title: String,
+    pub duration_ms: Option<u64>,
+}
+
+/// An album with its track list, for the detail page of the request area.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicAlbumDetail {
+    pub album: MusicAlbumHit,
+    pub tracks: Vec<AlbumTrackLine>,
+}
+
+/// An artist with the albums MusicBrainz knows (albums, EPs, singles), newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicArtistDetail {
+    pub artist: MusicArtistHit,
+    pub albums: Vec<MusicAlbumHit>,
+}
+
+/// What the track download needs to know about a recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackFacts {
+    pub title: String,
+    pub artist: Option<String>,
+    /// Title of the first release the recording is on (names the import folder).
+    pub album: Option<String>,
+    pub year: Option<i32>,
+    /// 0 when MusicBrainz knows none.
+    pub length_ms: u64,
+}
+
+/// The text search behind the music request page (MusicBrainz in production). The methods after
+/// `search` have defaults so a catalog that only knows artists and albums still works.
+pub trait MusicCatalog: Send + Sync {
+    fn search(&self, text: &str) -> CatalogFut<'_>;
+    /// Recordings by free text, best first.
+    fn search_tracks(&self, _text: &str) -> CatalogAnswer<'_, Vec<MusicTrackHit>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// An album by release group id; `None` when MusicBrainz does not know it.
+    fn album_detail(&self, _release_group: &str) -> CatalogAnswer<'_, Option<MusicAlbumDetail>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// An artist by id with their albums; `None` when MusicBrainz does not know it.
+    fn artist_detail(&self, _artist: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// What the matcher needs to know about an album: how many tracks it has and how long they run
+/// together (the usual edition, see `engine-meta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumTracks {
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<i32>,
+    pub track_count: u32,
+    /// Sum of the track lengths in milliseconds; 0 when MusicBrainz knows none.
+    pub total_ms: u64,
+}
+
+pub type AlbumFut<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<AlbumTracks>>> + Send + 'a>>;
+
+/// The track list behind an album request (MusicBrainz in production). `None`: unknown album.
+pub trait MusicAlbumInfo: Send + Sync {
+    fn tracks(&self, release_group: &str) -> AlbumFut<'_>;
+    /// Title, artist, album and length of a recording (for a track download). `None`: unknown.
+    fn track_facts(&self, _recording: &str) -> CatalogAnswer<'_, Option<TrackFacts>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// An artist with their albums, EPs and singles (the discography behind an artist request
+    /// that no Lidarr takes). `None`: unknown artist.
+    fn artist_albums(&self, _artist: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// One album (release group) a library artist put out lately ("Neu erschienen").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicNewRelease {
+    /// Release group id.
+    pub mbid: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub artist_mbid: String,
+    /// `Album`, `Single` or `EP`.
+    pub primary_type: Option<String>,
+    /// First release date, `YYYY-MM-DD`.
+    pub released_on: String,
+    /// The engine's own cover route (`/swiftly/v1/music/cover/...`); a 404 means "no cover".
+    pub cover_url: String,
+}
+
+pub type ReleasesFut<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<MusicNewRelease>>> + Send + 'a>>;
+
+/// What artists put out since a day (MusicBrainz in production): one call answers for a batch of
+/// artist ids, answers are cached and paced by the one MusicBrainz limiter.
+pub trait NewReleaseCatalog: Send + Sync {
+    /// `since` is `YYYY-MM-DD`. At most [`NEW_RELEASE_BATCH`] ids per call.
+    fn recent(&self, artist_mbids: Vec<String>, since: String) -> ReleasesFut<'_>;
+}
+
+/// One artist of the sitewide charts ("Beliebte Künstler").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicTopArtist {
+    /// MusicBrainz artist id: what an artist request carries.
+    pub mbid: String,
+    pub name: String,
+    pub listen_count: u64,
+}
+
+pub type TopArtistsFut<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<MusicTopArtist>>> + Send + 'a>>;
+
+/// The most listened-to artists worldwide (ListenBrainz in production, no key). Answers are cached
+/// for a day; a failed ask is an error the caller turns into an empty row.
+pub trait TopArtistCatalog: Send + Sync {
+    fn top(&self) -> TopArtistsFut<'_>;
+}
+
+/// A cover picture the engine hands to the browser itself (the browser never talks to the
+/// cover archive: its content security policy keeps outside hosts out).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverImage {
+    pub bytes: Vec<u8>,
+    /// `image/jpeg`, `image/png`, `image/webp` or `image/gif`, from the bytes (never from the host).
+    pub content_type: &'static str,
+}
+
+pub type CoverFut<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<CoverImage>>> + Send + 'a>>;
+
+/// The front cover of a MusicBrainz release or release group. The caller gives only the kind and
+/// the id, never an address, so nobody can make the server fetch a free URL.
+pub trait CoverSource: Send + Sync {
+    /// `release_group`: true for a release group id, false for a release id. `size` is 250 or 500.
+    /// `Ok(None)` when there is no cover.
+    fn cover(&self, release_group: bool, mbid: String, size: u16) -> CoverFut<'_>;
+}
+
+/// A picture of an artist that is not in the library, for the "Beliebte Künstler" row. The caller
+/// gives only the MusicBrainz id; the engine finds the picture itself and serves it from its own
+/// address, so the page never talks to an outside host.
+pub trait ArtistPictureSource: Send + Sync {
+    /// `Ok(None)` when no picture is known for this artist.
+    fn picture(&self, mbid: String) -> CoverFut<'_>;
+}
+
+/// Most artist ids one `recent` call takes.
+pub const NEW_RELEASE_BATCH: usize = 20;
+
+/// Fixing the match of a library album or artist by hand (Identify): search MusicBrainz, then pin
+/// the chosen id. Blocking, like [`crate::Identifier`]: the adapter runs the HTTP calls.
+pub trait MusicIdentifier: Send + Sync {
+    /// Release groups for an album title, narrowed by the artist name when there is one.
+    fn search_albums(&self, title: &str, artist: Option<&str>) -> Result<Vec<MusicAlbumHit>>;
+    /// Artists by name.
+    fn search_artists(&self, name: &str) -> Result<Vec<MusicArtistHit>>;
+    /// Looks the group (or, without one, the release) up first, then pins the ids as a match by
+    /// hand and takes title, year and front cover; a rescan keeps all of it.
+    fn apply_album(
+        &self,
+        item: Id,
+        release_group: Option<&str>,
+        release: Option<&str>,
+    ) -> Result<()>;
+    /// Looks the artist up first, then pins the id as a match by hand and takes the name.
+    fn apply_artist(&self, item: Id, artist: &str) -> Result<()>;
+}

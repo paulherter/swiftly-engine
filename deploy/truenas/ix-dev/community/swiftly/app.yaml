@@ -1,0 +1,45 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+app_version: 0.1.0-beta.1
+capabilities:
+  - description: Swiftly starts as root only to apply the user and group id, then drops to that user for good.
+    name: CHOWN
+  - description: Needed to switch to the user and group id you chose.
+    name: SETUID
+  - description: Needed to switch to the user and group id you chose.
+    name: SETGID
+  - description: Lets the first start fix the owner of the config and cache folders.
+    name: DAC_OVERRIDE
+  - description: Lets the first start fix the owner of the config and cache folders.
+    name: FOWNER
+  - description: Lets the start helper pass a stop request on, so the database closes cleanly.
+    name: KILL
+categories:
+  - media
+description: Self-hosted media server with a Jellyfin-compatible API and its own web interface.
+home: https://github.com/paulherter/swiftly-engine
+host_mounts: []
+icon: https://raw.githubusercontent.com/paulherter/swiftly-engine/main/web/static/engine-icon-512.png
+keywords:
+  - media
+  - movies
+  - series
+  - music
+  - jellyfin
+lib_version: 2.1.0
+maintainers:
+  - email: noreply@example.invalid
+    name: Swiftly
+    url: https://github.com/paulherter/swiftly-engine
+name: swiftly
+run_as_context:
+  - description: Swiftly runs as the user and group you pick in the app settings (default 568).
+    gid: 568
+    group_name: apps
+    uid: 568
+    user_name: apps
+screenshots: []
+sources:
+  - https://github.com/paulherter/swiftly-engine
+title: Swiftly Engine
+train: community
+version: 1.0.0

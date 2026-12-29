@@ -577,6 +577,16 @@ impl Builder {
 /// Write the library below `out` plus `manifest.json` and `expected.jsonl` in `out` itself.
 /// Refuses a symlink as `out` and a folder that already holds anything: nothing is ever deleted or overwritten here.
 pub fn write(plan: &Plan, out: &Path) -> io::Result<()> {
+    write_with(plan, out, None)
+}
+
+/// File extensions that count as media and need a template when `--template-dir` is used.
+pub const TEMPLATE_EXTS: [&str; 5] = ["mkv", "mp4", "avi", "flac", "mp3"];
+
+/// Like [`write`]; with `template_dir`, every empty media file becomes a hardlink to
+/// `template_dir/template.<ext>` (same container), so scanners see real, probe-able files at near-zero disk cost.
+/// Names, the tree hash and the manifest stay those of the plain run.
+pub fn write_with(plan: &Plan, out: &Path, template_dir: Option<&Path>) -> io::Result<()> {
     match std::fs::symlink_metadata(out) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(io::Error::new(
@@ -610,7 +620,26 @@ pub fn write(plan: &Plan, out: &Path) -> io::Result<()> {
         {
             std::fs::create_dir_all(out.join(parent_rel))?;
         }
-        std::fs::write(target, f.content.bytes())?;
+        let template = match (&f.content, template_dir) {
+            (Content::Empty, Some(dir)) => {
+                let ext = f.path.rsplit_once('.').map_or("", |(_, e)| e);
+                if TEMPLATE_EXTS.contains(&ext) {
+                    Some(dir.join(format!("template.{ext}")))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        match template {
+            Some(src) => std::fs::hard_link(&src, &target).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("hardlink {} -> {}: {e}", src.display(), target.display()),
+                )
+            })?,
+            None => std::fs::write(target, f.content.bytes())?,
+        }
     }
     let manifest = serde_json::to_string_pretty(&plan.manifest).map_err(io::Error::other)?;
     std::fs::write(out.join("manifest.json"), manifest + "\n")?;

@@ -1,0 +1,255 @@
+{
+ "client": "findroid",
+ "note": "Findroid (Android, Kotlin SDK 1.9.4): Authorization MediaBrowser with quoted, percent-encoded values; SDK-style requests (userId in the query, repeated array params), Direct play all PlaybackInfo, Sessions/Capabilities with query params, offline-sync UserData post.",
+ "auth": "findroid",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration",
+   "auth": "client"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "client",
+   "body": {
+    "Username": "alice",
+    "Pw": "secret-pass"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Initiate",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Connect?secret=0123456789abcdef",
+   "auth": "client",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateWithQuickConnect",
+   "auth": "client",
+   "data404": true,
+   "body": {
+    "Secret": "0123456789abcdef"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Me"
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}&includeHidden=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&enableTotalRecordCount=true&enableImages=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&includeItemTypes=Movie&recursive=true&sortBy=SortName&sortOrder=Ascending&startIndex=0&limit=10&enableTotalRecordCount=true&enableImages=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&recursive=false&sortBy=SortName&sortOrder=Ascending&startIndex=10&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&personIds={person}&includeItemTypes=Movie&includeItemTypes=Series&recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&filters=IsFavorite&includeItemTypes=Movie&includeItemTypes=Series&includeItemTypes=Episode&recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&searchTerm=mov&includeItemTypes=Movie&includeItemTypes=Series&recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Suggestions?userId={user}&limit=6&type=Movie&type=Series&enableTotalRecordCount=true"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}&limit=12&includeItemTypes=Movie&includeItemTypes=Episode&enableTotalRecordCount=true&enableImages=true&excludeActiveSessions=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}&parentId={library}&limit=16&groupItems=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{person}?userId={user}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}&limit=24&enableResumable=false&enableImages=true&enableTotalRecordCount=true&enableRewatching=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}&limit=24&seriesId={series}&enableResumable=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?userId={user}&enableImages=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}&fields=Overview&fields=MediaSources&limit=50"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}&startItemId={item}&limit=20&fields=MediaSources"
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "UserId": "{user}",
+    "DeviceProfile": {
+     "Name": "Direct play all",
+     "MaxStaticBitrate": 1000000000,
+     "MaxStreamingBitrate": 1000000000,
+     "CodecProfiles": [],
+     "ContainerProfiles": [],
+     "DirectPlayProfiles": [],
+     "TranscodingProfiles": [],
+     "SubtitleProfiles": [
+      {
+       "Format": "srt",
+       "Method": "External"
+      },
+      {
+       "Format": "ass",
+       "Method": "External"
+      }
+     ]
+    },
+    "MaxStreamingBitrate": 1000000000
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream?static=true&mediaSourceId={source}",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/MediaSegments/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/Trickplay/320/0.jpg",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Capabilities?playableMediaTypes=Video&supportedCommands=VolumeUp&supportedCommands=VolumeDown&supportedCommands=ToggleMute&supportedCommands=SetAudioStreamIndex&supportedCommands=SetSubtitleStreamIndex&supportedCommands=DisplayMessage&supportedCommands=Play&supportedCommands=PlayState&supportedCommands=PlayNext&supportedCommands=PlayMediaSource&supportsMediaControl=true&supportsPersistentIdentifier=true"
+  },
+  {
+   "method": "POST",
+   "path": "/Devices/Options?id=3f9a1c2b7d",
+   "data404": true,
+   "body": {
+    "CustomName": "Pixel 8"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "CanSeek": true,
+    "IsPaused": false,
+    "IsMuted": false,
+    "PlayMethod": "DirectPlay",
+    "RepeatMode": "RepeatNone",
+    "PlaybackOrder": "Default"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "CanSeek": true,
+    "IsPaused": false,
+    "IsMuted": false,
+    "PlayMethod": "DirectPlay",
+    "RepeatMode": "RepeatNone",
+    "PlaybackOrder": "Default",
+    "PositionTicks": 50000000
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 100000000,
+    "Failed": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserItems/{item}/UserData?userId={user}",
+   "body": {
+    "IsFavorite": true,
+    "Played": false,
+    "PlaybackPositionTicks": 1000
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary?maxWidth=480&quality=90",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Backdrop?maxWidth=1280",
+   "data404": true
+  }
+ ]
+}

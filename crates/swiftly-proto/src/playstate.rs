@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Playback reports: `POST /Sessions/Playing`, `/Playing/Progress`, `/Playing/Stopped` (02 section 4.3).
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +59,9 @@ pub struct PlaybackStopInfo {
     pub position_ticks: Option<Ticks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_session_id: Option<String>,
+    /// The live stream the player had open (Live TV), so it can be closed with the playback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_stream_id: Option<String>,
     #[serde(default)]
     pub failed: bool,
 }

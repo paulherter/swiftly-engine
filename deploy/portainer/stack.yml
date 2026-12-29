@@ -1,0 +1,36 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+# Portainer stack for the app template (deploy/portainer/templates.json). Portainer fills PUID, PGID, TZ and
+# MEDIA_PATH from the template form; config and cache live in named volumes.
+services:
+  swiftly-engine:
+    image: ${SWIFTLY_IMAGE:-ghcr.io/paulherter/swiftly-engine:beta}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Europe/Berlin}
+    ports:
+      # For your home network only. Never open this port to the internet: put Caddy in front (docs/compose/caddy.yml).
+      - "8096:8096"
+    volumes:
+      - swiftly-config:/config
+      - swiftly-cache:/cache
+      - ${MEDIA_PATH:?set the media folder}:/media:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    # Root is needed only for the first moments (PUID/PGID); then it is dropped for good.
+    cap_drop: [ALL]
+    # KILL: tini (root) must forward SIGTERM to the engine after it dropped to PUID, or a stop is unclean.
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  swiftly-config:
+  swiftly-cache:

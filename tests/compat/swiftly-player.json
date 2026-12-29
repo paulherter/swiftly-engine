@@ -1,0 +1,706 @@
+{
+ "client": "swiftly-player",
+ "note": "Calls of Swiftly Player (as of 2026-12-21): crates swiftly-jellyfin, swiftly-music (jellyfin_source), swiftly-sync (SyncPlay: the engine has none and answers 403 like a Jellyfin account without the right), swiftly-livetv; remote control and hand-over use real sessions ({session} = the signed-in device). The engine-client calls (/swiftly/v1) are in swiftly-player-engine.json, the Seerr calls (/api/v1) in swiftly-player-seerr.json. Only the JellyTwiggy plugin routes are known gaps: they belong to a third-party Jellyfin plugin. Playlist writes may answer 404 here: the replay seed has no playlist store (tests in engine-server playlists.rs cover them on a real database).",
+ "known_gap": [
+  "GET /JellyTwiggy/LibraryResolutions",
+  "GET /JellyTwiggy/SystemMetrics",
+  "GET /JellyTwiggy/Items/{item}/Watchers"
+ ],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Initiate",
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Connect?secret=x",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Authorize?code=123456",
+   "body": {},
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "body": {
+    "Username": "alice",
+    "Pw": "secret-pass"
+   },
+   "device": "replay-login"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateWithQuickConnect",
+   "data404": true,
+   "body": {
+    "Secret": "x"
+   },
+   "device": "replay-login",
+   "accept": [
+    401
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Me"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Images/Primary",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&ParentId={library}&Recursive=true&IncludeItemTypes=Movie&Fields=Overview,ProviderIds,Chapters,MediaSources&Limit=20&StartIndex=0&SortBy=SortName&SortOrder=Ascending"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&Recursive=true&Genres=Drama&Years=1999,2000&Filters=IsFavorite&Ids={item}&PersonIds={person}&SearchTerm=a&Limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}&ParentId={library}"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}"
+  },
+  {
+   "method": "GET",
+   "path": "/Genres?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/MusicGenres?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Counts?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Filters?userId={user}&IncludeItemTypes=Movie&Recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Similar?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/SpecialFeatures"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/LocalTrailers"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Ancestors"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Backdrop",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Logo",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Thumb",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Banner",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/Trickplay/320/0.jpg",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Artists?userId={user}&Recursive=true&Limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists/AlbumArtists?userId={user}&Limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists/{item}/Similar?userId={user}&Limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/InstantMix?userId={user}&Limit=20",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Playlists/{playlist}/Items?userId={user}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/Lyrics",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Playlists",
+   "body": {
+    "Name": "Mix",
+    "Ids": [],
+    "MediaType": "Audio",
+    "UserId": "{user}"
+   },
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Playlists/{playlist}",
+   "data404": true,
+   "body": {
+    "Name": "Renamed"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Playlists/{playlist}/Items?ids={item}&userId={user}",
+   "data404": true,
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/Playlists/{playlist}/Items?entryIds=x",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Playlists/{playlist}/Items/x/Move/0",
+   "data404": true,
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/Items/{playlist}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/stream.mp3?static=true&mediaSourceId={item}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/stream?static=true&mediaSourceId={item}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/{item}/UserData?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserFavoriteItems/{item}?userId={user}",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/{user}/FavoriteItems/{item}",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/Users/{user}/FavoriteItems/{item}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}?userId={user}",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}?userId={user}&datePlayed=2026-12-01T10:00:00Z",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserItems/{item}/UserData?userId={user}",
+   "body": {
+    "Played": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/UserItems/{item}/UserData?userId={user}",
+   "body": {
+    "PlaybackPositionTicks": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "UserId": "{user}",
+    "DeviceProfile": {
+     "Name": "Swiftly"
+    },
+    "AutoOpenLiveStream": true,
+    "EnableDirectPlay": true,
+    "EnableDirectStream": true,
+    "EnableTranscoding": true,
+    "MediaSourceId": "{source}"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream?static=true&mediaSourceId={source}"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream.mkv?container=mkv&videoCodec=copy&audioCodec=copy&allowVideoStreamCopy=true&allowAudioStreamCopy=true&deviceId=dev-1&mediaSourceId={source}",
+   "accept": [
+    400
+   ],
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/{source}/Subtitles/2/0/Stream.srt",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 0,
+    "PlayMethod": "DirectPlay",
+    "PlaySessionId": "p1"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 10,
+    "IsPaused": false,
+    "PlaySessionId": "p1"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 20,
+    "PlaySessionId": "p1"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/Videos/ActiveEncodings?deviceId=dev-1&playSessionId=x"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions?controllableByUserId={user}&activeWithinSeconds=120"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions?controllableByUserId={user}&activeWithinSeconds=960"
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Capabilities/Full",
+   "body": {
+    "PlayableMediaTypes": [
+     "Video",
+     "Audio"
+    ],
+    "SupportedCommands": [
+     "Play",
+     "PlayState",
+     "PlayNext",
+     "PlayMediaSource",
+     "DisplayMessage",
+     "SetAudioStreamIndex",
+     "SetSubtitleStreamIndex",
+     "Mute",
+     "Unmute",
+     "ToggleMute",
+     "SetVolume"
+    ],
+    "SupportsMediaControl": true,
+    "SupportsPersistentIdentifier": true
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/Pause",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/Unpause",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/PlayPause",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/Stop",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/NextTrack",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/PreviousTrack",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/Seek?SeekPositionTicks=600000000",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing/Seek?seekPositionTicks=600000000",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Message",
+   "body": {
+    "Header": "Swiftly-Uebernahme",
+    "Text": "Wohnzimmer",
+    "TimeoutMs": 1000
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Command",
+   "body": {
+    "Name": "SetVolume",
+    "Arguments": {
+     "Volume": "50"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/{session}/Playing?playCommand=PlayNow&itemIds={item}&startPositionTicks=600000000&mediaSourceId={source}&audioStreamIndex=1&subtitleStreamIndex=-1",
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/GetUtcTime"
+  },
+  {
+   "method": "GET",
+   "path": "/SyncPlay/List",
+   "accept": [
+    403
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/New",
+   "accept": [
+    403
+   ],
+   "body": {
+    "GroupName": "Abend"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Join",
+   "accept": [
+    403
+   ],
+   "body": {
+    "GroupId": "00000000000000000000000000000000"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/SetNewQueue",
+   "accept": [
+    403
+   ],
+   "body": {
+    "PlayingQueue": [
+     "{item}"
+    ],
+    "PlayingItemPosition": 0,
+    "StartPositionTicks": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Unpause",
+   "accept": [
+    403
+   ],
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Pause",
+   "accept": [
+    403
+   ],
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Seek",
+   "accept": [
+    403
+   ],
+   "body": {
+    "PositionTicks": 100
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Ready",
+   "accept": [
+    403
+   ],
+   "body": {
+    "When": "2026-12-21T10:00:00.0000000Z",
+    "PositionTicks": 0,
+    "IsPlaying": true,
+    "PlaylistItemId": "x"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Buffering",
+   "accept": [
+    403
+   ],
+   "body": {
+    "When": "2026-12-21T10:00:00.0000000Z",
+    "PositionTicks": 0,
+    "IsPlaying": false,
+    "PlaylistItemId": "x"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Ping",
+   "accept": [
+    403
+   ],
+   "body": {
+    "Ping": 20
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/SyncPlay/Leave",
+   "accept": [
+    403
+   ],
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/DisplayPreferences/swiftly?userId={user}&client=Swiftly"
+  },
+  {
+   "method": "POST",
+   "path": "/DisplayPreferences/swiftly?userId={user}&client=Swiftly",
+   "body": {
+    "Id": "swiftly",
+    "CustomPrefs": {}
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/GuideInfo"
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Channels?userId={user}&addCurrentProgram=true"
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Programs?userId={user}&channelIds=x&limit=10"
+  },
+  {
+   "method": "POST",
+   "path": "/LiveTv/Programs",
+   "body": {
+    "UserId": "{user}",
+    "ChannelIds": [
+     "{item}"
+    ],
+    "EnableImages": false,
+    "SortBy": [
+     "StartDate"
+    ],
+    "Limit": 5000
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Programs/{item}?userId={user}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Programs/Recommended?userId={user}&limit=10"
+  },
+  {
+   "method": "POST",
+   "path": "/LiveStreams/Close?liveStreamId=x",
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/RemoteSearch/Subtitles/eng",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/RemoteSearch/Subtitles/x",
+   "data404": true,
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/Plugins"
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/Refresh",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Library/Refresh",
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/ScheduledTasks?isHidden=false"
+  },
+  {
+   "method": "DELETE",
+   "path": "/ScheduledTasks/Running/x",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info/Storage"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Logs"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Logs/Log?name=x",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/JellyTwiggy/LibraryResolutions"
+  },
+  {
+   "method": "GET",
+   "path": "/JellyTwiggy/SystemMetrics"
+  },
+  {
+   "method": "GET",
+   "path": "/JellyTwiggy/Items/{item}/Watchers"
+  },
+  {
+   "method": "POST",
+   "path": "/System/Restart",
+   "body": {}
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Logout",
+   "body": {}
+  }
+ ]
+}

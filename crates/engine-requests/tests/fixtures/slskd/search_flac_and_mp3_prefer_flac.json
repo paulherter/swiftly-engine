@@ -1,0 +1,278 @@
+[
+ {
+  "username": "dave",
+  "token": 87366947,
+  "fileCount": 12,
+  "files": [
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\01 - Airbag.mp3",
+    "size": 11000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 284,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\02 - Paranoid Android.mp3",
+    "size": 11001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 383,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\03 - Subterranean Homesick Alien.mp3",
+    "size": 11002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 267,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\04 - Exit Music (For a Film).mp3",
+    "size": 11003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 264,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\05 - Let Down.mp3",
+    "size": 11004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 299,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\06 - Karma Police.mp3",
+    "size": 11005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 261,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\07 - Fitter Happier.mp3",
+    "size": 11006000,
+    "extension": "",
+    "isLocked": false,
+    "length": 117,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\08 - Electioneering.mp3",
+    "size": 11007000,
+    "extension": "",
+    "isLocked": false,
+    "length": 230,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\09 - Climbing Up the Walls.mp3",
+    "size": 11008000,
+    "extension": "",
+    "isLocked": false,
+    "length": 285,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\10 - No Surprises.mp3",
+    "size": 11009000,
+    "extension": "",
+    "isLocked": false,
+    "length": 229,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\11 - Lucky.mp3",
+    "size": 11010000,
+    "extension": "",
+    "isLocked": false,
+    "length": 260,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   },
+   {
+    "code": 1,
+    "filename": "@@d\\Radiohead\\OK Computer [320]\\12 - The Tourist.mp3",
+    "size": 11011000,
+    "extension": "",
+    "isLocked": false,
+    "length": 324,
+    "bitRate": 320,
+    "isVariableBitRate": false
+   }
+  ],
+  "hasFreeUploadSlot": true,
+  "lockedFileCount": 0,
+  "lockedFiles": [],
+  "queueLength": 0,
+  "uploadSpeed": 5000000
+ },
+ {
+  "username": "erin",
+  "token": 6480895,
+  "fileCount": 12,
+  "files": [
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\01 - Airbag.flac",
+    "size": 30000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 284,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\02 - Paranoid Android.flac",
+    "size": 30001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 383,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\03 - Subterranean Homesick Alien.flac",
+    "size": 30002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 267,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\04 - Exit Music (For a Film).flac",
+    "size": 30003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 264,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\05 - Let Down.flac",
+    "size": 30004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 299,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\06 - Karma Police.flac",
+    "size": 30005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 261,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\07 - Fitter Happier.flac",
+    "size": 30006000,
+    "extension": "",
+    "isLocked": false,
+    "length": 117,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\08 - Electioneering.flac",
+    "size": 30007000,
+    "extension": "",
+    "isLocked": false,
+    "length": 230,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\09 - Climbing Up the Walls.flac",
+    "size": 30008000,
+    "extension": "",
+    "isLocked": false,
+    "length": 285,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\10 - No Surprises.flac",
+    "size": 30009000,
+    "extension": "",
+    "isLocked": false,
+    "length": 229,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\11 - Lucky.flac",
+    "size": 30010000,
+    "extension": "",
+    "isLocked": false,
+    "length": 260,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@e\\Radiohead\\OK Computer [FLAC]\\12 - The Tourist.flac",
+    "size": 30011000,
+    "extension": "",
+    "isLocked": false,
+    "length": 324,
+    "bitRate": 950,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   }
+  ],
+  "hasFreeUploadSlot": false,
+  "lockedFileCount": 0,
+  "lockedFiles": [],
+  "queueLength": 40,
+  "uploadSpeed": 400000
+ }
+]

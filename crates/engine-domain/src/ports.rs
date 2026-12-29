@@ -14,9 +14,21 @@ pub trait EventSink: Send + Sync {
     fn emit(&self, event: Event);
 }
 
+/// Chapter marks as `(start_ms, title)`.
+pub type ChapterMarks = Vec<(i64, Option<String>)>;
+
 /// Reads the container header of a media file (Tier 1). Implemented by `engine-media`.
 pub trait HeaderProbe: Send + Sync {
     fn probe(&self, path: &Path, budget: ProbeBudget) -> Result<Tier1Info, ProbeError>;
+
+    /// Like [`HeaderProbe::probe`], plus the chapter marks the file carries (m4b chapters, ID3
+    /// `CHAP`) as `(start_ms, title)`. Only audiobook libraries ask for them. No default on purpose:
+    /// a wrapper that forgot to forward it silently dropped every m4b chapter.
+    fn probe_with_chapters(
+        &self,
+        path: &Path,
+        budget: ProbeBudget,
+    ) -> Result<(Tier1Info, ChapterMarks), ProbeError>;
 }
 
 /// How much one Tier-1 read may cost.

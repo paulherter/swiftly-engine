@@ -1,0 +1,184 @@
+# German public broadcasters. Stream addresses are the broadcasters' own published streams
+# (as listed in github.com/iptv-org/iptv, streams/de.m3u, Unlicense); no third-party restream hosts.
+# geo_de = the broadcaster only serves this stream inside Germany. checked = last manual check.
+# ONE (einsfestival) has no official stream in that list, so it is not here.
+id = "oeffentlich-rechtlich"
+name = "Öffentlich-rechtliche Sender"
+
+# Guide sources, in order: the first is tried first, the next ones only when it gives nothing usable.
+# Only plain published XMLTV files here; no scraping source.
+[[guide]]
+name = "Programm der Öffentlich-Rechtlichen"
+url = "https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz"
+min_channels = 20
+
+[[channel]]
+name = "Das Erste"
+tvg_id = "Das.Erste.de"
+group = "Öffentlich-rechtlich"
+url = "https://daserste-live.ard-mcdn.de/daserste/live/hls/int/master.m3u8"
+page = "https://www.daserste.de/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "ZDF"
+tvg_id = "ZDF.de"
+group = "Öffentlich-rechtlich"
+url = "https://zdf-hls-15.akamaized.net/hls/live/2016498/de/high/master.m3u8"
+page = "https://www.zdf.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "ZDFneo"
+tvg_id = "ZDFneo.de"
+group = "Öffentlich-rechtlich"
+url = "https://zdf-hls-16.akamaized.net/hls/live/2016499/de/high/master.m3u8"
+page = "https://www.zdf.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "ZDFinfo"
+tvg_id = "ZDFinfo.de"
+group = "Öffentlich-rechtlich"
+url = "https://zdf-hls-17.akamaized.net/hls/live/2016500/de/high/master.m3u8"
+page = "https://www.zdf.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "3sat"
+tvg_id = "3sat.de"
+group = "Öffentlich-rechtlich"
+url = "https://zdf-hls-18.akamaized.net/hls/live/2016501/dach/high/master.m3u8"
+page = "https://www.3sat.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "arte"
+tvg_id = "ARTE.de"
+group = "Öffentlich-rechtlich"
+url = "https://artesimulcast.akamaized.net/hls/live/2030993/artelive_de/index.m3u8"
+page = "https://www.arte.tv/de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "phoenix"
+tvg_id = "PHOENIX.de"
+group = "Öffentlich-rechtlich"
+url = "https://zdf-hls-19.akamaized.net/hls/live/2016502/de/high/master.m3u8"
+page = "https://www.phoenix.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "KiKA"
+tvg_id = "KIKA.de"
+group = "Öffentlich-rechtlich"
+url = "https://kikahls.akamaized.net/hls/live/2022690/livetvkika_ww/master.m3u8"
+page = "https://www.kika.de/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "tagesschau24"
+tvg_id = "tagesschau24.de"
+group = "Öffentlich-rechtlich"
+url = "https://tagesschau.akamaized.net/hls/live/2020115/tagesschau/tagesschau_1/master.m3u8"
+page = "https://www.tagesschau.de/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "ARD alpha"
+tvg_id = "ARD.alpha.de"
+group = "Öffentlich-rechtlich"
+url = "https://mcdn.br.de/br/fs/ard_alpha/hls/de/master.m3u8"
+page = "https://www.br.de/fernsehen/ard-alpha/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "BR Fernsehen"
+tvg_id = "BR.de"
+group = "Öffentlich-rechtlich"
+url = "https://mcdn.br.de/br/fs/bfs_sued/hls/de/master.m3u8"
+page = "https://www.br.de/fernsehen/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "WDR Fernsehen"
+tvg_id = "WDR.de"
+group = "Öffentlich-rechtlich"
+url = "https://wdr-live.ard-mcdn.de/wdr/live/hls/de/master.m3u8"
+page = "https://www1.wdr.de/fernsehen/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "NDR Fernsehen"
+tvg_id = "NDR.de"
+group = "Öffentlich-rechtlich"
+url = "https://mcdn.ndr.de/ndr/hls/ndr_fs/ndr_hh/master.m3u8"
+page = "https://www.ndr.de/fernsehen/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "SWR Fernsehen"
+tvg_id = "SWR/SR.de"
+group = "Öffentlich-rechtlich"
+url = "https://swrbwd-hls.akamaized.net/hls/live/2018672/swrbwd/master.m3u8"
+page = "https://www.swr.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "hr-fernsehen"
+tvg_id = "HR.de"
+group = "Öffentlich-rechtlich"
+url = "https://hrhls.akamaized.net/hls/live/2024525/hrhls/index.m3u8"
+page = "https://www.hr-fernsehen.de/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "MDR Fernsehen"
+tvg_id = "MDR.de"
+group = "Öffentlich-rechtlich"
+url = "https://mdrtvsnhls.akamaized.net/hls/live/2016928/mdrtvsn/index.m3u8"
+page = "https://www.mdr.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "rbb Fernsehen"
+tvg_id = "RBB.de"
+group = "Öffentlich-rechtlich"
+url = "https://rbb-hls-berlin.akamaized.net/hls/live/2017824/rbb_berlin/index.m3u8"
+page = "https://www.rbb-online.de/"
+geo_de = true
+checked = "2026-12-02"
+
+[[channel]]
+name = "SR Fernsehen"
+tvg_id = ""
+group = "Öffentlich-rechtlich"
+url = "https://srfs.akamaized.net/hls/live/689649/srfsgeo/index.m3u8"
+page = "https://www.sr.de/"
+geo_de = false
+checked = "2026-12-02"
+
+[[channel]]
+name = "Radio Bremen TV"
+tvg_id = ""
+group = "Öffentlich-rechtlich"
+url = "https://rbhlslive.akamaized.net/hls/live/2020435/rbfs/master.m3u8"
+page = "https://www.butenunbinnen.de/"
+geo_de = true
+checked = "2026-12-02"

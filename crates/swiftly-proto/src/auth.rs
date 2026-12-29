@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Users and sign-in (02 section 2).
 
 use serde::{Deserialize, Serialize};
@@ -84,8 +88,20 @@ pub struct UserDto {
     pub policy: Option<UserPolicy>,
 }
 
+fn default_subtitle_mode() -> String {
+    "Default".to_owned()
+}
+
+fn default_sync_play() -> String {
+    "CreateAndJoinGroups".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// `UserConfiguration`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct UserConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,9 +114,9 @@ pub struct UserConfiguration {
     pub display_missing_episodes: bool,
     #[serde(default)]
     pub grouped_folders: Vec<Id>,
-    /// `Default`, `Always`, `OnlyForced`, `None`, `Smart`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subtitle_mode: Option<String>,
+    /// `Default`, `Always`, `OnlyForced`, `None`, `Smart`. Always sent: the Kotlin SDK needs it.
+    #[serde(default = "default_subtitle_mode")]
+    pub subtitle_mode: String,
     #[serde(default)]
     pub display_collections_view: bool,
     #[serde(default)]
@@ -117,8 +133,30 @@ pub struct UserConfiguration {
     pub remember_audio_selections: bool,
     #[serde(default)]
     pub remember_subtitle_selections: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enable_next_episode_auto_play: bool,
+}
+
+impl Default for UserConfiguration {
+    fn default() -> Self {
+        Self {
+            audio_language_preference: None,
+            play_default_audio_track: false,
+            subtitle_language_preference: None,
+            display_missing_episodes: false,
+            grouped_folders: Vec::new(),
+            subtitle_mode: default_subtitle_mode(),
+            display_collections_view: false,
+            enable_local_password: false,
+            ordered_views: Vec::new(),
+            latest_items_excludes: Vec::new(),
+            my_media_excludes: Vec::new(),
+            hide_played_in_latest: false,
+            remember_audio_selections: false,
+            remember_subtitle_selections: false,
+            enable_next_episode_auto_play: true,
+        }
+    }
 }
 
 /// `UserPolicy`. Seerr needs `IsAdministrator` for the first admin sign-in.
@@ -156,17 +194,69 @@ pub struct UserPolicy {
     pub enable_content_deletion: bool,
     #[serde(default)]
     pub enable_user_preference_access: bool,
+    // Jellyfin's `UserPolicy` defaults; the Kotlin SDK needs every one of these.
+    #[serde(default)]
+    pub enable_remote_control_of_other_users: bool,
+    #[serde(default = "default_true")]
+    pub enable_shared_device_control: bool,
+    #[serde(default)]
+    pub force_remote_source_transcoding: bool,
+    #[serde(default = "default_true")]
+    pub enable_sync_transcoding: bool,
+    #[serde(default = "default_true")]
+    pub enable_media_conversion: bool,
+    #[serde(default = "default_true")]
+    pub enable_all_channels: bool,
+    #[serde(default)]
+    pub invalid_login_attempt_count: i32,
+    #[serde(default = "default_true")]
+    pub enable_public_sharing: bool,
+    #[serde(default)]
+    pub enable_collection_management: bool,
+    #[serde(default)]
+    pub enable_subtitle_management: bool,
+    #[serde(default)]
+    pub enable_lyric_management: bool,
+    /// Jellyfin's rating score limit (about the age: 6, 12, 16); null means no limit.
+    #[serde(default)]
+    pub max_parental_rating: Option<i32>,
     #[serde(default)]
     pub login_attempts_before_lockout: i32,
     #[serde(default)]
     pub max_active_sessions: i32,
     #[serde(default)]
     pub remote_client_bitrate_limit: i32,
+    /// Jellyfin `UnratedItem` names (`Movie`, `Series`, ...) hidden while they have no rating.
+    #[serde(default)]
+    pub block_unrated_items: Vec<String>,
+    #[serde(default)]
+    pub enabled_devices: Vec<String>,
+    #[serde(default)]
+    pub enable_content_deletion_from_folders: Vec<Id>,
+    #[serde(default)]
+    pub blocked_tags: Vec<String>,
+    #[serde(default)]
+    pub allowed_tags: Vec<String>,
+    #[serde(default)]
+    pub access_schedules: Vec<AccessSchedule>,
     pub authentication_provider_id: String,
     pub password_reset_provider_id: String,
-    /// `CreateAndJoinGroups`, `JoinGroups`, `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync_play_access: Option<String>,
+    /// `CreateAndJoinGroups`, `JoinGroups`, `None`; always sent (Jellyfin's default is `CreateAndJoinGroups`).
+    #[serde(default = "default_sync_play")]
+    pub sync_play_access: String,
+}
+
+/// Jellyfin `AccessSchedule`: hours are fractions (`8.5` = 08:30).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct AccessSchedule {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default)]
+    pub user_id: Option<Id>,
+    pub day_of_week: String,
+    pub start_hour: f64,
+    pub end_hour: f64,
 }
 
 /// `SessionInfoDto` (the fields clients read from the sign-in answer).
@@ -183,8 +273,11 @@ pub struct SessionInfoDto {
     pub application_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_end_point: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_activity_date: Option<String>,
+    /// Always sent (the Kotlin SDK needs it).
+    pub last_activity_date: String,
+    pub last_playback_check_in: String,
+    #[serde(default)]
+    pub has_custom_device_name: bool,
     #[serde(default)]
     pub is_active: bool,
     #[serde(default)]
@@ -197,3 +290,15 @@ pub struct SessionInfoDto {
     #[serde(default)]
     pub supported_commands: Vec<String>,
 }
+
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for RedactedString {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .into()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for RedactedString {}

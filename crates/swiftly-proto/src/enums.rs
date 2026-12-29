@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! String enums of the Jellyfin wire format. Serialised by exact name; reading is strict
 //! (unknown names are errors). `parse_ignore_case` is for the adapter's case-insensitive input
 //! (ASP.NET binds enums ignoring case, `includeItemTypes=movie`).
@@ -72,15 +76,22 @@ string_enum! {
         BoxSet => "BoxSet",
         Folder => "Folder",
         CollectionFolder => "CollectionFolder",
+        Photo => "Photo",
+        PhotoAlbum => "PhotoAlbum",
         UserView => "UserView",
+        UserRootFolder => "UserRootFolder",
         MusicArtist => "MusicArtist",
         MusicAlbum => "MusicAlbum",
         Audio => "Audio",
         Person => "Person",
         Genre => "Genre",
+        MusicGenre => "MusicGenre",
         Studio => "Studio",
         Playlist => "Playlist",
         Trailer => "Trailer",
+        Year => "Year",
+        Book => "Book",
+        AudioBook => "AudioBook",
     }
 }
 
@@ -128,6 +139,7 @@ string_enum! {
         BoxSets => "boxsets",
         Books => "books",
         Playlists => "playlists",
+        LiveTv => "livetv",
         Folders => "folders",
         Unknown => "unknown",
     }

@@ -1,0 +1,24 @@
+[package]
+name = "engine-ffmpeg"
+description = "Remux and transcode for the engine: typed ffmpeg argv, HW detection, keyframe index, HLS fMP4 playlists, session manager with limits and cleanup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }
+
+[dev-dependencies]
+tempfile = "3"
+proptest = "1.12"
+
+[lints]
+workspace = true

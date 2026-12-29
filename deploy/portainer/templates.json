@@ -1,0 +1,42 @@
+{
+  "version": "3",
+  "templates": [
+    {
+      "type": 3,
+      "title": "Swiftly Engine",
+      "description": "Self-hosted media server with a Jellyfin-compatible API and its own web interface.",
+      "note": "Open http://&lt;host&gt;:8096 after the start. The setup key is in the file setup-token in the config volume; README-FIRST.txt next to it says how to read it.",
+      "categories": [
+        "media"
+      ],
+      "platform": "linux",
+      "logo": "https://raw.githubusercontent.com/paulherter/swiftly-engine/main/web/static/engine-icon-512.png",
+      "repository": {
+        "url": "https://github.com/paulherter/swiftly-engine",
+        "stackfile": "deploy/portainer/stack.yml"
+      },
+      "env": [
+        {
+          "name": "MEDIA_PATH",
+          "label": "Media folder on this host (mounted read-only)",
+          "default": "/mnt/media"
+        },
+        {
+          "name": "PUID",
+          "label": "User id that owns your files",
+          "default": "1000"
+        },
+        {
+          "name": "PGID",
+          "label": "Group id that owns your files",
+          "default": "1000"
+        },
+        {
+          "name": "TZ",
+          "label": "Time zone",
+          "default": "Europe/Berlin"
+        }
+      ]
+    }
+  ]
+}

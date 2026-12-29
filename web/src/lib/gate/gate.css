@@ -1,0 +1,144 @@
+/* The pages before the pages: sign-in, invitation, first set-up, connecting a device. One column in the middle under a soft light. */
+.gate {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100dvh;
+  overflow: clip;
+}
+
+.gate > .s-top {
+  position: fixed;
+  top: calc(var(--p-30) + env(safe-area-inset-top));
+}
+
+.gate > .s-state {
+  position: relative;
+  margin: auto;
+}
+
+.gate-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: var(--p-440);
+  padding: max(var(--p-88), 17.2vh) var(--p-20) var(--p-60);
+  text-align: center;
+  animation: s-fade var(--time-standard) var(--ease-spring);
+}
+
+.gate-box.wide {
+  max-width: var(--p-900);
+}
+
+.gate-slot {
+  display: grid;
+  place-items: center;
+  height: var(--p-112);
+}
+
+.gate-logo {
+  width: auto;
+  height: var(--p-60);
+}
+
+.gate-disc {
+  display: grid;
+  place-items: center;
+  width: var(--p-88);
+  height: var(--p-88);
+  border-radius: 50%;
+  background: var(--color-surface-control);
+
+  --s: var(--p-36);
+}
+
+.gate-box h1 {
+  margin-top: var(--p-20);
+  font-size: var(--p-26);
+  font-weight: 700;
+  line-height: var(--p-32);
+  letter-spacing: -0.3px;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.gate-form {
+  display: grid;
+  gap: var(--p-12);
+  width: 100%;
+  margin-top: var(--p-24);
+}
+
+.gate-box .s-word {
+  justify-self: center;
+}
+
+.gate-box :is(.s-group, .s-sheet) {
+  text-align: left;
+}
+
+.gate-box > .s-main-btn {
+  min-width: var(--p-260);
+  margin-top: var(--p-28);
+}
+
+.gate-say {
+  font-size: var(--p-13);
+  line-height: var(--p-17);
+  color: var(--color-text-tertiary);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.gate-say.big {
+  margin-top: var(--p-10);
+  font-size: var(--p-15);
+  line-height: var(--p-21);
+  color: var(--color-text-secondary);
+}
+
+/* A name over a group of rows, where a page has more than one group. */
+.gate-sec {
+  margin-top: var(--p-12);
+  padding-inline: var(--p-16);
+  font-size: var(--p-13);
+  font-weight: 600;
+  line-height: var(--p-16);
+  text-align: left;
+  color: var(--color-text-tertiary);
+}
+
+/* Only there so the browser can offer to save the password under the right name. */
+.gate-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 759px) {
+  .gate > .s-top {
+    top: calc(var(--p-16) + env(safe-area-inset-top));
+  }
+
+  .gate-box {
+    padding-top: max(var(--p-60), 10vh);
+  }
+}
+
+/* A line that only says something: no button, so nothing lights up under the pointer. */
+div.s-srow:not(:disabled):hover {
+  background: none;
+}
+
+.gate-wait {
+  display: grid;
+  gap: var(--p-14);
+  justify-items: center;
+  padding: var(--p-28) 0;
+}

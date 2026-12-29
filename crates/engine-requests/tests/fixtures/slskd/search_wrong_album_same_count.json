@@ -1,0 +1,266 @@
+[
+ {
+  "username": "frank",
+  "token": 9722234,
+  "fileCount": 12,
+  "files": [
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\01 - You.flac",
+    "size": 28000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 208,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\02 - Creep.flac",
+    "size": 28001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 238,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\03 - How Do You.flac",
+    "size": 28002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 212,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\04 - Stop Whispering.flac",
+    "size": 28003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 249,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\05 - Thinking About You.flac",
+    "size": 28004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 161,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\06 - Anyone Can Play Guitar.flac",
+    "size": 28005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 218,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\07 - Ripcord.flac",
+    "size": 28006000,
+    "extension": "",
+    "isLocked": false,
+    "length": 190,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\08 - Vegetable.flac",
+    "size": 28007000,
+    "extension": "",
+    "isLocked": false,
+    "length": 194,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\09 - Prove Yourself.flac",
+    "size": 28008000,
+    "extension": "",
+    "isLocked": false,
+    "length": 147,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\10 - I Can't.flac",
+    "size": 28009000,
+    "extension": "",
+    "isLocked": false,
+    "length": 254,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\11 - Lurgee.flac",
+    "size": 28010000,
+    "extension": "",
+    "isLocked": false,
+    "length": 188,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@f\\Radiohead\\Pablo Honey\\12 - Blow Out.flac",
+    "size": 28011000,
+    "extension": "",
+    "isLocked": false,
+    "length": 160,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   }
+  ],
+  "hasFreeUploadSlot": true,
+  "lockedFileCount": 0,
+  "lockedFiles": [],
+  "queueLength": 0,
+  "uploadSpeed": 1500000
+ },
+ {
+  "username": "gina",
+  "token": 71924866,
+  "fileCount": 12,
+  "files": [
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\01 - Airbag.flac",
+    "size": 30000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 568,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\02 - Paranoid Android.flac",
+    "size": 30001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 766,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\03 - Subterranean Homesick Alien.flac",
+    "size": 30002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 534,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\04 - Exit Music (For a Film).flac",
+    "size": 30003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 528,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\05 - Let Down.flac",
+    "size": 30004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 598,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\06 - Karma Police.flac",
+    "size": 30005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 522,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\07 - Fitter Happier.flac",
+    "size": 30006000,
+    "extension": "",
+    "isLocked": false,
+    "length": 234,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\08 - Electioneering.flac",
+    "size": 30007000,
+    "extension": "",
+    "isLocked": false,
+    "length": 460,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\09 - Climbing Up the Walls.flac",
+    "size": 30008000,
+    "extension": "",
+    "isLocked": false,
+    "length": 570,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\10 - No Surprises.flac",
+    "size": 30009000,
+    "extension": "",
+    "isLocked": false,
+    "length": 458,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\11 - Lucky.flac",
+    "size": 30010000,
+    "extension": "",
+    "isLocked": false,
+    "length": 520,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@g\\Radiohead\\OK Computer\\12 - The Tourist.flac",
+    "size": 30011000,
+    "extension": "",
+    "isLocked": false,
+    "length": 648,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   }
+  ],
+  "hasFreeUploadSlot": true,
+  "lockedFileCount": 0,
+  "lockedFiles": [],
+  "queueLength": 0,
+  "uploadSpeed": 1500000
+ }
+]

@@ -1,0 +1,21 @@
+// English for the settings section "Scrobbeln" (German text is the key).
+export const scrobbleEn: Record<string, string> = {
+  Scrobbeln: 'Scrobbling',
+  ListenBrainz: 'ListenBrainz',
+  'Last.fm': 'Last.fm',
+  Verbunden: 'Connected',
+  Pausiert: 'Paused',
+  'Dein Token von listenbrainz.org/settings': 'Your token from listenbrainz.org/settings',
+  Token: 'Token',
+  Verbinden: 'Connect',
+  'Wird geprüft': 'Checking',
+  'Der Token stimmt nicht.': 'That token is not valid.',
+  'Das hat nicht geklappt.': 'That did not work.',
+  Pausieren: 'Pause',
+  Fortsetzen: 'Resume',
+  Trennen: 'Disconnect',
+  'Noch nicht gesendete Hörvorgänge ({n}) gehen verloren.': 'Listens not sent yet ({n}) are lost.',
+  '{n} warten auf das Senden': '{n} waiting to be sent',
+  'Zuletzt gesendet {when}': 'Last sent {when}',
+  'Zuletzt gemeldet: {error}': 'Last report: {error}',
+};

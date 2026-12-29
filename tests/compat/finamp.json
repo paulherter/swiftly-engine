@@ -1,0 +1,132 @@
+{
+ "client": "finamp",
+ "note": "Finamp (music): artists, albums, genres, playlists, instant mix, streaming.",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Ping"
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&IncludeItemTypes=MusicAlbum&Recursive=true&SortBy=SortName&Limit=50&Fields=PrimaryImageAspectRatio,SortName,BasicSyncInfo"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&IncludeItemTypes=Audio&Recursive=true&ParentId={library}&SortBy=Album,SortName"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&IncludeItemTypes=Playlist&Recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists?userId={user}&Limit=50&SortBy=SortName"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists/AlbumArtists?userId={user}&Limit=50"
+  },
+  {
+   "method": "GET",
+   "path": "/MusicGenres?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/InstantMix?userId={user}&limit=100",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Similar?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/Lyrics",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/universal?userId={user}&container=mp3",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 0,
+    "PlayMethod": "DirectPlay"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 10
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 20
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/UserFavoriteItems/{item}",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserFavoriteItems/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Capabilities/Full",
+   "body": {
+    "PlayableMediaTypes": [
+     "Audio"
+    ],
+    "SupportedCommands": []
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Playlists/{playlist}/Items",
+   "data404": true
+  }
+ ]
+}

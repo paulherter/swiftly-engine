@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `BaseItemDto` and what hangs off it (02 section 3.2, 3.5).
 
 use std::collections::BTreeMap;
@@ -9,7 +13,20 @@ use crate::id::Id;
 use crate::media::{ChapterInfo, MediaSourceInfo, MediaStream};
 use crate::ticks::Ticks;
 
-/// The item DTO: fields clients really read (the Alpha minimum plus Seerr's fields). Every
+/// Geometry of one trickplay set (`TrickplayInfoDto`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TrickplayInfoDto {
+    pub width: u32,
+    pub height: u32,
+    pub tile_width: u32,
+    pub tile_height: u32,
+    pub thumbnail_count: u32,
+    pub interval: u32,
+    pub bandwidth: u64,
+}
+
+/// The item DTO: fields clients really read (the minimum plus Seerr's fields). Every
 /// field except `Id`, `Name` and `Type` is optional and omitted when absent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -27,6 +44,9 @@ pub struct BaseItemDto {
     pub date_created: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_name: Option<String>,
+    /// `Continuing`, `Ended` or `Unreleased` (series only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,6 +71,13 @@ pub struct BaseItemDto {
     pub index_number_end: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_index_number: Option<i32>,
+    /// Specials only: where the episode airs (Jellyfin names).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airs_before_season_number: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airs_before_episode_number: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airs_after_season_number: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_time_ticks: Option<Ticks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,12 +94,31 @@ pub struct BaseItemDto {
     pub studios: Option<Vec<NameGuidPair>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_count: Option<i32>,
+    /// Jellyfin `PartCount`: the files of a film that is split in parts (cd1, cd2); only set
+    /// from two parts on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_count: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recursive_item_count: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_trailer_count: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub special_feature_count: Option<i32>,
+    /// Music: the album of a track, the artists, and the album's primary image tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_artists: Option<Vec<NameGuidPair>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artists: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_items: Option<Vec<NameGuidPair>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_primary_image_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +130,26 @@ pub struct BaseItemDto {
     /// Seerr: any subtitle stream in any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_subtitles: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_make: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_time: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal_length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aperture: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso_speed_rating: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altitude: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +170,13 @@ pub struct BaseItemDto {
     pub can_delete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_download: Option<bool>,
+    /// Audio only: `GET /Audio/{id}/Lyrics` has lines (Jellyfin sets it for every Audio DTO).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_lyrics: Option<bool>,
+    /// Audio only: ReplayGain in dB, relative to -18 LUFS (a track: its track gain; an album: its
+    /// album gain). Absent when the file tags carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization_gain: Option<f64>,
     /// Image type name to tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_tags: Option<BTreeMap<String, String>>,
@@ -127,7 +200,16 @@ pub struct BaseItemDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_logo_image_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_logo_item_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_primary_image_item_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_primary_image_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_data: Option<UserItemDataDto>,
+    /// The place of this item in a playlist (what move and remove name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_item_id: Option<String>,
     /// Provider name (`Tmdb`, `Imdb`, `Tvdb`) to id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_ids: Option<BTreeMap<String, String>>,
@@ -139,6 +221,11 @@ pub struct BaseItemDto {
     pub media_sources: Option<Vec<MediaSourceInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_streams: Option<Vec<MediaStream>>,
+    /// Scrub previews: media source id, then width, then the sheet geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trickplay: Option<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, TrickplayInfoDto>>,
+    >,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapters: Option<Vec<ChapterInfo>>,
 }

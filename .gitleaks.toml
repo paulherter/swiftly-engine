@@ -1,0 +1,16 @@
+# Known false positives: a public signing-key fingerprint and fixed test keys.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public fingerprint and test fixtures"
+regexes = [
+  '''4918AABC486CA052358D778D49023CD01DE21A7B''',
+  '''0123456789abcdef0123456789abcdef''',
+  # The sample handshake key printed in RFC 6455 (a test request in engine-server/src/serve.rs).
+  '''dGhlIHNhbXBsZSBub25jZQ==''',
+]
+paths = [
+  '''crates/engine-requests/tests/(it/)?service\.rs''',
+  '''crates/engine-server/tests/(it/)?setup_wizard\.rs''',
+]

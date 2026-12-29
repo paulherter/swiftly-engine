@@ -1,0 +1,4 @@
+-- 0008: settings. The key/value table `setting(key, value, updated_at)` has existed since 0001
+-- (SettingRepo, JSON values); the typed accessor is engine-core `settings.rs`. Nothing to change in
+-- the schema, this file only holds the number.
+-- Reserved migration numbers: 0009 user_alias, 0010 playlists, 0011 optimized, 0012 invites, 0013 livetv.

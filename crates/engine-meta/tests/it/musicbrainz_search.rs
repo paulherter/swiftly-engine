@@ -1,0 +1,406 @@
+//! The music request search: artists and albums from recorded MusicBrainz answers (no network),
+//! covers from the Cover Art Archive address, cached answers, the User-Agent and the limits.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use engine_domain::EngineError;
+use engine_meta::{MusicBrainzClient, MusicSearch};
+use serde_json::json;
+use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport, MockTransport};
+
+#[derive(Clone)]
+struct Shared(Arc<MockTransport>);
+
+impl HttpTransport for Shared {
+    async fn send(&self, r: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        self.0.send(r).await
+    }
+}
+
+const ARTIST: &str = "5b11f4ce-a62d-471e-81fc-a69a8278c7da";
+const GROUP: &str = "9c9f1380-2516-4fc9-a3e6-f9f61941d090";
+
+fn artists() -> String {
+    json!({"artists": [
+        {"id": ARTIST, "name": "Radiohead", "score": 100, "country": "GB", "disambiguation": ""},
+        {"id": "not-an-id", "name": "Broken", "score": 90},
+    ]})
+    .to_string()
+}
+
+fn groups() -> String {
+    json!({"release-groups": [
+        {"id": GROUP.to_uppercase(), "title": "OK Computer", "primary-type": "Album",
+         "first-release-date": "1997-05-21",
+         "artist-credit": [{"name": "Radiohead", "artist": {"id": ARTIST, "name": "Radiohead"}}]},
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d091", "title": "No credit"},
+        {"title": "No id"},
+    ]})
+    .to_string()
+}
+
+fn search(m: &Arc<MockTransport>) -> MusicSearch<Shared> {
+    MusicSearch::new(MusicBrainzClient::with_rate(Shared(Arc::clone(m)), 1000))
+}
+
+#[tokio::test]
+async fn finds_artists_and_albums_with_cover_addresses() {
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/artist", 200, &artists())
+            .route("/ws/2/release-group", 200, &groups()),
+    );
+    let r = search(&m).search_text("  Radiohead ").await.unwrap();
+    assert_eq!(r.artists.len(), 1, "an entry without a valid id is dropped");
+    assert_eq!(r.artists[0].mbid, ARTIST);
+    assert_eq!(r.artists[0].country.as_deref(), Some("GB"));
+    assert_eq!(r.artists[0].disambiguation, None, "empty text is no text");
+    assert_eq!(r.albums.len(), 2);
+    let a = &r.albums[0];
+    assert_eq!(a.mbid, GROUP, "ids are lower case");
+    assert_eq!(
+        (a.title.as_str(), a.artist.as_deref(), a.year),
+        ("OK Computer", Some("Radiohead"), Some(1997))
+    );
+    assert_eq!(a.artist_mbid.as_deref(), Some(ARTIST));
+    assert_eq!(a.primary_type.as_deref(), Some("Album"));
+    assert_eq!(
+        a.cover_url,
+        format!("/swiftly/v1/music/cover/release-group/{GROUP}")
+    );
+    assert_eq!(r.albums[1].artist, None);
+    // Names the program, goes to the fixed host over https, asks for JSON.
+    for q in m.requests() {
+        assert_eq!(q.url.host_str(), Some("musicbrainz.org"));
+        assert_eq!(q.url.scheme(), "https");
+        assert!(
+            q.header("user-agent")
+                .unwrap()
+                .starts_with("Swiftly-Engine/")
+        );
+        assert!(q.url.query().unwrap().contains("fmt=json"));
+    }
+}
+
+#[tokio::test]
+async fn the_same_text_is_asked_once_and_syntax_characters_are_escaped() {
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/artist", 200, &artists())
+            .route("/ws/2/release-group", 200, &groups()),
+    );
+    let s = search(&m);
+    s.search_text("AC/DC (live)").await.unwrap();
+    assert_eq!(m.requests().len(), 2);
+    let first = m.requests()[0]
+        .url
+        .query_pairs()
+        .find(|(k, _)| k == "query")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_eq!(first, "AC\\/DC \\(live\\)");
+    s.search_text("ac/dc   (LIVE)").await.unwrap();
+    assert_eq!(m.requests().len(), 2, "answered from the cache");
+}
+
+#[tokio::test]
+async fn bad_text_and_a_slow_down_answer() {
+    let m = Arc::new(MockTransport::new().route("/ws/2/artist", 503, "{}"));
+    let s = search(&m);
+    for bad in ["", "a", &"x".repeat(101)] {
+        assert!(matches!(
+            s.search_text(bad).await,
+            Err(EngineError::Invalid { .. })
+        ));
+    }
+    assert!(m.requests().is_empty(), "no call for a bad text");
+    assert!(matches!(
+        s.search_text("Radiohead").await,
+        Err(EngineError::Busy { .. })
+    ));
+}
+
+fn medium(lengths: &[Option<u64>]) -> serde_json::Value {
+    json!({"format": "CD", "track-count": lengths.len(),
+        "tracks": lengths.iter().map(|l| json!({"length": l, "title": "t"})).collect::<Vec<_>>()})
+}
+
+/// Shape of `GET /ws/2/release?release-group=..&inc=recordings+artist-credits`: three official
+/// editions (two with 12 tracks, one with a bonus track) and a bootleg that is ignored.
+fn releases() -> String {
+    let twelve: Vec<Option<u64>> = (0..12).map(|i| Some(200_000 + i * 1000)).collect();
+    let mut thirteen = twelve.clone();
+    thirteen.push(Some(180_000));
+    let mut gap = twelve.clone();
+    gap[3] = None;
+    let credit = json!([{"name": "Radiohead", "artist": {"id": ARTIST, "name": "Radiohead"}}]);
+    json!({"release-count": 4, "releases": [
+        {"id": "a", "title": "OK Computer", "status": "Official", "date": "1997-05-21",
+         "artist-credit": credit, "media": [medium(&gap)]},
+        {"id": "b", "title": "OK Computer", "status": "Official", "date": "1997-06-16",
+         "artist-credit": credit, "media": [medium(&twelve)]},
+        {"id": "c", "title": "OK Computer", "status": "Official", "date": "2009",
+         "artist-credit": credit, "media": [medium(&thirteen)]},
+        {"id": "d", "title": "OK Computer", "status": "Bootleg", "date": "1998",
+         "artist-credit": credit, "media": [medium(&twelve[..5])]},
+    ]})
+    .to_string()
+}
+
+#[tokio::test]
+async fn album_tracks_take_the_usual_edition_and_its_length() {
+    use engine_domain::music_requests::MusicAlbumInfo;
+    let m = Arc::new(MockTransport::new().route("/ws/2/release", 200, &releases()));
+    let t = search(&m).tracks(GROUP).await.unwrap().unwrap();
+    assert_eq!((t.track_count, t.year), (12, Some(1997)));
+    // The edition with a missing length is skipped; the next 12-track one is summed.
+    assert_eq!(t.total_ms, (0..12).map(|i| 200_000 + i * 1000).sum::<u64>());
+    assert_eq!(t.artist.as_deref(), Some("Radiohead"));
+    let q = m.requests()[0].url.query().unwrap().to_owned();
+    assert!(q.contains(&format!("release-group={GROUP}")) && q.contains("inc=recordings"));
+    let none = Arc::new(MockTransport::new().route("/ws/2/release", 200, r#"{"releases":[]}"#));
+    assert!(search(&none).tracks(GROUP).await.unwrap().is_none());
+    assert!(search(&none).tracks("nope").await.unwrap().is_none());
+}
+
+const REC: &str = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+
+fn recordings() -> String {
+    let credit = json!([{"name": "Radiohead", "artist": {"id": ARTIST, "name": "Radiohead"}}]);
+    json!({"recordings": [
+        {"id": REC.to_uppercase(), "title": "Karma Police", "length": 264000,
+         "artist-credit": credit,
+         "releases": [
+            {"id": "r2", "title": "Bootleg Box", "status": "Bootleg", "date": "1998",
+             "release-group": {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d091"}},
+            {"id": "r1", "title": "OK Computer", "status": "Official", "date": "1997-05-21",
+             "release-group": {"id": GROUP}}]},
+        {"id": "not-an-id", "title": "Broken"},
+        {"id": "b1a9c0e9-d987-4042-ae91-78d6a3267d70", "title": "No credit", "length": 0},
+    ]})
+    .to_string()
+}
+
+#[tokio::test]
+async fn tracks_come_with_their_album_and_are_cached() {
+    use engine_domain::music_requests::MusicCatalog;
+    let m = Arc::new(MockTransport::new().route("/ws/2/recording", 200, &recordings()));
+    let s = search(&m);
+    let t = s.search_tracks("karma police").await.unwrap();
+    assert_eq!(t.len(), 2, "an entry without a valid id is dropped");
+    assert_eq!(t[0].mbid, REC, "ids are lower case");
+    assert_eq!(
+        (
+            t[0].title.as_str(),
+            t[0].artist.as_deref(),
+            t[0].duration_ms
+        ),
+        ("Karma Police", Some("Radiohead"), Some(264_000))
+    );
+    assert_eq!(t[0].artist_mbid.as_deref(), Some(ARTIST));
+    // The official release decides the album, not the bootleg.
+    assert_eq!(t[0].album_mbid.as_deref(), Some(GROUP));
+    assert_eq!(t[0].album_title.as_deref(), Some("OK Computer"));
+    assert_eq!(
+        t[0].cover_url.as_deref(),
+        Some(format!("/swiftly/v1/music/cover/release-group/{GROUP}").as_str())
+    );
+    assert_eq!((t[1].duration_ms, t[1].album_mbid.clone()), (None, None));
+    s.search_tracks("Karma   Police").await.unwrap();
+    assert_eq!(m.requests().len(), 1, "answered from the cache");
+    assert!(matches!(
+        s.search_tracks("a").await,
+        Err(EngineError::Invalid { .. })
+    ));
+}
+
+#[tokio::test]
+async fn track_facts_name_the_first_release() {
+    use engine_domain::music_requests::MusicAlbumInfo;
+    let body = json!({"id": REC, "title": "Karma Police", "length": 264000,
+        "first-release-date": "1997-05-26",
+        "artist-credit": [{"name": "Radiohead", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+        "releases": [{"id": "r1", "title": "OK Computer", "status": "Official", "date": "1997-05-21",
+                      "release-group": {"id": GROUP}}]})
+    .to_string();
+    let m = Arc::new(MockTransport::new().route(&format!("/ws/2/recording/{REC}"), 200, &body));
+    let f = search(&m).track_facts(REC).await.unwrap().unwrap();
+    assert_eq!(
+        (f.title.as_str(), f.artist.as_deref(), f.album.as_deref()),
+        ("Karma Police", Some("Radiohead"), Some("OK Computer"))
+    );
+    assert_eq!((f.year, f.length_ms), (Some(1997), 264_000));
+    let gone = Arc::new(MockTransport::new().route(&format!("/ws/2/recording/{REC}"), 404, "{}"));
+    assert!(search(&gone).track_facts(REC).await.unwrap().is_none());
+    assert!(search(&gone).track_facts("nope").await.unwrap().is_none());
+    assert!(gone.requests().len() == 1, "a bad id makes no call");
+}
+
+#[tokio::test]
+async fn an_album_page_lists_the_usual_edition_with_recording_ids() {
+    use engine_domain::music_requests::MusicCatalog;
+    let group = json!({"id": GROUP, "title": "OK Computer", "first-release-date": "1997-05-21",
+        "artist-credit": [{"name": "Radiohead", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+        "releases": []})
+    .to_string();
+    let rec = |n: u64| json!({"id": format!("b1a9c0e9-d987-4042-ae91-78d6a3267d{n:02}")});
+    let tracks: Vec<serde_json::Value> = (0..3)
+        .map(|n| json!({"title": format!("Song {n}"), "length": 200_000 + n * 1000, "recording": rec(n)}))
+        .collect();
+    let rel = json!({"releases": [{"id": "x", "title": "OK Computer", "status": "Official",
+        "media": [{"format": "CD", "tracks": tracks}]}]})
+    .to_string();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/release-group/{GROUP}"), 200, &group)
+            .route("/ws/2/release", 200, &rel),
+    );
+    let s = search(&m);
+    let d = s.album_detail(GROUP).await.unwrap().unwrap();
+    assert_eq!(d.album.title, "OK Computer");
+    assert_eq!(d.tracks.len(), 3);
+    assert_eq!(
+        (
+            d.tracks[1].number,
+            d.tracks[1].disc,
+            d.tracks[1].title.as_str()
+        ),
+        (2, 1, "Song 1")
+    );
+    assert_eq!(d.tracks[1].duration_ms, Some(201_000));
+    assert!(d.tracks[1].mbid.as_deref().unwrap().ends_with("d01"));
+    s.album_detail(GROUP).await.unwrap();
+    assert_eq!(m.requests().len(), 2, "the second ask comes from the cache");
+    let none =
+        Arc::new(MockTransport::new().route(&format!("/ws/2/release-group/{GROUP}"), 404, "{}"));
+    assert!(search(&none).album_detail(GROUP).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_artist_page_lists_albums_newest_first() {
+    use engine_domain::music_requests::MusicCatalog;
+    let artist = json!({"id": ARTIST, "name": "Radiohead", "country": "GB", "disambiguation": ""})
+        .to_string();
+    let groups = json!({"release-groups": [
+        {"id": GROUP, "title": "OK Computer", "primary-type": "Album", "first-release-date": "1997-05-21"},
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d091", "title": "A Moon Shaped Pool",
+         "primary-type": "Album", "first-release-date": "2016-05-08"},
+        {"title": "No id"}]})
+    .to_string();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/artist/{ARTIST}"), 200, &artist)
+            .route("/ws/2/release-group", 200, &groups),
+    );
+    let d = search(&m).artist_detail(ARTIST).await.unwrap().unwrap();
+    assert_eq!(d.artist.name, "Radiohead");
+    assert_eq!(d.albums.len(), 2);
+    assert_eq!(d.albums[0].title, "A Moon Shaped Pool");
+    let q = m.requests()[1].url.query().unwrap().to_owned();
+    assert!(q.contains(&format!("artist={ARTIST}")));
+}
+
+#[tokio::test]
+async fn an_artist_page_reads_every_page_of_the_discography() {
+    use engine_domain::music_requests::MusicCatalog;
+    let artist = json!({"id": ARTIST, "name": "Radiohead"}).to_string();
+    let page1 = json!({"release-group-count": 3, "release-groups": [
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d091", "title": "Old", "primary-type": "EP",
+         "first-release-date": "1992"},
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d092", "title": "Newer", "primary-type": "Album",
+         "first-release-date": "2001-06-05"}]})
+    .to_string();
+    let page2 = json!({"release-group-count": 3, "release-groups": [
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d093", "title": "Announced", "primary-type": "Album",
+         "first-release-date": "2026-12-16"}]})
+    .to_string();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/artist/{ARTIST}"), 200, &artist)
+            .route("/ws/2/release-group", 200, &page1)
+            .route("/ws/2/release-group", 200, &page2),
+    );
+    let d = search(&m).artist_detail(ARTIST).await.unwrap().unwrap();
+    let t: Vec<_> = d.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(t, ["Announced", "Newer", "Old"], "all pages, newest first");
+    assert_eq!(d.albums[0].release_date.as_deref(), Some("2026-12-16"));
+    assert_eq!(
+        d.albums[2].release_date, None,
+        "a bare year is no full date"
+    );
+    assert!(m.requests()[2].url.query().unwrap().contains("offset=2"));
+    assert_eq!(m.requests().len(), 3, "artist, page 1, page 2");
+}
+
+#[tokio::test]
+async fn an_album_that_two_pages_of_the_discography_bring_is_listed_once() {
+    use engine_domain::music_requests::MusicCatalog;
+    let artist = json!({"id": ARTIST, "name": "Radiohead"}).to_string();
+    let album = |n: u32, title: &str, year: &str| {
+        json!({"id": format!("9c9f1380-2516-4fc9-a3e6-f9f61941d09{n}"), "title": title,
+               "primary-type": "Album", "first-release-date": year})
+    };
+    // A new album came in between the two answers, so "Middle" slid onto the second page.
+    let page1 = json!({"release-group-count": 3, "release-groups": [
+        album(1, "Old", "1992"), album(2, "Middle", "2001")]})
+    .to_string();
+    let page2 = json!({"release-group-count": 4, "release-groups": [
+        album(2, "Middle", "2001"), album(3, "New", "2016")]})
+    .to_string();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/artist/{ARTIST}"), 200, &artist)
+            .route("/ws/2/release-group", 200, &page1)
+            .route("/ws/2/release-group", 200, &page2),
+    );
+    let d = search(&m).artist_detail(ARTIST).await.unwrap().unwrap();
+    let t: Vec<_> = d.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(t, ["New", "Middle", "Old"], "each once, newest first");
+    assert_eq!(m.requests().len(), 3, "artist, page 1, page 2");
+}
+
+#[tokio::test]
+async fn an_artist_page_waits_out_one_short_slow_down_and_keeps_the_release_kinds() {
+    use engine_domain::music_requests::MusicCatalog;
+    let artist = json!({"id": ARTIST, "name": "Radiohead"}).to_string();
+    let groups = json!({"release-group-count": 2, "release-groups": [
+        {"id": GROUP, "title": "OK Computer", "primary-type": "Album", "secondary-types": [],
+         "first-release-date": "1997-05-21"},
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d091", "title": "I Might Be Wrong",
+         "primary-type": "Album", "secondary-types": ["Live"], "first-release-date": "2001-11-12"}]})
+    .to_string();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/artist/{ARTIST}"), 503, "")
+            .route(&format!("/ws/2/artist/{ARTIST}"), 200, &artist)
+            .route("/ws/2/release-group", 200, &groups),
+    );
+    let d = search(&m).artist_detail(ARTIST).await.unwrap().unwrap();
+    assert_eq!(m.requests().len(), 3, "the slow-down was asked once more");
+    let live = d
+        .albums
+        .iter()
+        .find(|a| a.title == "I Might Be Wrong")
+        .unwrap();
+    assert_eq!(live.secondary_types, ["Live"]);
+    let studio = d.albums.iter().find(|a| a.title == "OK Computer").unwrap();
+    assert!(studio.secondary_types.is_empty());
+    let v = serde_json::to_value(studio).unwrap();
+    assert!(
+        v.get("secondaryTypes").is_none(),
+        "a studio release has no field"
+    );
+}
+
+#[tokio::test]
+async fn an_artist_page_passes_a_lasting_slow_down_on() {
+    use engine_domain::music_requests::MusicCatalog;
+    let m = Arc::new(MockTransport::new().route(&format!("/ws/2/artist/{ARTIST}"), 503, ""));
+    assert!(matches!(
+        search(&m).artist_detail(ARTIST).await,
+        Err(EngineError::Busy { .. })
+    ));
+    assert_eq!(m.requests().len(), 2, "one more try, not more");
+}

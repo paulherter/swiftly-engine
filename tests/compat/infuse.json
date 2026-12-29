@@ -1,0 +1,145 @@
+{
+ "client": "infuse",
+ "note": "Infuse (Apple): library import by folders, metadata, direct play, resume sync.",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Ping"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Library/MediaFolders"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&ParentId={library}&Recursive=true&IncludeItemTypes=Movie&Fields=Overview,Genres,People,Studios,MediaSources,ProviderIds,Path,DateCreated,OriginalTitle&StartIndex=0&Limit=200"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&Recursive=true&IncludeItemTypes=Series&Fields=Overview,Genres,People,Studios,ProviderIds"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&Fields=Overview,MediaSources,Path"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo?userId={user}",
+   "body": {
+    "UserId": "{user}",
+    "DeviceProfile": {
+     "Name": "Infuse"
+    },
+    "EnableDirectPlay": true
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream?static=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Backdrop",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}",
+   "body": {}
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserPlayedItems/{item}"
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 10
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 20
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Intros"
+  },
+  {
+   "method": "GET",
+   "path": "/Persons?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Studios?userId={user}"
+  }
+ ]
+}

@@ -1,0 +1,142 @@
+// Import from Jellyfin (admin) and the first-run steps after the account. All routes exist in the server
+// (crates/engine-api-swiftly/src/setup.rs); scripts/mock-engine.mjs answers the same contract.
+import { call } from './core';
+
+export type FolderKind = 'movies' | 'shows' | 'mixed' | 'music' | 'books';
+export interface DetectedFolder { path: string; name: string; kind: FolderKind; videoCount: number; readable: boolean; leftOut?: boolean }
+export interface LibrarySpec { path: string; name: string; kind: FolderKind }
+export interface MetadataChoice { language: string; country: string }
+export interface DetectedImport { kind: 'jellyfin'; path: string; version: string; users: number; items: number }
+
+/** What the importer reports (crates/engine-import/src/report.rs, serialised as snake_case). */
+export interface KindMatch { total: number; by_provider: number; by_path: number; by_name: number; by_structure: number; unmatched: number }
+export interface Unmatched { kind: string; name: string; year: number | null; has_watch_data: boolean }
+/** What the old server kept somebody from and this one does not (`existing`: the account was here before). */
+export type AccessLimit = 'libraries' | 'age' | 'unrated' | 'tags' | 'titles' | 'collections' | 'hours' | 'delete' | 'disabled' | 'playback' | 'download' | 'live_tv' | 'remote' | 'devices';
+/** A person does not get one of their old libraries, some titles in it stay hidden (`hidden_titles`),
+ *  titles they were kept from are not here (`hidden_missing`: when they come later nothing hides them), the
+ *  old server's list of the library had gaps (`not_listed`), the old server did not have some titles they see
+ *  (`not_known`: only to look through, nothing is hidden for it), or
+ *  (`existing`) they keep the wider rights they have here: `limits` names each one that is missing.
+ *  `titles`: up to three of the `count` titles that are the reason. */
+export interface AccessNote {
+  user: string;
+  library: string;
+  reason: 'not_here' | 'holds_more' | 'unknown_titles' | 'not_read' | 'same_name' | 'hidden_folder' | 'rights_unknown' | 'hidden_titles' | 'hidden_missing' | 'not_known' | 'not_listed' | 'existing';
+  here: string | null;
+  right: 'watch' | 'delete';
+  limits?: AccessLimit[];
+  count?: number;
+  titles?: string[];
+}
+export interface Renamed { from: string; to: string }
+export interface ImportReport {
+  dry_run: boolean;
+  users: { in_jellyfin: number; created: number; existing: number; admins: number; password_kept: number; reset_required: number; /** who they are */ reset_names?: string[]; /** who has another name here: theirs is taken */ renamed?: Renamed[]; folder_limited: number; folder_limited_unresolved: number; library_access?: AccessNote[]; avatars_copied: number; avatars_missing: number };
+  items: Record<string, KindMatch>;
+  data: { rows_read: number; played: number; resume: number; favourites: number; created: number; updated: number; unchanged: number; parked: number; dropped: number };
+  /** Jellyfin's video conversion setting; absent when it could not be read. */
+  transcoding?: { read: boolean; on_in_source: boolean; hardware: string | null; turn_on: boolean };
+  skipped_types: Record<string, number>;
+  unmatched: Unmatched[];
+  unmatched_total: number;
+  /** lists the old server ended before the number of entries it gave itself; absent when none did */
+  short_lists?: number;
+  notes: string[];
+  /** absent while the old server has none */
+  playlists?: { in_source: number; created: number; existing: number };
+}
+export interface PathMap { from: string; to: string }
+export interface ImportRequest { dbFile: string; imagesDir?: string; pathMaps?: PathMap[]; leaveOut?: string[]; dryRun: boolean }
+/** An old server for `POST /admin/import`: over its address with a key, or from a copy of its database. The server never answers with the key. */
+export interface OldServer { source: 'jellyfin' | 'emby' | 'plex'; mode: 'api' | 'file'; url?: string; token?: string; dbFile?: string; imagesDir?: string; pathMaps?: PathMap[]; leaveOut?: string[]; dryRun: boolean }
+/** A server or database `GET /admin/import/detect` found (also below the read-only `/import` mount). */
+interface FoundSource { source: string; mode: string; location: string; version?: string | null; users?: number | null; titles?: number | null }
+/** What the take-over of the old libraries does (crates/engine-import/src/libraries.rs). */
+export interface OldLibrary {
+  /** Its id on the old server, for `leaveOut`. */
+  source: string;
+  name: string;
+  kind: string;
+  language: string | null;
+  roots: { from: string; to: string | null; status: 'mapped' | 'same' | 'found' | 'missing' | 'refused' | 'inside' | 'removed' }[];
+  action: 'create' | 'adopt' | 'keep' | 'skip';
+  reason: 'disabled' | 'deselected' | 'feature_off' | 'folder_missing' | 'inside' | 'in_use' | 'overlaps' | 'named' | 'removed' | 'too_many' | null;
+  /** The libraries `reason` is about. */
+  with: string[];
+  /** Libraries here that become part of this one or give way to it. */
+  replaces: string[];
+  /** Libraries here that keep a part of the folders, because single people have a right to them. */
+  beside: string[];
+  /** Much more lies in the folders than before: nobody gets access by themselves who could not see all of it. */
+  holdsMore: boolean;
+}
+export interface LibrariesReport {
+  dryRun: boolean;
+  libraries: OldLibrary[];
+  /** Folders here that the old server does not show: they get no library by themselves. */
+  leftOut: { name: string; folder: string }[];
+  /** False: the file does not say which libraries were switched off. */
+  settingsKnown: boolean;
+  language: { language: string | null; country: string | null; action: 'take' | 'keep' | 'unknown' };
+  notes: string[];
+}
+export interface SeerrTest {
+  ok: boolean;
+  version?: string;
+  reason?: 'unreachable' | 'key' | 'url';
+  /** Set when Seerr still talks to the old Jellyfin: `hint` is `old_jellyfin`, `fixUrl` the address to put into Seerr. */
+  hint?: 'old_jellyfin';
+  pointsAtOldJellyfin?: boolean;
+  fixUrl?: string;
+  message?: string;
+}
+/** What the Seerr move reports (crates/engine-import/src/seerr/run.rs, camelCase). */
+export interface SeerrUnmatched { seerrId: number; name: string; requests: number; issues: number }
+export interface SeerrCounts { total: number; created: number; unchanged: number; skipped: number }
+export interface SeerrProblem { code: string; subject: string }
+export interface SeerrReport {
+  dryRun: boolean;
+  version: string | null;
+  users: { total: number; matched: number; byId: number; byName: number; unmatched: SeerrUnmatched[]; rightsSet: number; rightsKept: number; ownQuota: number };
+  requests: { total: number; created: number; unchanged: number; skippedNoUser: number; skippedDuplicate: number; byState: Record<string, number> };
+  servers: SeerrCounts;
+  blocklist: SeerrCounts;
+  issues: SeerrCounts & { comments: number; commentsSkipped: number };
+  defaults: { rightsSet: boolean; quotaSet: boolean };
+  overrides: SeerrCounts;
+  watchlist: SeerrCounts;
+  sliders: SeerrCounts;
+  notifications: SeerrCounts;
+  problems: SeerrProblem[];
+}
+export interface BrowseEntry { name: string; path: string; readable: boolean }
+/** `path: null` = the list of allowed roots; `parent: null` = nothing above (at a root the client shows the root list). */
+export interface BrowseListing { path: string | null; parent: string | null; entries: BrowseEntry[] }
+
+export const importApi = {
+  // The file must lie under <config>/import/.
+  jellyfin: (r: ImportRequest) => call<ImportReport>('POST', '/admin/import/jellyfin', r),
+  /** Names, kinds, folders and language of the old libraries; the server scans them after a real run. */
+  oldLibraries: (r: ImportRequest) => call<LibrariesReport>('POST', '/admin/import/libraries', { source: 'jellyfin', dbFile: r.dbFile, pathMaps: r.pathMaps, leaveOut: r.leaveOut, dryRun: r.dryRun }),
+  move: (r: OldServer) => call<ImportReport>('POST', '/admin/import', r),
+  moveLibraries: (r: OldServer) => call<LibrariesReport>('POST', '/admin/import/libraries', r),
+  /** True while those libraries are still being read: people can not move yet. */
+  librariesWaiting: () => call<{ waiting: boolean }>('GET', '/admin/import/libraries').then((r) => r.waiting),
+  browse: (path: string | null) => call<BrowseListing>('GET', path ? `/setup/browse?path=${encodeURIComponent(path)}` : '/setup/browse'),
+  detect: () => call<{ folders: DetectedFolder[] }>('GET', '/setup/detect').then((r) => r.folders),
+  saveLibraries: (libs: LibrarySpec[]) => call<{ saved: boolean }>('PUT', '/setup/libraries', { libraries: libs }),
+  detectImport: () =>
+    call<{ found: FoundSource[] }>('GET', '/admin/import/detect').then((r) =>
+      r.found.filter((f) => f.source === 'jellyfin' && f.mode === 'file').map((f): DetectedImport => ({ kind: 'jellyfin', path: f.location, version: f.version ?? '', users: f.users ?? 0, items: f.titles ?? 0 }))
+    ),
+  /** The metadata language in use; `chosen` when somebody (or the move) set it. */
+  metadata: () => call<MetadataChoice & { chosen: boolean }>('GET', '/setup/metadata'),
+  saveMetadata: (m: MetadataChoice) => call<{ saved: boolean }>('PUT', '/setup/metadata', m),
+  complete: () => call<{ done: boolean }>('POST', '/setup/complete'),
+  seerrTest: (url: string, apiKey: string) => call<SeerrTest>('POST', '/setup/seerr/test', { url, apiKey }),
+  seerrRead: () => call<{ connected: boolean; url: string | null }>('GET', '/setup/seerr'),
+  /** Moves from this Seerr, or from the saved one without `from`; `dryRun` only plans. */
+  seerrImport: (dryRun: boolean, from?: { url: string; apiKey: string }) => call<SeerrReport>('POST', '/admin/import/seerr', { ...from, dryRun }),
+  seerrSave: (url: string, apiKey: string) => call<{ saved: boolean }>('PUT', '/setup/seerr', { url, apiKey })
+};

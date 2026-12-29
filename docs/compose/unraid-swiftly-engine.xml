@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec. -->
+<!-- Unraid template for Swiftly Engine. Save it as /boot/config/plugins/dockerMan/templates-user/swiftly-engine.xml, then
+     Docker > Add Container > pick "swiftly-engine". -->
+<Container version="2">
+  <Name>swiftly-engine</Name>
+  <Repository>ghcr.io/paulherter/swiftly-engine:beta</Repository>
+  <Registry>https://github.com/paulherter/swiftly-engine/pkgs/container/swiftly-engine</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/paulherter/swiftly-engine/issues</Support>
+  <Overview>Self-hosted media server with a Jellyfin-compatible API and its own web interface.</Overview>
+  <Category>MediaServer:Video MediaServer:Music</Category>
+  <WebUI>http://[IP]:[PORT:8096]/</WebUI>
+  <ExtraParams>--stop-timeout 30</ExtraParams>
+  <Config Name="Web UI" Target="8096" Default="8096" Mode="tcp" Description="HTTP port" Type="Port" Display="always" Required="true">8096</Config>
+  <Config Name="Discovery (optional)" Target="7359" Default="7359" Mode="udp" Description="Lets apps on the same network find the server. Leave it out when another Jellyfin already uses this port." Type="Port" Display="advanced" Required="false">7359</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/swiftly-engine/config" Mode="rw" Description="Database, backups and settings" Type="Path" Display="always" Required="true">/mnt/user/appdata/swiftly-engine/config</Config>
+  <Config Name="Cache" Target="/cache" Default="/mnt/user/appdata/swiftly-engine/cache" Mode="rw" Description="Images, subtitles, previews and converted copies" Type="Path" Display="always" Required="true">/mnt/user/appdata/swiftly-engine/cache</Config>
+  <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="ro" Description="Your movies, series and music (read-only)" Type="Path" Display="always" Required="true">/mnt/user/media</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User that owns your files (Unraid: 99)" Type="Variable" Display="advanced" Required="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group that owns your files (Unraid: 100)" Type="Variable" Display="advanced" Required="false">100</Config>
+  <Config Name="Time zone" Target="TZ" Default="Europe/Berlin" Mode="" Description="" Type="Variable" Display="advanced" Required="false">Europe/Berlin</Config>
+  <Config Name="Intel/AMD graphics (optional)" Target="/dev/dri" Default="" Mode="" Description="Add the device /dev/dri to use hardware conversion" Type="Device" Display="advanced" Required="false"></Config>
+</Container>

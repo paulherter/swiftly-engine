@@ -1,0 +1,433 @@
+//! The watchlist's auto-request and the show-request switches over the HTTP routes (Seerr parity).
+//! TMDB is a mock; users are bob (auto-request right), alice (plain) and root (admin).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use engine_core::settings::Key;
+use engine_db::Store;
+use engine_domain::Id;
+use engine_domain::requests::{
+    DiscoverCard, RequestKind, RequestPerm, RequestRights, SeasonInfo, TitleDetail,
+};
+use engine_requests::arr::HttpConnector;
+use engine_requests::crypto::Seal;
+use engine_requests::discover::{DFut, DiscoverSource};
+use engine_requests::{Actor, Requests, RequestsConfig};
+use serde_json::{Value, json};
+
+use crate::common::{World, get, world};
+
+struct Tmdb;
+impl DiscoverSource for Tmdb {
+    fn search(&self, _: &str, _: u32) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn trending(&self) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn popular(&self, _: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn upcoming(&self, _: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn detail(&self, kind: RequestKind, id: i64) -> DFut<'_, TitleDetail> {
+        Box::pin(async move {
+            Ok(TitleDetail {
+                card: DiscoverCard {
+                    kind,
+                    tmdb_id: id,
+                    title: format!("Title {id}"),
+                    year: Some(2020),
+                    poster: Some("/p.jpg".into()),
+                    overview: None,
+                    rating: None,
+                    release_date: None,
+                },
+                tvdb_id: (kind == RequestKind::Tv).then_some(77),
+                anime: false,
+                facts: Default::default(),
+                page: Default::default(),
+                specials: None,
+                seasons: [0, 1, 2]
+                    .into_iter()
+                    .map(|number| SeasonInfo {
+                        number,
+                        episodes: 4,
+                        total: 4,
+                        air_date: None,
+                    })
+                    .collect(),
+            })
+        })
+    }
+}
+
+struct NoSink;
+impl engine_domain::EventSink for NoSink {
+    fn emit(&self, _: engine_domain::Event) {}
+}
+
+fn user_row(store: &Store, id: Id) {
+    let policy = serde_json::to_string(&engine_domain::Policy::default()).unwrap();
+    store
+        .db()
+        .write_blocking(move |tx| {
+            tx.conn()
+                .execute(
+                    "INSERT OR IGNORE INTO user(id, name, policy, config, created_at) VALUES (?1, ?2, ?3, '{}', 0)",
+                    rusqlite::params![id.as_bytes().to_vec(), format!("user-{id}"), policy],
+                )
+                .map(|_| ())
+                .map_err(|e| engine_domain::EngineError::Io(e.to_string()))
+        })
+        .unwrap();
+}
+
+fn rig() -> (World, Requests) {
+    let store = Store::new();
+    let svc = Requests::new(RequestsConfig {
+        repo: Arc::new(store.clone()),
+        arr: Arc::new(store.clone()),
+        avail: Arc::new(store.clone()),
+        settings: Arc::new(store.clone()),
+        users: Arc::new(store.clone()),
+        sink: Arc::new(NoSink),
+        clock: Arc::new(|| 1_764_633_600_000),
+        seal: Seal::new(b"test-master-key"),
+        connector: Arc::new(HttpConnector),
+        discover: Some(Arc::new(Tmdb)),
+    })
+    .with_blocklist(Arc::new(store.clone()))
+    .with_watchlist(Arc::new(store.clone()));
+    let mut w = world();
+    // A saved Seerr address without a proxy: the built-in service answers.
+    w.core
+        .settings()
+        .set_string(Key::SeerrUrl, "http://wish.invalid", 1)
+        .unwrap();
+    for u in [w.alice, w.bob, w.root_user] {
+        user_row(&store, u);
+    }
+    let admin = Actor {
+        id: w.root_user,
+        admin: true,
+    };
+    let mut r = RequestRights::default();
+    r.grant(RequestPerm::AUTO_REQUEST);
+    svc.set_rights(&admin, Some(w.bob), &r).unwrap();
+    w.app = w.app.clone().layer(axum::Extension(svc.clone()));
+    (w, svc)
+}
+
+fn call<'a>(m: Method, uri: &str, t: &str, body: Option<Value>) -> crate::common::Req<'a> {
+    let r = get(uri).method(m).token(t);
+    match body {
+        Some(b) => r.json(b),
+        None => r,
+    }
+}
+
+#[tokio::test]
+async fn putting_a_title_on_the_watchlist_requests_it_for_a_user_with_the_right() {
+    let (w, _svc) = rig();
+    let (bob, alice) = (w.login("bob").await, w.login("alice").await);
+    let put = |t: &str, kind: &str, id: i64| {
+        call(
+            Method::PUT,
+            &format!("/requests/watchlist/{kind}/{id}"),
+            t,
+            None,
+        )
+    };
+    let r = w.send(put(&bob, "movie", 603)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
+    let v = r.json();
+    assert_eq!(
+        (v["added"].clone(), v["auto"]["result"].clone()),
+        (json!(true), json!("requested"))
+    );
+    assert_eq!(v["auto"]["request"]["state"], "pending");
+    assert_eq!(v["auto"]["request"]["tmdbId"], 603);
+    // The list shows the title with its request; asking again makes no second request.
+    let r = w.send(put(&bob, "movie", 603)).await;
+    assert_eq!(r.json()["added"], false);
+    let list = w.send(get("/requests/watchlist").token(&bob)).await.json();
+    assert_eq!(list["titles"].as_array().unwrap().len(), 1);
+    assert_eq!(list["titles"][0]["title"], "Title 603");
+    assert_eq!(list["titles"][0]["request"]["state"], "pending");
+    let mine = w.send(get("/requests?mine=true").token(&bob)).await.json();
+    assert_eq!(mine["requests"].as_array().unwrap().len(), 1);
+    // A show: every season but the specials.
+    let v = w.send(put(&bob, "tv", 1399)).await.json();
+    let seasons: Vec<u64> = v["auto"]["request"]["seasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["season"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seasons, [1, 2]);
+    // A plain user: on the list, no request. Lists are private.
+    let v = w.send(put(&alice, "movie", 604)).await.json();
+    assert_eq!(v["auto"]["result"], "off");
+    let list = w
+        .send(get("/requests/watchlist").token(&alice))
+        .await
+        .json();
+    assert_eq!(list["titles"].as_array().unwrap().len(), 1);
+    // Taking a title off the list: once, then 404. Bad ids are 400.
+    let del = |t: &str, id: i64| {
+        call(
+            Method::DELETE,
+            &format!("/requests/watchlist/movie/{id}"),
+            t,
+            None,
+        )
+    };
+    assert_eq!(w.send(del(&alice, 604)).await.status, StatusCode::OK);
+    assert_eq!(w.send(del(&alice, 604)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        w.send(put(&alice, "movie", 0)).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        w.send(put(&alice, "music", 5)).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        w.send(get("/requests/watchlist")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_user_can_opt_out_and_the_blocklist_and_limits_still_hold() {
+    let (w, svc) = rig();
+    let (bob, alice, root) = (
+        w.login("bob").await,
+        w.login("alice").await,
+        w.login("root").await,
+    );
+    let own = |t: &str| get("/requests/auto").token(t);
+    assert_eq!(
+        w.send(own(&bob)).await.json(),
+        json!({"available": true, "enabled": true})
+    );
+    assert_eq!(w.send(own(&alice)).await.json()["available"], false);
+    assert_eq!(
+        w.send(call(
+            Method::PUT,
+            "/requests/auto",
+            &alice,
+            Some(json!({"enabled": false}))
+        ))
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        w.send(call(
+            Method::PUT,
+            "/requests/auto",
+            &bob,
+            Some(json!({"enabled": false, "x": 1}))
+        ))
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let r = w
+        .send(call(
+            Method::PUT,
+            "/requests/auto",
+            &bob,
+            Some(json!({"enabled": false})),
+        ))
+        .await;
+    assert_eq!(r.json(), json!({"available": true, "enabled": false}));
+    let v = w
+        .send(call(Method::PUT, "/requests/watchlist/movie/1", &bob, None))
+        .await
+        .json();
+    assert_eq!(v["auto"]["result"], "off");
+    w.send(call(
+        Method::PUT,
+        "/requests/auto",
+        &bob,
+        Some(json!({"enabled": true})),
+    ))
+    .await;
+    // Blocked: 200 with the reason, the title stays on the list.
+    let admin = Actor {
+        id: w.root_user,
+        admin: true,
+    };
+    svc.block_add(
+        &admin,
+        engine_requests::NewBlock {
+            kind: RequestKind::Movie,
+            tmdb_id: Some(2),
+            tvdb_id: None,
+            title: "Bad".into(),
+            reason: None,
+        },
+    )
+    .unwrap();
+    let v = w
+        .send(call(Method::PUT, "/requests/watchlist/movie/2", &bob, None))
+        .await
+        .json();
+    assert_eq!(v["auto"]["result"], "blocked");
+    // The movie limit: the second title only lands on the list.
+    let rights = json!({"userId": w.bob.to_string(), "rights": {"perm": 32 | 262_144 | 524_288 | 16_384 | 8_388_608, "quotaMovies": 1, "quotaSeries": null, "quotaSeasons": null, "quotaDays": 7}});
+    assert_eq!(
+        w.send(call(
+            Method::PUT,
+            "/admin/request-rights",
+            &root,
+            Some(rights)
+        ))
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let ok = w
+        .send(call(Method::PUT, "/requests/watchlist/movie/3", &bob, None))
+        .await
+        .json();
+    assert_eq!(ok["auto"]["result"], "requested");
+    let v = w
+        .send(call(Method::PUT, "/requests/watchlist/movie/4", &bob, None))
+        .await
+        .json();
+    assert_eq!(v["auto"]["result"], "limit");
+    assert!(v["auto"]["message"].as_str().unwrap().contains("Limit"));
+    let list = w.send(get("/requests/watchlist").token(&bob)).await.json();
+    assert_eq!(list["titles"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn the_rights_sheet_bit_switches_the_auto_request_per_user() {
+    let (w, _svc) = rig();
+    let (alice, root) = (w.login("alice").await, w.login("root").await);
+    let perm = 32 | 262_144 | 524_288 | 16_384 | 8_388_608;
+    let body = json!({"userId": w.alice.to_string(), "rights": {"perm": perm}});
+    assert_eq!(
+        w.send(call(
+            Method::PUT,
+            "/admin/request-rights",
+            &root,
+            Some(body)
+        ))
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let v = w
+        .send(call(
+            Method::PUT,
+            "/requests/watchlist/movie/9",
+            &alice,
+            None,
+        ))
+        .await
+        .json();
+    assert_eq!(v["auto"]["result"], "requested");
+}
+
+#[tokio::test]
+async fn the_show_switches_are_admin_only_and_the_server_enforces_them() {
+    let (w, _svc) = rig();
+    let (alice, root) = (w.login("alice").await, w.login("root").await);
+    let sw = "/admin/request-options";
+    assert_eq!(
+        w.send(get(sw).token(&alice)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        w.send(call(
+            Method::PUT,
+            sw,
+            &alice,
+            Some(json!({"specials": false}))
+        ))
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        w.send(get(sw).token(&root)).await.json(),
+        json!({"partialSeasons": true, "specials": true})
+    );
+    assert_eq!(
+        w.send(call(Method::PUT, sw, &root, Some(json!({"nope": 1}))))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let ask = |seasons: Value| {
+        call(
+            Method::POST,
+            "/requests",
+            &alice,
+            Some(json!({"kind": "tv", "tmdbId": 1399, "seasons": seasons})),
+        )
+    };
+    w.send(call(
+        Method::PUT,
+        sw,
+        &root,
+        Some(json!({"partialSeasons": true, "specials": false})),
+    ))
+    .await;
+    let d = w.send(get("/discover/tv/1399").token(&alice)).await.json();
+    assert_eq!(
+        d["options"],
+        json!({"partialSeasons": true, "specials": false})
+    );
+    let r = w.send(ask(json!([0, 1]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.json());
+    let r = w.send(ask(json!([1]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
+    assert_eq!(r.json()["seasons"].as_array().unwrap().len(), 1);
+    // One list per season: no specials while the option is off; season 1 now carries the request.
+    let d = w.send(get("/discover/tv/1399").token(&alice)).await.json();
+    let rows = d["seasonStatus"].as_array().unwrap();
+    let nums: Vec<u64> = rows.iter().map(|r| r["season"].as_u64().unwrap()).collect();
+    assert_eq!(nums, [1, 2]);
+    assert_ne!(rows[0]["status"], "none", "{rows:?}");
+    assert_eq!(rows[1]["status"], "none");
+    assert_eq!(
+        (rows[1]["episodes"].as_u64(), rows[1]["aired"].as_u64()),
+        (Some(4), Some(4))
+    );
+    assert_eq!(rows[1]["have"], 0);
+    w.send(call(
+        Method::PUT,
+        sw,
+        &root,
+        Some(json!({"partialSeasons": false, "specials": true})),
+    ))
+    .await;
+    let d = w.send(get("/discover/tv/1399").token(&alice)).await.json();
+    assert_eq!(d["options"]["partialSeasons"], false);
+    assert_eq!(
+        d["seasonStatus"].as_array().unwrap().len(),
+        3,
+        "specials are back"
+    );
+    let body = json!({"kind": "tv", "tmdbId": 555, "seasons": [2]});
+    let r = w
+        .send(call(Method::POST, "/requests", &alice, Some(body)))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
+    let n: Vec<u64> = r.json()["seasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["season"].as_u64().unwrap())
+        .collect();
+    assert_eq!(n, [0, 1, 2]);
+}

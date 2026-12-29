@@ -1,0 +1,21 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+# Umbrel's official store pins the image by digest (image: name:tag@sha256:...); that pin is added when the first
+# public image exists.
+version: "3.7"
+services:
+  app_proxy:
+    environment:
+      APP_HOST: swiftly-engine_server_1
+      APP_PORT: 8096
+  server:
+    image: ghcr.io/paulherter/swiftly-engine:beta
+    restart: on-failure
+    stop_grace_period: 30s
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Europe/Berlin
+    volumes:
+      - ${APP_DATA_DIR}/data/config:/config
+      - ${APP_DATA_DIR}/data/cache:/cache
+      - ${UMBREL_ROOT}/data/storage:/media:ro

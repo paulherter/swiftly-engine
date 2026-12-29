@@ -51,6 +51,31 @@ fn strip_brackets(s: &str) -> String {
     out
 }
 
+/// Drops an explicit CRC32 group (`[7620E503]`, `(7620e503)`): eight hex digits in brackets.
+fn strip_crc(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let close = match c[i] {
+            '[' => ']',
+            '(' => ')',
+            _ => '\0',
+        };
+        if close != '\0'
+            && i + 9 < c.len()
+            && c[i + 9] == close
+            && c[i + 1..i + 9].iter().all(char::is_ascii_hexdigit)
+        {
+            i += 10;
+            continue;
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
 fn movie_opts() -> CleanOpts {
     CleanOpts {
         find_year: true,
@@ -63,6 +88,16 @@ pub fn parse_video(path: &RelPath, ctx: &NamingContext) -> ParsedName {
     let Some((file, dirs)) = comps.split_last() else {
         return ParsedName::default();
     };
+    // A DVD folder (`Movie (2010)/VIDEO_TS/VTS_01_1.VOB`) or a Blu-ray folder
+    // (`Movie (2010)/BDMV/STREAM/00001.m2ts`) is one movie named by its parent folder; the file
+    // names inside carry no title.
+    let cut = match dirs {
+        [.., d] if d.eq_ignore_ascii_case("VIDEO_TS") => 1,
+        [.., b, s] if b.eq_ignore_ascii_case("BDMV") && s.eq_ignore_ascii_case("STREAM") => 2,
+        _ => 0,
+    };
+    let video_ts = cut > 0;
+    let dirs = &dirs[..dirs.len() - cut];
     let (stem, ext) = split_ext(file);
     let mut out = ParsedName {
         file_kind: ext.map_or(FileKind::Other, extension_kind),
@@ -72,7 +107,11 @@ pub fn parse_video(path: &RelPath, ctx: &NamingContext) -> ParsedName {
 
     let tags = scan_tags(stem);
     out.provider_ids = tags.ids.clone();
-    let work = collapse(&tags.text);
+    let work = if video_ts {
+        String::new()
+    } else {
+        collapse(&tags.text)
+    };
 
     if ext.is_some_and(|e| e.eq_ignore_ascii_case("disc")) {
         out.file_kind = FileKind::DiscStub;
@@ -91,8 +130,8 @@ pub fn parse_video(path: &RelPath, ctx: &NamingContext) -> ParsedName {
     let tv = matches!(ctx.library, LibraryKind::Shows | LibraryKind::Mixed);
     let dir_extra = dirs.iter().any(|d| crate::extras::dir_is_extras(d));
     let named_trailer = matches!(alnum_key(stem).as_str(), "trailer" | "sample" | "theme");
-    if tv && !dir_extra && !named_trailer && out.stub.is_none() {
-        let chars: Vec<char> = work.chars().collect();
+    if tv && !video_ts && !dir_extra && !named_trailer && out.stub.is_none() {
+        let chars: Vec<char> = collapse(&strip_crc(&work)).chars().collect();
         let lower = lower_chars(&chars);
         let allow = Allow {
             tv: ctx.library == LibraryKind::Shows || season_dir.is_some(),

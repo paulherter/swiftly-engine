@@ -130,17 +130,44 @@ fn sxe(l: &[char]) -> Option<EpMatch> {
         let Some((ep, e1)) = read_digits(l, k, 4) else {
             continue;
         };
+        // Jellyfin: 1920x1080 and 4-digit years are never a season.
+        if bad_season(season) {
+            continue;
+        }
         let (end_ep, end) = chain(l, e1, xmode);
+        let (abs, end) = abs_paren(l, end);
         return Some(EpMatch {
             start: i,
             end,
             season: Some(season),
             episode: Some(ep),
             ep_end: end_ep,
+            abs,
             ..EpMatch::default()
         });
     }
     None
+}
+
+/// Jellyfin's guard: a "season" of 200-1927 or above 2500 is a resolution or a year.
+fn bad_season(season: u32) -> bool {
+    (200..=1927).contains(&season) || season > 2500
+}
+
+/// `Show - S02E05 (105)`: the absolute number in round brackets after S/E.
+fn abs_paren(l: &[char], end: usize) -> (Option<u32>, usize) {
+    let p = skip_spaces(l, end);
+    if l.get(p) != Some(&'(') {
+        return (None, end);
+    }
+    let Some((n, j)) = read_digits(l, p + 1, 4) else {
+        return (None, end);
+    };
+    let year_like = (1900..=crate::text::MAX_YEAR).contains(&n);
+    if l.get(j) != Some(&')') || n == 0 || year_like || matches!(n, 240 | 360 | 480 | 720 | 1080) {
+        return (None, end);
+    }
+    (Some(n), j + 1)
 }
 
 fn ep_word(l: &[char]) -> Option<EpMatch> {
@@ -307,7 +334,9 @@ fn nxm(l: &[char]) -> Option<EpMatch> {
             continue;
         }
         // 1280x720 and friends are resolutions.
-        if season >= 320 && matches!(ep, 240 | 360 | 480 | 540 | 576 | 720 | 1080) {
+        if bad_season(season)
+            || season >= 320 && matches!(ep, 240 | 360 | 480 | 540 | 576 | 720 | 1080)
+        {
             continue;
         }
         let (end_ep, end) = chain(l, e1, true);
@@ -321,6 +350,78 @@ fn nxm(l: &[char]) -> Option<EpMatch> {
         });
     }
     None
+}
+
+/// `Show - OVA 02`, `Show SP03`, `Show - Special 3`, `NCOP1`: season 0.
+/// OVA/OAD/NCOP/NCED may stand without a number; SP and Special need one.
+fn anime_special(l: &[char]) -> Option<EpMatch> {
+    const WORDS: &[(&str, bool)] = &[
+        ("ova", false),
+        ("oad", false),
+        ("ncop", false),
+        ("nced", false),
+        ("special", true),
+        ("sp", true),
+    ];
+    for i in 0..l.len() {
+        if !boundary_before(l, i) {
+            continue;
+        }
+        for (w, need_num) in WORDS {
+            let n = w.chars().count();
+            if slice(l, i, i + n) != *w {
+                continue;
+            }
+            let after = i + n;
+            let num = read_digits(l, skip_seps_no_dash(l, after), 3).filter(|(_, j)| {
+                let j = *j;
+                // `05v2`, then a boundary; `1080p` is not an episode.
+                let mut k = j;
+                if l.get(k) == Some(&'v')
+                    && let Some((_, k2)) = read_digits(l, k + 1, 1)
+                {
+                    k = k2;
+                }
+                boundary_after(l, k)
+            });
+            // `Show - 05 - OVA Origins`: a bare word after a dash number is part of the title.
+            if num.is_none() && !*need_num && dash_number(&l[..i], 1).is_some() {
+                continue;
+            }
+            let (ep, end) = match num {
+                Some((v, j)) => {
+                    let mut e = j;
+                    if l.get(e) == Some(&'v')
+                        && let Some((_, e2)) = read_digits(l, e + 1, 1)
+                    {
+                        e = e2;
+                    }
+                    (Some(v), e)
+                }
+                None if !*need_num && boundary_after(l, after) => (None, after),
+                None => continue,
+            };
+            let mut s = i;
+            while s > 0 && matches!(l[s - 1], ' ' | '-' | '_' | '.') {
+                s -= 1;
+            }
+            return Some(EpMatch {
+                start: s,
+                end,
+                season: Some(0),
+                episode: ep,
+                ..EpMatch::default()
+            });
+        }
+    }
+    None
+}
+
+fn skip_seps_no_dash(l: &[char], mut i: usize) -> usize {
+    while i < l.len() && matches!(l[i], ' ' | '.' | '_') {
+        i += 1;
+    }
+    i
 }
 
 /// `... - 05`, `... - 136[720p]`, `... - 12 (1080p)`.
@@ -359,7 +460,38 @@ fn dash_number(l: &[char], min_name: usize) -> Option<EpMatch> {
     None
 }
 
+/// `05v2 - Title`, `1015 - Title`: a release version or a 4-digit absolute number in front.
+fn leading_versioned(l: &[char]) -> Option<EpMatch> {
+    let (n, mut j) = read_digits(l, 0, 4)?;
+    let four = j == 4;
+    let mut versioned = false;
+    if l.get(j) == Some(&'v')
+        && let Some((_, j2)) = read_digits(l, j + 1, 1)
+    {
+        j = j2;
+        versioned = true;
+    }
+    if !(versioned || four) || slice(l, j, j + 3) != " - " {
+        return None;
+    }
+    if four && (n == 0 || (1900..=crate::text::MAX_YEAR).contains(&n) || n % 100 == 0) {
+        return None;
+    }
+    Some(EpMatch {
+        start: 0,
+        end: j,
+        episode: (!four).then_some(n),
+        abs: four.then_some(n),
+        optimistic: true,
+        leading: true,
+        ..EpMatch::default()
+    })
+}
+
 fn leading_number(l: &[char], allow: Allow) -> Option<EpMatch> {
+    if let Some(m) = leading_versioned(l) {
+        return Some(m);
+    }
     let (n, j) = read_digits(l, 0, 3)?;
     let after = l.get(j).copied();
     match after {
@@ -560,6 +692,9 @@ pub(crate) fn find_episode(l: &[char], has_group: bool, allow: Allow) -> Option<
         return Some(m);
     }
     if allow.tv {
+        if let Some(m) = anime_special(l) {
+            return Some(m);
+        }
         if let Some(m) = season_episode_words(l) {
             return Some(m);
         }

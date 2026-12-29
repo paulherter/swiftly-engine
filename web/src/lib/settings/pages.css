@@ -1,0 +1,284 @@
+/* Shared pieces of the administration pages (loaded by PageHead). Tokens only; the rows themselves live in admin.css. */
+.pg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: var(--size-tap);
+  margin-bottom: var(--space-5);
+}
+
+.pg-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.pg-back {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--size-tap);
+  height: var(--size-tap);
+  margin: 0 calc(-1 * var(--space-3));
+  transition: transform var(--motion-press);
+}
+
+.pg-back:active {
+  transform: scale(0.94);
+}
+
+.pg-head .prim {
+  flex: none;
+  width: auto;
+  height: var(--size-side-row);
+  font-size: var(--type-label);
+}
+
+.prim:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pg-head ~ * .ad-sec.first,
+.pg-head ~ .ad-sec.first {
+  margin-top: 0;
+}
+
+/* waiting rows, as high as the real ones */
+.pg-sk > div {
+  height: 52px;
+  margin-bottom: var(--space-1);
+  border-radius: var(--radius-row);
+  background: var(--color-surface-control);
+}
+
+.pg-sk.two > div {
+  height: 60px;
+}
+
+/* nothing there yet: one quiet line at the height of a row */
+.pg-none {
+  padding: var(--space-4);
+  font-size: var(--type-label);
+  line-height: 1.45;
+  color: var(--color-text-tertiary);
+}
+
+/* state at a glance */
+.ad-chip.warn {
+  background: var(--color-status-warning-quiet);
+  color: var(--color-status-warning);
+}
+
+.ad-chip.good {
+  background: var(--color-accent-quiet);
+  color: var(--color-accent-base);
+}
+
+/* a round action of a row: one size everywhere */
+.ad-btn.ico {
+  width: 34px;
+  padding: 0;
+}
+
+.ad-btn.gap {
+  gap: var(--space-snug);
+}
+
+.pg-check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--icon-size-action);
+  color: var(--color-accent-base);
+}
+
+.pg-edit {
+  padding: var(--space-1) 0;
+  border-radius: var(--radius-small);
+  text-align: left;
+}
+
+/* a form inside a group */
+.pg-rowform {
+  padding: var(--space-4);
+}
+
+.pg-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.pg-msg {
+  flex: 1;
+  margin: 0;
+  font-size: var(--type-label);
+  color: var(--color-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.pg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-3);
+}
+
+.pg-grid label:not(.sfield label) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--type-label);
+  color: var(--color-text-secondary);
+}
+
+.pg-seg {
+  display: flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-control);
+}
+
+.pg-seg button {
+  flex: 1;
+  height: 36px;
+  border-radius: var(--radius-row);
+  text-align: center;
+  font-size: var(--type-label);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.pg-seg button.on {
+  background: var(--color-surface-pressed);
+  color: var(--color-text-primary);
+}
+
+.pg-seg button:disabled:not(.on) {
+  opacity: 0.4;
+}
+
+.pg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.pg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-control);
+  color: var(--color-text-secondary);
+  font-size: var(--type-label);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  transition: transform var(--motion-press), background-color var(--motion-press);
+}
+
+.pg-chip:active {
+  transform: scale(0.97);
+}
+
+.pg-chip.on {
+  background: var(--color-accent-quiet);
+  color: var(--color-accent-base);
+}
+
+/* what stands inside a sheet */
+.pg-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: calc(100dvh - 160px);
+  overflow-y: auto;
+}
+
+.pg-form .sfield select {
+  height: var(--size-field-height);
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-field);
+  background-color: var(--color-surface-control);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 16px;
+  padding-block: 0;
+  padding-left: var(--space-4);
+}
+
+.pg-form .sfield select:focus-visible {
+  outline: 2px solid var(--color-accent-base);
+  outline-offset: -2px;
+}
+
+.pg-form .gbtn.danger {
+  color: var(--color-status-error);
+}
+
+.pg-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--size-tap);
+  font-size: var(--type-row);
+}
+
+.pg-hint {
+  margin: 0;
+  font-size: var(--type-caption);
+  line-height: 1.45;
+  color: var(--color-text-tertiary);
+}
+
+/* a button that is only its icon on a phone (it keeps its aria-label) */
+.pg-slim {
+  display: none;
+}
+
+@media (max-width: 759px) {
+  .ad-btn:has(> .pg-slim, > .pg-wide) {
+    width: var(--size-tap);
+    padding: 0;
+  }
+
+  .pg-slim {
+    display: grid;
+  }
+
+  .pg-wide {
+    display: none;
+  }
+
+  .pg-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pg-head .prim {
+    height: var(--size-tap);
+    font-size: var(--type-label);
+  }
+
+  .pg-chip {
+    min-height: var(--size-tap);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-back,
+  .pg-chip {
+    transition: none;
+  }
+}

@@ -7,6 +7,7 @@
 /web/node_modules/
 /web/.svelte-kit/
 /web/build/
+/web/built/
 /crates/engine-web/dist/
 
 # Local data and secrets
@@ -29,3 +30,17 @@
 **/bindings/
 *.orig
 *.rej
+
+# Test artifacts of fake ffmpeg scripts
+args.txt
+child.pid
+!crates/engine-db/tests/fixtures/golden-v1.db
+/web/tests/.out/
+/web/test-results/
+
+# Relay config, key and data
+*.p8
+/relay/config.php
+/relay/public/home.php
+/relay/data/
+__pycache__/

@@ -1,0 +1,140 @@
+{
+ "client": "swiftly-player-subsonic",
+ "api": "opensubsonic",
+ "note": "The OpenSubsonic calls of Swiftly Player (crate swiftly-subsonic, as of 2026-12-21), as /rest/<name>. The player talks to any Subsonic server; the engine serves them as Navidrome does. Checked by crates/engine-api-opensubsonic/tests/it/player_calls.rs (every name has a handler; the endpoint table and the dispatcher are kept in step by classes.rs).",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/rest/ping"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getOpenSubsonicExtensions"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getMusicFolders"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getArtists"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getArtist"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getArtistInfo2"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getAlbumList2"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getAlbum"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getGenres"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getSongsByGenre"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getRandomSongs"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getSimilarSongs"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getSimilarSongs2"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getTopSongs"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getStarred2"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/search3"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getPlaylists"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getPlaylist"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/createPlaylist"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/updatePlaylist"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/deletePlaylist"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/star"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/unstar"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/scrobble"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getNowPlaying"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getPlayQueue"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/savePlayQueue"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getLyrics"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getLyricsBySongId"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getCoverArt"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/getAvatar"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/stream"
+  },
+  {
+   "method": "GET",
+   "path": "/rest/download"
+  }
+ ]
+}

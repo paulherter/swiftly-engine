@@ -1,0 +1,88 @@
+{
+  "addedAt": 1000000,
+  "childCount": 0,
+  "files": [
+    {
+      "bitrate": 8000000,
+      "container": "matroska,webm",
+      "durationMs": 100000,
+      "id": "00000000000000000000000000001008",
+      "name": "Movie (2020).mkv",
+      "size": 1000,
+      "streams": [
+        {
+          "codec": "h264",
+          "displayTitle": "1080p H264",
+          "frameRate": 23.976,
+          "hdrType": "SDR",
+          "height": 1080,
+          "index": 0,
+          "isDefault": true,
+          "isExternal": false,
+          "isForced": false,
+          "isHearingImpaired": false,
+          "isText": false,
+          "kind": "video",
+          "width": 1920
+        },
+        {
+          "channelLayout": "5.1",
+          "channels": 6,
+          "codec": "eac3",
+          "displayTitle": "eng - EAC3 - 5.1",
+          "index": 1,
+          "isDefault": true,
+          "isExternal": false,
+          "isForced": false,
+          "isHearingImpaired": false,
+          "isText": false,
+          "kind": "audio",
+          "language": "eng"
+        },
+        {
+          "codec": "subrip",
+          "displayTitle": "eng - SUBRIP",
+          "index": 2,
+          "isDefault": false,
+          "isExternal": false,
+          "isForced": false,
+          "isHearingImpaired": false,
+          "isText": true,
+          "kind": "subtitle",
+          "language": "eng"
+        }
+      ]
+    }
+  ],
+  "id": "00000000000000000000000000001007",
+  "image": {
+    "blurhash": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+    "color": "#2a3b4c",
+    "height": 3000,
+    "tag": "t1",
+    "width": 2000
+  },
+  "images": {
+    "primary": {
+      "blurhash": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+      "color": "#2a3b4c",
+      "height": 3000,
+      "tag": "t1",
+      "width": 2000
+    }
+  },
+  "kind": "movie",
+  "libraryId": "00000000000000000000000000001001",
+  "localTrailerCount": 0,
+  "locationType": "FileSystem",
+  "modifiedAt": 1000000,
+  "providerIds": {
+    "Tmdb": "603"
+  },
+  "recursiveItemCount": 0,
+  "rev": 16,
+  "runtimeMs": 100000,
+  "sortTitle": "movie",
+  "title": "Movie",
+  "year": 2020
+}

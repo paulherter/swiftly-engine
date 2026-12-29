@@ -1,0 +1,299 @@
+/* The older music pages: requests and the settings. Tokens only. */
+.mhead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 44px;
+}
+
+.mpills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.mgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-poster-width), 1fr));
+  column-gap: var(--space-4);
+  row-gap: var(--space-6);
+  margin-top: var(--space-6);
+}
+
+.mgrid.round {
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-poster-width), 1fr));
+}
+
+@media (max-width: 759px) {
+  .mgrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--space-3);
+  }
+
+  .mgrid.two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.msk {
+  background: var(--color-surface-raised);
+  border-radius: var(--radius-tile);
+  animation: pulse 1.6s ease-in-out infinite alternate;
+}
+
+.msk.round {
+  border-radius: var(--radius-pill);
+}
+
+.mgenres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mgenres a,
+.mgenres button {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-control);
+  font-size: 14px;
+  font-weight: 500;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: transform var(--motion-press);
+}
+
+.mgenres button {
+  border: 0;
+  color: inherit;
+  font-family: var(--font-family);
+  cursor: pointer;
+}
+
+.mgenres button[aria-pressed='true'] {
+  background: var(--color-accent-quiet);
+  color: var(--color-accent-base);
+}
+
+.mgenres a:active,
+.mgenres button:active {
+  transform: scale(0.97);
+}
+
+.msec h2 {
+  margin: 0 0 var(--space-3);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.48px;
+}
+
+/* album and artist head */
+.ahead {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-6);
+}
+
+.ahead .cover {
+  flex: none;
+  width: var(--size-music-album-art);
+}
+
+/* The shadow follows the picture's own shape: a round artist portrait casts a round one, not a square box. */
+.ahead .cover :global(.cv) {
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-float);
+}
+
+.ahead .cover :global(.cv.round) {
+  border-radius: var(--radius-pill);
+}
+
+.ahead .who {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ahead .eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+
+.ahead h1 {
+  margin: 0;
+  font-size: var(--type-page-title);
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ahead .by {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-accent-base);
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 44 px tap height around a 20 px line, without moving the layout */
+  padding-block: var(--space-3);
+  margin-block: calc(-1 * var(--space-3));
+}
+
+.ahead .facts {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.mbtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.mbtns .big {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--size-action);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-button);
+  background: var(--color-primary-fill);
+  color: var(--color-text-on-primary);
+  font-size: 15px;
+  font-weight: 600;
+  transition: transform var(--motion-press);
+}
+
+.mbtns .big.second {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+.mbtns .sq {
+  display: grid;
+  place-items: center;
+  width: var(--size-action);
+  height: var(--size-action);
+  border-radius: var(--radius-button);
+  background: var(--color-surface-raised);
+  transition: transform var(--motion-press);
+}
+
+.mbtns .sq.on {
+  color: var(--color-accent-base);
+}
+
+.mbtns .big:active,
+.mbtns .sq:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mbtns .big:hover {
+    background: var(--color-primary-hover);
+  }
+
+  .mbtns .big.second:hover,
+  .mbtns .sq:hover {
+    background: var(--color-surface-pressed);
+  }
+}
+
+.mover {
+  max-width: var(--size-overview-width);
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 759px) {
+  .ahead {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: var(--space-4);
+  }
+
+  .ahead .cover {
+    width: min(var(--size-music-album-art-phone), 100%);
+  }
+
+  .ahead .who {
+    align-items: center;
+    width: 100%;
+  }
+
+  .ahead .by {
+    align-self: center;
+  }
+
+  .ahead h1 {
+    font-size: 28px;
+  }
+
+  .mbtns {
+    width: 100%;
+    /* wraps only when the buttons do not fit (admin row at 320 px), never scrolls the page sideways */
+    flex-wrap: wrap;
+  }
+
+  .mbtns .big {
+    flex: 1;
+    padding: 0 var(--space-3);
+  }
+}
+
+/* the two-way switch on Anfragen (Filme & Serien | Musik) */
+.mseg {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: var(--space-hair);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-control);
+}
+
+.mseg button {
+  height: 32px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  transition: background var(--motion-press), color var(--motion-press);
+}
+
+.mseg button[aria-pressed='true'] {
+  background: var(--color-surface-pressed);
+  color: var(--color-text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mbtns .big:active,
+  .mbtns .sq:active,
+  .mgenres a:active,
+  .mgenres button:active {
+    transform: none;
+  }
+}

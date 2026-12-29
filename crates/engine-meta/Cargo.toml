@@ -1,0 +1,30 @@
+[package]
+name = "engine-meta"
+description = "Metadata: NFO reader, local images, TMDB client, matcher and the metadata job"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-domain.workspace = true
+engine-images.workspace = true
+swiftly-net.workspace = true
+swiftly-naming = { path = "../swiftly-naming" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+quick-xml = "0.42"
+engine-requests = { path = "../engine-requests" }
+
+[dev-dependencies]
+engine-db = { path = "../engine-db", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

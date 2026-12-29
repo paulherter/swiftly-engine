@@ -1,0 +1,47 @@
+//! Media requests ("Anfragen", ARCHITECTURE.md 2.9, M7): Radarr/Sonarr v3 clients, the request
+//! use cases and the availability check against our own library. The state machine itself is
+//! `engine_domain::requests::transition`.
+
+pub mod arr;
+mod brought;
+pub mod crypto;
+pub mod discover;
+pub mod lidarr;
+pub mod matcher;
+pub mod music;
+pub mod net;
+pub mod prowlarr;
+pub mod rating;
+pub mod sabnzbd;
+mod service;
+pub mod slskd;
+
+pub use arr::{
+    AddMovie, AddSeries, ArrApi, ArrConnector, ArrError, ArrStatus, HttpConnector, Named,
+    QueueItem, RadarrClient, RootFolder, SonarrClient,
+};
+pub use brought::{came_from_seerr, seerr_id};
+pub use discover::DiscoverSource;
+pub use lidarr::{HttpLidarrConnector, LidarrApi, LidarrClient, LidarrConnector};
+pub use music::{
+    ImportTrigger, LidarrInput, LidarrProbe, LidarrProbeInput, LidarrRun, LidarrView,
+    MusicRequests, MusicRequestsConfig, NewMusicRequest, QuarantineView, SlskdInput, SlskdProbe,
+    SlskdProbeInput, SlskdRun, SlskdView, UsenetInput, UsenetProbe, UsenetProbeInput, UsenetRun,
+    UsenetView, WantedView, manages_music,
+};
+pub use prowlarr::{HttpProwlarrConnector, ProwlarrApi, ProwlarrClient, ProwlarrConnector};
+pub use rating::certification_of;
+pub use sabnzbd::{HttpSabConnector, SabApi, SabClient, SabConnector};
+pub use service::file_delete::{Doomed, Quiet};
+pub use service::{
+    ASKS_PER_MINUTE, Actor, ApproveOverrides, ArrInput, ArrOptions, ArrView, AutoOutcome,
+    AutoRequestView, CALLS_PER_MINUTE, CREATES_PER_WINDOW, CleanupDue, CleanupRun, CollectionInfo,
+    CollectionPage, DeleteCode, DiscoverSettings, EditRequest, EditRequestNumbers, Found,
+    FoundPerson, Gone, IssueQuery, IssueView, ItemStatus, Left, Listed, MAX_RULES, Marked,
+    NewBlock, NewIssue, NewRequest, OverrideRule, POSTERS_PER_MINUTE, PartView, PersonInfo,
+    PersonPage, QuotaView, RELEASED, Refusal, Released, Removed, Requests, RequestsConfig, RowItem,
+    RowKind, Said, Sight, Slider, Stay, TitleDeleted, TitleFileKind, TitlePreview, TitleStatus,
+    TmdbStats, WatchAdded, WatchView, Watching, check_overrides, mask_key, status_of,
+    validate_sliders,
+};
+pub use slskd::{HttpSlskdConnector, SlskdApi, SlskdClient, SlskdConnector};

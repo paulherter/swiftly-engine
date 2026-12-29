@@ -1,0 +1,397 @@
+{
+ "_about": "Rules of check.py for this project. `find` is a regular expression per line; the first group is the raw value when `token` is set.",
+ "scan": [
+  "^web/src/.*\\.(?:svelte|css|ts)$",
+  "^crates/[^/]+/src/.*\\.rs$"
+ ],
+ "skip": [
+  "generated",
+  "\\.test\\.ts$",
+  "^crates/engine-(?:testkit|bench)/",
+  "/tests?/",
+  "/(?:tests|mock|fake)\\.rs$"
+ ],
+ "allow": [
+  "design: allow",
+  "lint-security: allow"
+ ],
+ "tokens": [
+  {
+   "language": "css",
+   "file": "web/src/lib/tokens.generated.css",
+   "spelling": "var({name})",
+   "patterns": {
+    "color": "^\\s*(--color-(?!genre|heart)[\\w-]+): #([0-9A-Fa-f]{6});",
+    "space": "^ {4}(--p-\\d+): (\\d+)px;",
+    "font": "^ {4}(--p-\\d+): (\\d+)px;",
+    "radius": "^ {4}(--r-[a-z-]+): ([\\d.]+)px;"
+   }
+  },
+  {
+   "language": "svelte",
+   "file": "web/src/lib/tokens.generated.css",
+   "spelling": "var({name})",
+   "patterns": {
+    "color": "^\\s*(--color-(?!genre|heart)[\\w-]+): #([0-9A-Fa-f]{6});",
+    "space": "^ {4}(--p-\\d+): (\\d+)px;",
+    "font": "^ {4}(--p-\\d+): (\\d+)px;",
+    "radius": "^ {4}(--r-[a-z-]+): ([\\d.]+)px;"
+   }
+  },
+  {
+   "language": "js",
+   "file": "web/src/lib/tokens.generated.css",
+   "spelling": "var({name})",
+   "patterns": {
+    "color": "^\\s*(--color-(?!genre|heart)[\\w-]+): #([0-9A-Fa-f]{6});"
+   }
+  }
+ ],
+ "rules": [
+  {
+   "id": "color",
+   "language": "css",
+   "find": ":[^;{]*?(?<!&)#[0-9A-Fa-f]{3,8}\\b",
+   "say": "Take a color by its job: var(--color-…). All names: web/src/lib/tokens.generated.css.",
+   "token": "color"
+  },
+  {
+   "id": "color",
+   "language": "svelte",
+   "find": ":[^;{]*?(?<!&)#[0-9A-Fa-f]{3,8}\\b",
+   "say": "Take a color by its job: var(--color-…). All names: web/src/lib/tokens.generated.css.",
+   "token": "color"
+  },
+  {
+   "id": "color",
+   "language": "css",
+   "find": "\\b(?:rgba?|hsla?|oklch|oklab)\\(\\s*[\\d.]",
+   "say": "Take a color by its job: var(--color-…), or a step of white or black: var(--white-10), var(--black-28).",
+   "unless": "mask"
+  },
+  {
+   "id": "color",
+   "language": "svelte",
+   "find": "\\b(?:rgba?|hsla?|oklch|oklab)\\(\\s*[\\d.]",
+   "say": "Take a color by its job: var(--color-…), or a step of white or black: var(--white-10), var(--black-28).",
+   "unless": "mask"
+  },
+  {
+   "id": "radius",
+   "language": "css",
+   "find": "radius\\s*:[^;]*?(?<![\\w.-])([1-9][\\d.]*)px\\b",
+   "say": "Take the corner from var(--r-s) 8, var(--r-l) 16 or var(--r-area) 24.",
+   "token": "radius"
+  },
+  {
+   "id": "radius",
+   "language": "svelte",
+   "find": "radius\\s*:[^;]*?(?<![\\w.-])([1-9][\\d.]*)px\\b",
+   "say": "Take the corner from var(--r-s) 8, var(--r-l) 16 or var(--r-area) 24.",
+   "token": "radius"
+  },
+  {
+   "id": "space",
+   "language": "css",
+   "find": "(?:^|[\\s;{\\\"'])(?:padding|margin|gap|row-gap|column-gap|inset)(?:-[a-z]+)*\\s*:[^;]*?(?<![\\w.-])-?([1-9][\\d.]*)px\\b",
+   "say": "Take a distance: var(--p-N), N points of the design.",
+   "token": "space"
+  },
+  {
+   "id": "space",
+   "language": "svelte",
+   "find": "(?:^|[\\s;{\\\"'])(?:padding|margin|gap|row-gap|column-gap|inset)(?:-[a-z]+)*\\s*:[^;]*?(?<![\\w.-])-?([1-9][\\d.]*)px\\b",
+   "say": "Take a distance: var(--p-N), N points of the design.",
+   "token": "space"
+  },
+  {
+   "id": "size",
+   "language": "css",
+   "find": "(?:^|[\\s;{\\\"'])(?:min-|max-)?(?:width|height|inline-size|block-size)\\s*:[^;]*?(?<![\\w.-])([3-9]|\\d\\d[\\d.]*|[3-9]\\.\\d+)px\\b",
+   "say": "Take a size: var(--p-N), N points of the design.",
+   "token": "space",
+   "unless": "@media|matchMedia"
+  },
+  {
+   "id": "size",
+   "language": "svelte",
+   "find": "(?:^|[\\s;{\\\"'])(?:min-|max-)?(?:width|height|inline-size|block-size)\\s*:[^;]*?(?<![\\w.-])([3-9]|\\d\\d[\\d.]*|[3-9]\\.\\d+)px\\b",
+   "say": "Take a size: var(--p-N), N points of the design.",
+   "token": "space",
+   "unless": "@media|matchMedia"
+  },
+  {
+   "id": "font",
+   "language": "css",
+   "find": "\\bfont(?:-size)?\\s*:[^;]*?(?<![\\w.-])([1-9][\\d.]*)px\\b",
+   "say": "Take the size of the text from var(--p-N); see the type table in DESIGN.md.",
+   "token": "font"
+  },
+  {
+   "id": "font",
+   "language": "svelte",
+   "find": "\\bfont(?:-size)?\\s*:[^;]*?(?<![\\w.-])([1-9][\\d.]*)px\\b",
+   "say": "Take the size of the text from var(--p-N); see the type table in DESIGN.md.",
+   "token": "font"
+  },
+  {
+   "id": "font-family",
+   "language": "css",
+   "find": "font-family\\s*:(?!\\s*(?:var\\(|inherit))",
+   "say": "One typeface: var(--font-family).",
+   "not_in": [
+    "^web/src/app\\.css$"
+   ]
+  },
+  {
+   "id": "font-family",
+   "language": "svelte",
+   "find": "font-family\\s*:(?!\\s*(?:var\\(|inherit))",
+   "say": "One typeface: var(--font-family).",
+   "not_in": [
+    "^web/src/app\\.css$"
+   ]
+  },
+  {
+   "id": "shadow",
+   "language": "css",
+   "find": "(?:box|text)-shadow\\s*:(?!\\s*(?:none|var\\(|inherit))|drop-shadow\\(",
+   "say": "No shadow. Something higher takes the next lighter surface."
+  },
+  {
+   "id": "shadow",
+   "language": "svelte",
+   "find": "(?:box|text)-shadow\\s*:(?!\\s*(?:none|var\\(|inherit))|drop-shadow\\(",
+   "say": "No shadow. Something higher takes the next lighter surface."
+  },
+  {
+   "id": "glass",
+   "language": "css",
+   "find": "backdrop-filter\\s*:(?!\\s*none)",
+   "say": "Glass comes from the class s-glass or from a component. A test allows the blur only in a few files.",
+   "not_in": [
+    "^web/src/lib/parts/parts\\.css$",
+    "^web/src/lib/ui/Topbar\\.svelte$",
+    "^web/src/lib/player/"
+   ]
+  },
+  {
+   "id": "glass",
+   "language": "svelte",
+   "find": "backdrop-filter\\s*:(?!\\s*none)",
+   "say": "Glass comes from the class s-glass or from a component. A test allows the blur only in a few files.",
+   "not_in": [
+    "^web/src/lib/parts/parts\\.css$",
+    "^web/src/lib/ui/Topbar\\.svelte$",
+    "^web/src/lib/player/"
+   ]
+  },
+  {
+   "id": "motion",
+   "language": "css",
+   "find": "\\b(?:transition|animation)(?:-duration|-delay)?\\s*:[^;]*?(?<![\\w.-])(?!0m?s\\b)(?:\\d+\\.)?\\.?\\d+m?s\\b|cubic-bezier\\(|\\btransition\\s*:\\s*all\\b",
+   "say": "Name the motion instead of typing it: var(--motion-fade), var(--motion-page) … (see the motion skill)."
+  },
+  {
+   "id": "motion",
+   "language": "svelte",
+   "find": "\\b(?:transition|animation)(?:-duration|-delay)?\\s*:[^;]*?(?<![\\w.-])(?!0m?s\\b)(?:\\d+\\.)?\\.?\\d+m?s\\b|cubic-bezier\\(|\\btransition\\s*:\\s*all\\b",
+   "say": "Name the motion instead of typing it: var(--motion-fade), var(--motion-page) … (see the motion skill)."
+  },
+  {
+   "id": "breakpoint",
+   "language": "css",
+   "find": "@(?:media|container)[^{]*?width\\s*[:<>=]+\\s*(?!760px|759px)\\d",
+   "say": "There is one step: 760 and wider is the wide window, below it the phone."
+  },
+  {
+   "id": "breakpoint",
+   "language": "svelte",
+   "find": "@(?:media|container)[^{]*?width\\s*[:<>=]+\\s*(?!760px|759px)\\d",
+   "say": "There is one step: 760 and wider is the wide window, below it the phone."
+  },
+  {
+   "id": "motion",
+   "language": "svelte",
+   "find": "\\s(?:transition|in|out|animate):(?:fade|fly|slide|scale|blur|draw|flip)\\b",
+   "say": "Use the classes and tokens the shared parts use, or motion() from web/src/lib/parts/motion.ts."
+  },
+  {
+   "id": "control",
+   "language": "svelte",
+   "find": "<(?:select|progress|details|dialog|meter)\\b|<input\\b[^>]*type=[\\\"']?(?:checkbox|radio|range|color|date)\\b",
+   "say": "This is the control of the browser. Use the shared part: Cell with a switch, Choice, Row, Slide, Sheet. All parts: COMPONENTS.md.",
+   "not_in": [
+    "^web/src/lib/parts/"
+   ]
+  },
+  {
+   "id": "icon",
+   "language": "svelte",
+   "find": "<svg\\b",
+   "say": "Use the icons of the app: <Sign n=\"…\" />.",
+   "not_in": [
+    "^web/src/lib/parts/Sign\\.svelte$",
+    "^web/src/lib/ui/Icon\\.svelte$"
+   ]
+  },
+  {
+   "id": "explain",
+   "language": "svelte",
+   "find": "<Cells\\b[^>]*\\bfoot=",
+   "say": "No text that explains a row. Give the row a title that needs none; keep this line only for a fact the person has to know."
+  },
+  {
+   "id": "text-raw",
+   "language": "svelte",
+   "find": "<(?!style|script)[a-zA-Z][^<>]*>\\s*[A-ZÄÖÜ][^<>{}]*[a-zäöüß]{2}[^<>{}]*<|\\s(?:title|label|placeholder|aria-label|alt|sub|text|name)=\\\"[A-ZÄÖÜ][^\\\"{]*[a-zäöüß]{2}",
+   "say": "A text on screen goes through t('…'), with its English line in web/src/lib/i18n/."
+  },
+  {
+   "id": "own-dialog",
+   "language": "svelte",
+   "find": "(?<![\\w.])(?:window\\.)?(?:alert|confirm|prompt)\\(\\s*(?:['\\\"`]|t\\()",
+   "say": "Use ask() or toast(); the dialog of the browser is not ours."
+  },
+  {
+   "id": "own-dialog",
+   "language": "js",
+   "find": "(?<![\\w.])(?:window\\.)?(?:alert|confirm|prompt)\\(\\s*(?:['\\\"`]|t\\()",
+   "say": "Use ask() or toast(); the dialog of the browser is not ours."
+  },
+  {
+   "id": "motion",
+   "language": "svelte",
+   "find": "\\bduration:\\s*[1-9]|\\beasing:\\s*['\\\"]",
+   "say": "Name the motion instead of typing it: motion('page') from web/src/lib/parts/motion.ts."
+  },
+  {
+   "id": "motion",
+   "language": "js",
+   "find": "\\bduration:\\s*[1-9]|\\beasing:\\s*['\\\"]",
+   "say": "Name the motion instead of typing it: motion('page') from web/src/lib/parts/motion.ts."
+  },
+  {
+   "id": "color",
+   "language": "js",
+   "find": "['\\\"`]#[0-9A-Fa-f]{6}\\b",
+   "say": "Take the color in the style sheet: var(--color-…).",
+   "token": "color"
+  },
+  {
+   "id": "left-over",
+   "language": "rust",
+   "find": "\\b(?:todo|unimplemented|dbg)!",
+   "say": "Finish it, or return an error. The server must not stop because of one request; clippy refuses this and unwrap() too."
+  },
+  {
+   "id": "print",
+   "language": "rust",
+   "find": "(?<!\\w)e?println!",
+   "say": "Write to the log with tracing.",
+   "not_in": [
+    "^crates/engine-server/src/(?:main|cli)\\.rs$",
+    "/src/bin/",
+    "^crates/engine-update/"
+   ]
+  },
+  {
+   "id": "outside",
+   "language": "rust",
+   "find": "\\\"https?://(?!localhost|127\\.|\\[::1\\]|example\\.|www\\.w3\\.org|schemas\\.)[a-z0-9.-]+\\.[a-z]{2,}",
+   "say": "A new address outside the person's network needs an issue first, and a line in \"What the server connects to\" in README.md."
+  }
+ ],
+ "also": {
+  "components": [
+   "scripts/contribute/components.py",
+   "--check"
+  ],
+  "test files": [
+   "scripts/check-test-mods.py"
+  ]
+ },
+ "guide": {
+  "pages": [
+   "docs/contributing/START.md",
+   "DESIGN.md",
+   "COMPONENTS.md",
+   "CONTRIBUTING.md",
+   "README.md"
+  ],
+  "roots": [
+   "web/",
+   "crates/engine-",
+   "crates/swiftly-proto",
+   "crates/swiftly-naming",
+   "docs/",
+   "scripts/",
+   "deploy/",
+   "tests/",
+   "design/",
+   "relay/",
+   ".github/",
+   ".agents/",
+   "references/"
+  ],
+  "made": [
+   "web/node_modules",
+   "web/build",
+   "crates/engine-web/dist"
+  ]
+ },
+ "next": [
+  {
+   "files": "^design/tokens\\.json$",
+   "in": "web",
+   "test": [
+    "npm run tokens"
+   ]
+  },
+  {
+   "files": "^web/|^design/tokens\\.json$",
+   "in": "web",
+   "test": [
+    "npm run check",
+    "npm run build"
+   ],
+   "look": [
+    "./dev web"
+   ]
+  },
+  {
+   "files": "^crates/((?:engine|swiftly)-[a-z-]+)/.*\\.(?:rs|sql|toml)$",
+   "test": [
+    "cargo test -p {0}",
+    "cargo clippy -p {0} --all-targets -- -D warnings"
+   ],
+   "look": [
+    "./dev run"
+   ]
+  },
+  {
+   "files": "^crates/.*\\.rs$",
+   "test": [
+    "bash scripts/lint-security.sh"
+   ]
+  },
+  {
+   "files": "^crates/(?:engine-(?:core|api-swiftly|db|domain)|swiftly-proto)/.*\\.rs$",
+   "test": [
+    "cargo test -p engine-api-swiftly --test it"
+   ]
+  },
+  {
+   "files": "^crates/.*/Cargo\\.toml$|^Cargo\\.(?:toml|lock)$",
+   "test": [
+    "cargo test -p engine-testkit --test it dependency_rules"
+   ]
+  },
+  {
+   "files": "^docs/compose/|^deploy/",
+   "test": [
+    "python3 scripts/gen-templates.py --check"
+   ]
+  }
+ ]
+}

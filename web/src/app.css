@@ -1,0 +1,989 @@
+@import '@fontsource-variable/onest';
+@import './lib/tokens.generated.css';
+@import './lib/parts/parts.css';
+@import './lib/parts/music.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* The phone draws the app at its own size, a wide window at the Mac app's 0.88 (the values in design/tokens.json). */
+@media (max-width: 759px) {
+  :root {
+    --space-page: var(--space-page-phone);
+    --space-tile: var(--space-tile-phone);
+    --space-rail: var(--space-rail-phone);
+    --radius-tile: var(--radius-tile-phone);
+    --radius-wide: var(--radius-wide-phone);
+    --radius-corner: var(--radius-corner-phone);
+    --radius-sheet: var(--radius-sheet-phone);
+    --size-topbar: var(--size-topbar-phone);
+    --size-avatar: var(--size-avatar-phone);
+    --size-circle: var(--size-circle-phone);
+    --size-play-height: var(--size-play-height-phone);
+    --size-action-height: var(--size-action-height-phone);
+    --size-poster-width: var(--size-tile-phone-width);
+    --size-tile-height: var(--size-tile-phone-height);
+    --size-ep-width: var(--size-ep-phone-width);
+    --size-ep-height: var(--size-ep-phone-height);
+    --type-page-title: var(--type-page-title-phone);
+    --type-title: var(--type-title-phone);
+    --type-rail: var(--type-rail-phone);
+    --type-body: var(--type-body-phone);
+    --type-label: var(--type-label-phone);
+    --type-row: var(--type-row-phone);
+    --type-caption: var(--type-caption-phone);
+    --type-meta: var(--type-meta-phone);
+    --type-button: var(--type-button-phone);
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--color-surface-base);
+  color: var(--color-text-primary);
+  font-family: var(--font-family);
+  font-size: var(--p-15);
+  letter-spacing: 0.12px;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  min-height: 100dvh;
+  overflow-wrap: break-word;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 2px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Icon.svelte sets --icon (its size) and the stroke itself. */
+.icon {
+  width: var(--icon, 20px);
+  height: var(--icon, 20px);
+  flex: none;
+  stroke-width: 1.9;
+}
+
+/* pages */
+.page {
+  position: relative;
+  isolation: isolate; /* the light lies behind everything of the page */
+  min-height: 100dvh;
+}
+
+/* The side bar stands beside every page of the frame; a phone has the tab bar instead. */
+@media (min-width: 760px) {
+  .page.framed {
+    padding-left: var(--side-w, 0);
+  }
+}
+
+/* A page settles from its upper edge (routes/+layout.svelte). */
+.stand {
+  transform-origin: 50% 0;
+}
+
+/* A page that is built anew behind the settings: not seen before it is whole. */
+.stand.coming {
+  position: absolute;
+  inset: 0 0 auto;
+  padding: inherit;
+  visibility: hidden;
+}
+
+/* The wide picture of a title runs to the upper right corner: that corner stands still, or a gap would show along it. */
+.stand:has(> .det > .art) {
+  transform-origin: 100% 0;
+}
+
+.content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-rail);
+  padding: 0 var(--space-page) calc(var(--space-8) * 2);
+}
+
+.pad-top {
+  padding-top: calc(var(--p-91) + env(safe-area-inset-top));
+}
+
+/* A page whose own name or chips come first. */
+@media (min-width: 760px) {
+  .pad-top.titled {
+    padding-top: var(--p-80);
+  }
+}
+
+@media (max-width: 759px) {
+  /* The bar holds the switch, the bell and the profile; the page's own title comes below it. */
+  .pad-top {
+    padding-top: calc(var(--size-topbar) + var(--p-20) + env(safe-area-inset-top));
+  }
+}
+
+/* hero */
+.hero {
+  position: relative;
+  z-index: 1;
+  height: var(--size-hero-height);
+  overflow: hidden;
+}
+
+.head {
+  position: absolute;
+  left: var(--space-page);
+  bottom: 56px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: var(--size-head-width);
+  max-width: calc(100% - 2 * var(--space-page));
+}
+
+.eyebrow {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+  margin-bottom: var(--space-3);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--type-title);
+  line-height: 1.21;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  text-wrap: balance;
+  max-width: 100%;
+}
+
+.meta {
+  margin-top: var(--space-1);
+  font-size: var(--type-meta);
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+}
+
+.prim {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--size-play-height);
+  width: var(--size-hero-play-width);
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-corner);
+  background: var(--color-primary-fill);
+  color: var(--color-text-on-primary);
+  font-size: var(--type-button);
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    transform var(--motion-press),
+    background-color var(--motion-press);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prim:hover {
+    background: var(--color-primary-hover);
+  }
+}
+
+.prim:active {
+  background: var(--color-primary-pressed);
+  transform: scale(0.97);
+}
+
+.prim[aria-disabled='true'] {
+  opacity: 0.75;
+  cursor: default;
+  transform: none;
+}
+
+/* The place in the film, inside the button (Player: PrimaryButton with Track and Progress). */
+.prim .pp {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--color-overlay-play-track);
+}
+
+.prim .pp i {
+  display: block;
+  height: 100%;
+  background: var(--color-accent-base);
+  transform-origin: 0 0;
+}
+
+.acts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  width: var(--size-hero-play-width);
+  max-width: 100%;
+}
+
+.acts.below {
+  margin-top: var(--space-3);
+}
+
+.overview {
+  margin: var(--space-block) 0 0;
+  width: 620px;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* rails and tiles: RailHeader.swift, Tile.swift, in the points of the Mac app */
+.rail {
+  min-width: 0;
+}
+
+.rail-head {
+  display: flex;
+  align-items: center;
+  gap: 0 var(--p-8);
+  min-height: var(--p-28);
+}
+
+.rail-head h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--p-20);
+  font-weight: 600;
+  line-height: var(--p-24);
+  letter-spacing: -0.06px;
+}
+
+/* beside a long library name the title stays whole, the name gives way */
+.rail-head h2:has(+ .hint) {
+  flex: none;
+  max-width: 100%;
+}
+
+/* a title that leads somewhere */
+.rail-head h2 a {
+  display: flex;
+  align-items: center;
+  gap: var(--p-6);
+}
+
+.railsub {
+  margin: 0;
+  padding-top: var(--p-2);
+  font-size: var(--p-13);
+  line-height: var(--p-16);
+  color: var(--color-text-tertiary);
+}
+
+.rail-head .hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--p-13);
+  color: var(--color-text-tertiary);
+}
+
+/* A phone has no room for the hint beside the title: it goes under it instead of squeezing it into two lines. */
+@media (max-width: 759px) {
+  .rail-head {
+    flex-wrap: wrap;
+  }
+
+  .rail-head .hint {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+
+.rail-head .more {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--p-4);
+}
+
+/* "Alle" at the end of a row */
+.rail-head .all {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--p-4);
+  height: var(--p-44);
+  margin: calc(-1 * var(--p-8)) 0 calc(-1 * var(--p-8)) var(--p-8);
+  font-size: var(--p-15);
+  color: var(--color-text-tertiary);
+  transition: color var(--time-quick);
+}
+
+/* A mouse without a wheel to the side needs the arrows: they show while it is over the row. A finger swipes. */
+.rail-head .arrow {
+  display: grid;
+  place-items: center;
+  width: var(--p-28);
+  height: var(--p-28);
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity var(--time-quick);
+}
+
+.rail-head .arrow:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rail-head .all:hover {
+    color: var(--color-text-primary);
+  }
+
+  .rail:hover .rail-head .arrow {
+    opacity: 1;
+  }
+
+  .rail:hover .rail-head .arrow:disabled {
+    opacity: 0.35;
+  }
+
+  a.tile:hover .pic {
+    transform: scale(1.025);
+  }
+}
+
+@media (hover: none), (max-width: 759px) {
+  .rail-head .arrow {
+    display: none;
+  }
+}
+
+/* The padding gives a tile that grows under the mouse its room: a scroll box clips on both axes. */
+.track {
+  display: flex;
+  gap: var(--p-12);
+  margin: 0 calc(-1 * var(--page-x)) calc(-1 * var(--p-8));
+  padding: var(--p-12) var(--page-x) var(--p-8);
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--page-x);
+  scrollbar-width: none;
+}
+
+.track::-webkit-scrollbar {
+  display: none;
+}
+
+.track > * {
+  flex: none;
+  width: var(--p-172);
+}
+
+.track.land > * {
+  width: var(--p-341);
+}
+
+.track.small > * {
+  width: var(--p-116);
+}
+
+.track.extra > * {
+  width: var(--p-210);
+}
+
+.track.folks > * {
+  width: var(--p-88);
+}
+
+@media (max-width: 759px) {
+  .track > * {
+    width: var(--p-116);
+  }
+
+  .track.land > * {
+    width: var(--p-300);
+  }
+
+  .track.extra > * {
+    width: var(--p-210);
+  }
+
+  .track.folks > * {
+    width: var(--p-88);
+  }
+}
+
+.tile {
+  display: block;
+  min-width: 0;
+  transition: transform var(--time-press) var(--ease-spring);
+  -webkit-touch-callout: none;
+}
+
+a.tile:active {
+  transform: scale(0.97);
+  transition-duration: 0s;
+}
+
+.pic {
+  --r: var(--r-l);
+
+  position: relative;
+  display: block;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  background: var(--color-surface-control);
+  transition: transform var(--time-standard) var(--ease-spring);
+}
+
+/* the pictures that have no smooth corner of their own */
+.pic:not(.s-c) {
+  border-radius: var(--r);
+}
+
+.pic.land {
+  --r: var(--r-l);
+
+  aspect-ratio: 300 / 169;
+}
+
+.pic.land.ex {
+  --r: var(--r-l);
+}
+
+.pic img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* The surface stays while the picture loads, then the picture fades in. */
+  opacity: 0;
+  transition: opacity var(--time-standard);
+}
+
+.pic img.loaded {
+  opacity: 1;
+}
+
+.pic .name {
+  position: absolute;
+  inset: auto var(--p-10) var(--p-10);
+  font-size: var(--p-15);
+  font-weight: 600;
+  line-height: var(--p-18);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* No picture: a film or tv sign in the middle, never the title. */
+.pic .none {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-tertiary);
+}
+
+.pic .bar {
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--p-4);
+  background: var(--white-28);
+}
+
+.bar i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--color-accent-base);
+  transform-origin: 0 50%;
+}
+
+/* The sign in the corner of a tile: watched, or where a request stands. */
+.s-badge {
+  --r: var(--r-s);
+  --s: var(--p-14);
+
+  position: absolute;
+  top: var(--p-6);
+  right: var(--p-6);
+  display: flex;
+  align-items: center;
+  gap: var(--p-5);
+  height: var(--p-22);
+  padding: 0 var(--p-7);
+  background: var(--base-72);
+  font-size: var(--p-13);
+  font-weight: 600;
+  line-height: var(--p-16);
+  letter-spacing: 0;
+  color: var(--color-text-on-glass);
+}
+
+.s-badge i {
+  width: var(--p-6);
+  height: var(--p-6);
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+.tile .tt {
+  display: block;
+  margin-top: var(--p-8);
+  font-size: var(--p-13);
+  line-height: var(--p-16);
+  letter-spacing: 0.11px;
+}
+
+.tile .tt > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
+.tile .tt > * + * {
+  margin-top: var(--p-2);
+  color: var(--color-text-tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a.tile:active,
+  a.tile:hover .pic {
+    transform: none;
+  }
+}
+
+/* library */
+.libhead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--p-38);
+}
+
+.libtitle {
+  margin: 0;
+  font-size: var(--p-33);
+  line-height: var(--p-38);
+  font-weight: 700;
+  letter-spacing: -0.48px;
+}
+
+/* The home page shows no name of its own, it only says it. */
+.libtitle.home {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
+.libcount {
+  margin-left: auto;
+  font-size: var(--type-label);
+  color: var(--color-text-tertiary);
+}
+
+.s-chips > .libcount {
+  margin-left: var(--p-4);
+  font-size: var(--p-15);
+}
+
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--p-6);
+  height: var(--h-chip);
+  padding: 0 var(--p-13);
+  border-radius: var(--radius-pill);
+  background: var(--white-8);
+  font-size: var(--p-15);
+  line-height: var(--p-18);
+  white-space: nowrap;
+}
+
+.pgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--p-172), 1fr));
+  gap: var(--p-32) var(--p-12);
+  margin-top: var(--p-20);
+}
+
+/* content-visibility paints inside the tile's own box: this room keeps the picture that grows under the mouse whole. */
+.pgrid .tile {
+  width: auto;
+  margin: calc(-1 * var(--p-5));
+  padding: var(--p-5);
+}
+
+@media (max-width: 759px) {
+  .pgrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--p-20) var(--p-12);
+  }
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-row);
+  background: var(--color-status-warning-quiet);
+  color: var(--color-status-warning);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.morelink {
+  align-self: flex-start;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-accent-base);
+  padding: var(--space-3) 0 0;
+}
+
+@keyframes sdrop-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+/* Episodes: as many columns as fit (three at 1440), one on a phone. */
+.eps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--size-ep-column), 100%), 1fr));
+  column-gap: var(--space-columns);
+}
+
+.side {
+  max-width: 360px;
+}
+
+.side h2 {
+  margin: 0 0 var(--space-3) var(--space-1);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* states */
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: calc(100dvh - var(--size-topbar) - var(--space-8));
+  padding: var(--space-6);
+  text-align: center;
+}
+
+/* the icon stands on a round field, as on the apps' status pages */
+.state > .icon:first-child {
+  box-sizing: border-box;
+  width: var(--size-state-disc);
+  height: var(--size-state-disc);
+  padding: var(--space-tight-mid);
+  border-radius: 50%;
+  background: var(--color-surface-control);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--space-1);
+}
+
+.state h1 {
+  margin: 0;
+  font-size: var(--type-rail);
+  font-weight: 600;
+}
+
+.state p {
+  margin: 0;
+  max-width: 360px;
+  font-size: var(--type-body);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.state .prim {
+  width: auto;
+  height: var(--size-tap);
+  font-size: var(--type-label);
+  border-radius: var(--radius-control);
+  margin-top: var(--space-3);
+}
+
+.sk {
+  background: var(--color-surface-control);
+  border-radius: var(--radius-tile);
+  animation: pulse 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  from {
+    opacity: 0.5;
+  }
+
+  to {
+    opacity: 0.8;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .sk {
+    animation: none;
+    opacity: 0.6;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.14s !important;
+    transition-timing-function: ease-out !important;
+    transition-property: opacity, color, background-color !important;
+  }
+}
+
+/* buttons and fields shared by sheets and the playlist and connect screens */
+button.pill {
+  cursor: pointer;
+  transition:
+    transform var(--motion-press),
+    background-color var(--motion-press);
+}
+
+button.pill:active {
+  transform: scale(0.97);
+}
+
+button.pill.danger {
+  color: var(--color-status-error);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.pill:not(.solid):hover {
+    background: var(--white-12);
+  }
+}
+
+/* the buttons of the pages that are not redone yet: the look of parts/Btn.svelte */
+.wbtn,
+.gbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--p-8);
+  height: var(--p-44);
+  padding: 0 var(--p-18);
+  border-radius: var(--r-l);
+  background: var(--white-8);
+  color: var(--color-text-primary);
+  font-size: var(--p-15);
+  font-weight: 600;
+  line-height: var(--p-18);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--motion-press);
+}
+
+.wbtn {
+  height: var(--p-52);
+  width: 100%;
+  background: var(--color-primary-fill);
+  color: var(--color-text-on-primary);
+  font-size: var(--p-17);
+  line-height: var(--p-21);
+}
+
+.gbtn.full {
+  width: 100%;
+}
+
+.wbtn:active,
+.gbtn:active {
+  transform: scale(0.97);
+}
+
+.wbtn:disabled,
+.gbtn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.wbtn.danger {
+  background: var(--color-status-error);
+  color: var(--color-text-primary);
+}
+
+.sfield {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sfield label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.sfield input {
+  height: var(--p-48);
+  border-radius: var(--r-f);
+  background: var(--color-surface-control);
+  border: 0;
+  outline: 0;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 16px;
+  padding: 0 var(--space-4);
+}
+
+.sfield input:focus-visible {
+  outline: 2px solid var(--color-accent-base);
+  outline-offset: -2px;
+}
+
+.serr {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-status-error);
+  text-align: center;
+}
+
+.snote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-tertiary);
+  text-align: center;
+}
+
+/* phone */
+@media (max-width: 759px) {
+  /* Never let a field zoom the page on focus (iOS Safari zooms below 16px). */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .page.no-tabs {
+    --size-tabbar: var(--p-16);
+  }
+
+  /* Room for the tab bar, inside the height of the page: one that fits the screen can not be pushed. */
+  .page.framed:not(.music) {
+    padding-bottom: calc(var(--size-tabbar) + env(safe-area-inset-bottom));
+  }
+
+  .hero {
+    height: 520px;
+  }
+
+  .prim,
+  .acts {
+    width: 100%;
+  }
+
+}
+
+/* search field inside the page: shown on the phone only, the desktop has it in the top bar */
+
+/* Long grids draw only what is on screen: off-screen tiles skip layout and paint. */
+.pgrid > .tile,
+.pgrid > .cell {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
+}
+
+/* search field inside the page: shown on the phone only, the desktop has it in the top bar */
+.searchfield {
+  display: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 48px;
+  margin-bottom: var(--space-5);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-control);
+  color: var(--color-text-secondary);
+}
+
+.searchfield input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: 0;
+  color: var(--color-text-primary);
+  font-size: 16px; /* 16px stops iOS Safari from zooming into the field */
+}
+
+@media (max-width: 759px) {
+  .searchfield {
+    display: flex;
+  }
+}
+
+/* Inputs that hide their own outline show the ring on the field row instead. */
+.searchfield:focus-within {
+  outline: 2px solid var(--color-overlay-focus);
+  outline-offset: 2px;
+}

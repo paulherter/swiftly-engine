@@ -1,0 +1,240 @@
+{
+ "client": "jellyfin-web",
+ "note": "Official Jellyfin web client 10.9/10.10: login screen, home, details page, search, settings pages.",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Ping"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Css"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Me"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName&Limit=100&Fields=PrimaryImageAspectRatio,BasicSyncInfo&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}&Limit=16&Fields=PrimaryImageAspectRatio&ImageTypeLimit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}&Limit=12&MediaTypes=Video&Recursive=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}&Limit=24"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/Upcoming?userId={user}&Limit=24"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Suggestions?userId={user}&mediaType=Video&limit=9"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Similar?userId={user}&limit=12"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/ThemeMedia?userId={user}&InheritFromParent=true"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Intros"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/AdditionalParts?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/AdditionalParts?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Filters2?userId={user}&IncludeItemTypes=Movie&ParentId={library}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Filters?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Search/Hints?userId={user}&searchTerm=mov&limit=24&includeItemTypes=Movie,Series,Episode,Person"
+  },
+  {
+   "method": "GET",
+   "path": "/Persons?userId={user}&limit=24"
+  },
+  {
+   "method": "GET",
+   "path": "/Studios?userId={user}&Limit=24"
+  },
+  {
+   "method": "GET",
+   "path": "/Genres?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Years?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}&Fields=Overview"
+  },
+  {
+   "method": "GET",
+   "path": "/Library/MediaFolders"
+  },
+  {
+   "method": "GET",
+   "path": "/Library/VirtualFolders"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Endpoint"
+  },
+  {
+   "method": "GET",
+   "path": "/System/WakeOnLanInfo"
+  },
+  {
+   "method": "GET",
+   "path": "/Devices"
+  },
+  {
+   "method": "GET",
+   "path": "/Devices/Options?id=dev-1"
+  },
+  {
+   "method": "GET",
+   "path": "/Devices/Info?id=dev-1",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Localization/Options"
+  },
+  {
+   "method": "GET",
+   "path": "/Localization/Cultures"
+  },
+  {
+   "method": "GET",
+   "path": "/Localization/Countries"
+  },
+  {
+   "method": "GET",
+   "path": "/Localization/ParentalRatings"
+  },
+  {
+   "method": "GET",
+   "path": "/Plugins"
+  },
+  {
+   "method": "GET",
+   "path": "/Packages"
+  },
+  {
+   "method": "GET",
+   "path": "/Repositories"
+  },
+  {
+   "method": "GET",
+   "path": "/Auth/Providers"
+  },
+  {
+   "method": "GET",
+   "path": "/Auth/PasswordResetProviders"
+  },
+  {
+   "method": "GET",
+   "path": "/ScheduledTasks"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions?activeWithinSeconds=960"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Logs"
+  },
+  {
+   "method": "POST",
+   "path": "/ClientLog/Document",
+   "body": {
+    "log": "x"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/DisplayPreferences/usersettings?userId={user}&client=emby"
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "GET",
+   "path": "/Playlists/{playlist}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Ancestors"
+  }
+ ]
+}

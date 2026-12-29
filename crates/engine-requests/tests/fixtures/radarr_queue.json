@@ -1,0 +1,4 @@
+{"page":1,"pageSize":200,"totalRecords":3,"records":[
+{"id":11,"movieId":42,"size":1000.0,"sizeleft":250.0,"status":"downloading","movie":{"id":42,"tmdbId":603,"title":"The Matrix"}},
+{"id":12,"movieId":42,"size":1000.0,"sizeleft":750.0,"status":"downloading","movie":{"id":42,"tmdbId":603}},
+{"id":13,"movieId":43,"size":500.0,"sizeleft":500.0,"status":"queued","movie":{"id":43,"tmdbId":604}}]}

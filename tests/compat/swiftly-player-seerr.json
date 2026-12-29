@@ -1,0 +1,273 @@
+{
+ "client": "swiftly-player-seerr",
+ "api": "seerr",
+ "note": "The calls of Swiftly Player to a Seerr-compatible server (crate swiftly-seerr, as of 2026-12-21), paths as on the wire; Swiftly Wish serves them. Replayed by crates/engine-api-seerr/tests/it/player_replay.rs against the contract test's rig (fake TMDB and Radarr). Placeholders: {userid} {radarr} {media} {request} {request2} {issue} come from earlier answers. POST auth/plex is the one known gap: it signs in a Plex-linked Seerr, and the engine has no Plex accounts. Approve answers 400 here: the rig's admin has every request approved on the spot, and an approved request takes no second approval. DELETE media/{id}/file is the second known gap by design: the engine refuses to delete library files for a request client and says so (403), a safety rule that predates this list.",
+ "known_gap": [
+  "POST /api/v1/auth/plex",
+  "DELETE /api/v1/media/{media}/file"
+ ],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/api/v1/status",
+   "auth": "none"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/jellyfin",
+   "body": {
+    "username": "admin",
+    "password": "password-1"
+   },
+   "auth": "none"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/local",
+   "body": {
+    "email": "admin",
+    "password": "password-1"
+   },
+   "auth": "none"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/auth/me"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/user/{userid}/quota"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/settings/public",
+   "auth": "none"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/settings/discover"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/search?query=matrix&page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/trending?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/movies?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/tv?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/movies/upcoming?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/tv/upcoming?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/genreslider/movie"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/genreslider/tv"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/movies/genre/28?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/tv/genre/18?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/movies/studio/420?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/tv/network/49?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/movies/language/ja?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/tv/language/ko?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/discover/keyword/9715/movies?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/movie/603"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/movie/603/recommendations?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/movie/603/similar?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/tv/1399"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/tv/1399/season/1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/tv/1399/recommendations?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/tv/1399/similar?page=1"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/collection/2344"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/person/6384"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/person/6384/combined_credits"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service/radarr"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service/radarr/{radarr}"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service/sonarr"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/request",
+   "body": {
+    "mediaType": "movie",
+    "mediaId": 603
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/request?take=20&skip=0&filter=all&sort=added&sortDirection=desc"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/request/count"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/request/{request}"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/request/{request}/approve",
+   "accept": [
+    400
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/issue",
+   "body": {
+    "issueType": 1,
+    "message": "Ton fehlt [12:30]",
+    "mediaId": "{media}",
+    "problemSeason": 0,
+    "problemEpisode": 0
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/issue?take=20&skip=0&filter=open&sort=added"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/issue/count"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/issue/{issue}"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/issue/{issue}/comment",
+   "body": {
+    "message": "Auch im Trailer"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/issue/{issue}/resolved"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/issue/{issue}/open"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/request",
+   "body": {
+    "mediaType": "tv",
+    "mediaId": 1399,
+    "seasons": "all"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/request/{request2}/decline"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/request/{request2}/retry",
+   "accept": [
+    400,
+    409
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/request/{request2}"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/plex",
+   "body": {
+    "authToken": "x"
+   },
+   "auth": "none"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/media/{media}/file?is4k=false"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/media/{media}"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/logout"
+  }
+ ]
+}

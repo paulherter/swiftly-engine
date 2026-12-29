@@ -1,0 +1,735 @@
+{
+ "generated": "by scripts/icon-map.mjs from the Player icon sources; do not edit",
+ "lucide": "1.65.0",
+ "strokes": {
+  "light": 1.75,
+  "regular": 1.9,
+  "small": 2.05
+ },
+ "sf": {
+  "align.vertical.bottom": "align-bottom-simple",
+  "arrow.clockwise": "arrow-clockwise",
+  "arrow.counterclockwise": "arrow-counter-clockwise",
+  "arrow.counterclockwise.circle": "arrow-counter-clockwise",
+  "arrow.down": "arrow-down",
+  "arrow.down.circle": "arrow-circle-down",
+  "arrow.down.circle.fill": "arrow-circle-down.fill",
+  "arrow.down.right.and.arrow.up.left": "arrows-in-simple",
+  "arrow.left.and.right": "arrows-left-right",
+  "arrow.triangle.2.circlepath": "arrows-clockwise",
+  "arrow.up.arrow.down": "arrows-down-up",
+  "arrow.up.left.and.arrow.down.right": "arrows-out-simple",
+  "arrow.up.right": "arrow-up-right",
+  "arrow.uturn.backward": "arrow-u-up-left",
+  "bookmark": "bookmark-simple",
+  "bookmark.fill": "bookmark-simple.fill",
+  "bubble.left.and.bubble.right": "chats",
+  "calendar": "calendar-blank",
+  "capsule": "capsule",
+  "captions.bubble": "subtitles",
+  "character.textbox": "textbox",
+  "chart.bar": "chart-bar",
+  "chart.bar.fill": "chart-bar.fill",
+  "checkmark": "check",
+  "checkmark.circle": "check-circle",
+  "checkmark.circle.fill": "check-circle.fill",
+  "checkmark.square.fill": "check-square.fill",
+  "chevron.down": "caret-down",
+  "chevron.left": "caret-left",
+  "chevron.right": "caret-right",
+  "chevron.up.chevron.down": "caret-up-down",
+  "circle": "circle",
+  "circle.lefthalf.filled": "circle-half",
+  "clock": "clock",
+  "clock.arrow.circlepath": "clock-counter-clockwise",
+  "clock.badge.xmark": "clock-x",
+  "creditcard": "credit-card",
+  "cup.and.saucer.fill": "coffee.fill",
+  "delete.left": "backspace",
+  "doc.richtext": "file-text",
+  "doc.text": "file-text",
+  "ellipsis": "dots-three",
+  "exclamationmark": "exclamation-mark",
+  "exclamationmark.triangle": "warning",
+  "exclamationmark.triangle.fill": "warning.fill",
+  "externaldrive": "hard-drive",
+  "externaldrive.badge.questionmark": "hard-drive-question",
+  "externaldrive.badge.xmark": "hard-drive-x",
+  "externaldrive.connected.to.line.below": "hard-drives",
+  "eye": "eye",
+  "eye.slash": "eye-slash",
+  "film": "film-strip",
+  "forward.end": "skip-forward",
+  "forward.end.alt": "skip-forward",
+  "forward.end.fill": "skip-forward.fill",
+  "forward.fill": "fast-forward.fill",
+  "gearshape": "gear",
+  "gift": "gift",
+  "globe": "globe",
+  "gobackward": "arrow-counter-clockwise",
+  "goforward": "arrow-clockwise",
+  "heart.fill": "heart.fill",
+  "hourglass": "hourglass",
+  "house": "house",
+  "icloud.slash": "cloud-slash",
+  "info.circle": "info",
+  "internaldrive": "hard-drive",
+  "ipad": "device-tablet",
+  "iphone": "device-mobile",
+  "key": "key",
+  "ladybug": "bug",
+  "laptopcomputer": "laptop",
+  "line.3.horizontal.decrease": "funnel",
+  "link": "link",
+  "lock": "lock",
+  "lock.fill": "lock.fill",
+  "magnifyingglass": "magnifying-glass",
+  "mic": "microphone",
+  "minus": "minus",
+  "minus.circle": "minus-circle",
+  "paintpalette": "palette",
+  "party.popper": "confetti",
+  "pause.fill": "pause.fill",
+  "pencil": "pencil-simple",
+  "pencil.fill": "pencil-simple.fill",
+  "person": "user",
+  "person.2": "users",
+  "person.2.fill": "users.fill",
+  "person.fill": "user.fill",
+  "pip.fill": "picture-in-picture.fill",
+  "play": "play",
+  "play.circle": "play-circle",
+  "play.fill": "play.fill",
+  "play.rectangle": "monitor-play",
+  "play.square.stack": "queue",
+  "play.tv": "tv-play",
+  "plus": "plus",
+  "plus.circle": "plus-circle",
+  "powerplug": "plug",
+  "rectangle.and.text.magnifyingglass": "password",
+  "rectangle.bottomhalf.inset.filled": "align-bottom-simple",
+  "rectangle.grid.1x2": "rows",
+  "rectangle.inset.filled": "rectangle.fill",
+  "rectangle.on.rectangle": "copy",
+  "rectangle.portrait.and.arrow.right": "sign-out",
+  "rectangle.stack": "stack",
+  "shadow": "text-shadow",
+  "shuffle": "shuffle",
+  "slider.horizontal.3": "sliders-horizontal",
+  "sparkle": "sparkle",
+  "sparkle.magnifyingglass": "magnifying-glass-sparkle",
+  "sparkles": "sparkle",
+  "speaker.wave.2": "speaker-high",
+  "speedometer": "gauge",
+  "square": "square",
+  "square.grid.2x2": "squares-four",
+  "square.split.2x1": "columns",
+  "square.stack": "stack",
+  "star": "star",
+  "star.fill": "star.fill",
+  "tag": "tag",
+  "text.alignleft": "text-align-left",
+  "text.book.closed": "book",
+  "textformat": "text-t",
+  "textformat.abc": "text-abc",
+  "textformat.size": "text-aa",
+  "trash": "trash",
+  "tray": "tray",
+  "tray.and.arrow.down": "tray-arrow-down",
+  "tv": "television",
+  "waveform.badge.magnifyingglass": "waveform-magnifying-glass",
+  "wifi": "wifi-high",
+  "wifi.exclamationmark": "wifi-x",
+  "wifi.slash": "wifi-slash",
+  "xmark": "x",
+  "xmark.circle": "x-circle",
+  "xmark.circle.fill": "x-circle.fill"
+ },
+ "icons": {
+  "airplay": {
+   "lucide": "airplay"
+  },
+  "align-bottom-simple": {
+   "lucide": "align-end-horizontal"
+  },
+  "app-window": {
+   "lucide": "app-window"
+  },
+  "arrow-circle-down": {
+   "lucide": "circle-arrow-down"
+  },
+  "arrow-circle-down.fill": {
+   "lucide": "circle-arrow-down"
+  },
+  "arrow-circle-up": {
+   "lucide": "circle-arrow-up"
+  },
+  "arrow-circle-up.fill": {
+   "lucide": "circle-arrow-up"
+  },
+  "arrow-clockwise": {
+   "lucide": "rotate-cw"
+  },
+  "arrow-counter-clockwise": {
+   "lucide": "rotate-ccw"
+  },
+  "arrow-down": {
+   "lucide": "arrow-down"
+  },
+  "arrow-right": {
+   "lucide": "arrow-right"
+  },
+  "arrow-u-up-left": {
+   "lucide": "undo-2"
+  },
+  "arrow-up-right": {
+   "lucide": "arrow-up-right"
+  },
+  "arrows-clockwise": {
+   "lucide": "refresh-cw"
+  },
+  "arrows-down-up": {
+   "lucide": "arrow-up-down"
+  },
+  "arrows-in-simple": {
+   "lucide": "minimize-2"
+  },
+  "arrows-left-right": {
+   "lucide": "arrow-left-right"
+  },
+  "arrows-out-simple": {
+   "lucide": "maximize-2"
+  },
+  "back-10": {
+   "draw": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/><path d=\"M7.6 10.6 9.2 9.4v6\"/><ellipse cx=\"14.7\" cy=\"12.4\" rx=\"2\" ry=\"3\"/>"
+  },
+  "backspace": {
+   "lucide": "delete"
+  },
+  "bell-dot": {
+   "lucide": "bell-dot"
+  },
+  "book": {
+   "lucide": "book"
+  },
+  "bookmark-simple": {
+   "lucide": "bookmark"
+  },
+  "bookmark-simple.fill": {
+   "lucide": "bookmark",
+   "fill": "all"
+  },
+  "bug": {
+   "lucide": "bug"
+  },
+  "calendar-blank": {
+   "lucide": "calendar"
+  },
+  "capsule": {
+   "lucide": "pill"
+  },
+  "captions": {
+   "draw": "<rect width=\"18\" height=\"14\" x=\"3\" y=\"5\" rx=\"2\"/><path d=\"M7 15h4M15 15h2M7 11h2M13 11h4\"/>"
+  },
+  "cards-three": {
+   "lucide": "layers"
+  },
+  "cards-three.fill": {
+   "lucide": "layers",
+   "fill": "all"
+  },
+  "caret-down": {
+   "lucide": "chevron-down"
+  },
+  "caret-left": {
+   "lucide": "chevron-left"
+  },
+  "caret-right": {
+   "lucide": "chevron-right"
+  },
+  "caret-up": {
+   "lucide": "chevron-up"
+  },
+  "caret-up-down": {
+   "lucide": "chevrons-up-down"
+  },
+  "cell-signal-high": {
+   "lucide": "signal"
+  },
+  "chart-bar": {
+   "lucide": "chart-no-axes-column"
+  },
+  "chart-bar.fill": {
+   "lucide": "chart-no-axes-column"
+  },
+  "chat-circle-text": {
+   "lucide": "message-circle-more"
+  },
+  "chats": {
+   "lucide": "messages-square"
+  },
+  "check": {
+   "lucide": "check"
+  },
+  "check-circle": {
+   "lucide": "circle-check"
+  },
+  "check-circle.fill": {
+   "lucide": "circle-check"
+  },
+  "check-square": {
+   "lucide": "square-check"
+  },
+  "check-square.fill": {
+   "lucide": "square-check"
+  },
+  "circle": {
+   "lucide": "circle"
+  },
+  "circle-alert": {
+   "lucide": "circle-alert"
+  },
+  "circle-half": {
+   "draw": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 2a10 10 0 0 0 0 20z\" fill=\"currentColor\"/>"
+  },
+  "circle-user": {
+   "lucide": "circle-user"
+  },
+  "clock": {
+   "lucide": "clock"
+  },
+  "clock-counter-clockwise": {
+   "lucide": "history"
+  },
+  "clock-x": {
+   "lucide": "clock-alert"
+  },
+  "cloud-slash": {
+   "lucide": "cloud-off"
+  },
+  "coffee": {
+   "lucide": "coffee"
+  },
+  "coffee.fill": {
+   "lucide": "coffee",
+   "fill": "all"
+  },
+  "columns": {
+   "lucide": "columns-2"
+  },
+  "confetti": {
+   "lucide": "party-popper"
+  },
+  "copy": {
+   "lucide": "copy"
+  },
+  "credit-card": {
+   "lucide": "credit-card"
+  },
+  "delete.left": {
+   "lucide": "delete"
+  },
+  "desktop": {
+   "lucide": "monitor"
+  },
+  "device-mobile": {
+   "lucide": "smartphone"
+  },
+  "device-mobile.fill": {
+   "lucide": "smartphone"
+  },
+  "device-tablet": {
+   "lucide": "tablet"
+  },
+  "device-tablet.fill": {
+   "lucide": "tablet"
+  },
+  "dots-three": {
+   "lucide": "ellipsis"
+  },
+  "equals": {
+   "lucide": "equal"
+  },
+  "exclamation-mark": {
+   "draw": "<path d=\"M12 4.5v9.5\"/><path d=\"M12 19.5h.01\"/>"
+  },
+  "eye": {
+   "lucide": "eye"
+  },
+  "eye-slash": {
+   "lucide": "eye-off"
+  },
+  "fast-forward": {
+   "lucide": "fast-forward"
+  },
+  "fast-forward.fill": {
+   "lucide": "fast-forward",
+   "fill": "all"
+  },
+  "file-text": {
+   "lucide": "file-text"
+  },
+  "film-strip": {
+   "lucide": "film"
+  },
+  "film-strip.fill": {
+   "lucide": "film"
+  },
+  "forward-10": {
+   "draw": "<path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M7.6 10.6 9.2 9.4v6\"/><ellipse cx=\"14.7\" cy=\"12.4\" rx=\"2\" ry=\"3\"/>"
+  },
+  "funnel": {
+   "lucide": "funnel"
+  },
+  "gauge": {
+   "lucide": "gauge"
+  },
+  "gear": {
+   "lucide": "settings"
+  },
+  "gift": {
+   "lucide": "gift"
+  },
+  "globe": {
+   "lucide": "globe"
+  },
+  "hard-drive": {
+   "lucide": "hard-drive"
+  },
+  "hard-drive-question": {
+   "lucide": "hard-drive",
+   "add": "<path d=\"M14.6 14.4a1.5 1.5 0 1 1 2.1 1.4c-.5.2-.7.5-.7 1\"/><path d=\"M16 18.6h.01\"/>",
+   "drop": [
+    2,
+    3
+   ]
+  },
+  "hard-drive-x": {
+   "lucide": "hard-drive",
+   "add": "<path d=\"m14.3 14.3 3.4 3.4M17.7 14.3l-3.4 3.4\"/>",
+   "drop": [
+    2,
+    3
+   ]
+  },
+  "hard-drives": {
+   "lucide": "server"
+  },
+  "heart": {
+   "lucide": "heart"
+  },
+  "heart.fill": {
+   "lucide": "heart",
+   "fill": "all"
+  },
+  "hourglass": {
+   "lucide": "hourglass"
+  },
+  "house": {
+   "lucide": "house"
+  },
+  "house.fill": {
+   "lucide": "house"
+  },
+  "info": {
+   "lucide": "info"
+  },
+  "key": {
+   "lucide": "key"
+  },
+  "laptop": {
+   "lucide": "laptop"
+  },
+  "layers-minus": {
+   "lucide": "layers-minus"
+  },
+  "link": {
+   "lucide": "link"
+  },
+  "list": {
+   "lucide": "list"
+  },
+  "lock": {
+   "lucide": "lock"
+  },
+  "lock-open": {
+   "lucide": "lock-open"
+  },
+  "lock.fill": {
+   "lucide": "lock"
+  },
+  "magnifying-glass": {
+   "lucide": "search"
+  },
+  "magnifying-glass-sparkle": {
+   "lucide": "search",
+   "add": "<path d=\"M10.6 7.6c.3 1.9 1.1 2.7 3 3-1.9.3-2.7 1.1-3 3-.3-1.9-1.1-2.7-3-3 1.9-.3 2.7-1.1 3-3z\" fill=\"currentColor\"/>"
+  },
+  "menu": {
+   "lucide": "menu"
+  },
+  "message-square-warning": {
+   "lucide": "message-square-warning"
+  },
+  "mic": {
+   "lucide": "mic"
+  },
+  "microphone": {
+   "lucide": "mic"
+  },
+  "microphone.fill": {
+   "lucide": "mic"
+  },
+  "minus": {
+   "lucide": "minus"
+  },
+  "minus-circle": {
+   "lucide": "circle-minus"
+  },
+  "monitor": {
+   "lucide": "monitor"
+  },
+  "monitor-play": {
+   "lucide": "monitor-play"
+  },
+  "monitor.fill": {
+   "lucide": "monitor"
+  },
+  "palette": {
+   "lucide": "palette"
+  },
+  "password": {
+   "lucide": "rectangle-ellipsis"
+  },
+  "pause": {
+   "lucide": "pause"
+  },
+  "pause.fill": {
+   "lucide": "pause",
+   "fill": "all"
+  },
+  "pencil-simple": {
+   "lucide": "pencil"
+  },
+  "pencil-simple.fill": {
+   "lucide": "pencil",
+   "fill": "all"
+  },
+  "picture-in-picture": {
+   "lucide": "picture-in-picture-2"
+  },
+  "picture-in-picture.fill": {
+   "lucide": "picture-in-picture-2"
+  },
+  "play": {
+   "lucide": "play"
+  },
+  "play-circle": {
+   "lucide": "circle-play"
+  },
+  "play.fill": {
+   "lucide": "play",
+   "fill": "all"
+  },
+  "plug": {
+   "lucide": "plug"
+  },
+  "plus": {
+   "lucide": "plus"
+  },
+  "plus-circle": {
+   "lucide": "circle-plus"
+  },
+  "queue": {
+   "lucide": "list-video"
+  },
+  "rectangle": {
+   "lucide": "rectangle-horizontal"
+  },
+  "rectangle.fill": {
+   "lucide": "rectangle-horizontal",
+   "fill": "all"
+  },
+  "rows": {
+   "lucide": "rows-2"
+  },
+  "shuffle": {
+   "lucide": "shuffle"
+  },
+  "sign-out": {
+   "lucide": "log-out"
+  },
+  "skip-back": {
+   "lucide": "skip-back"
+  },
+  "skip-back.fill": {
+   "lucide": "skip-back",
+   "fill": "all"
+  },
+  "skip-forward": {
+   "lucide": "skip-forward"
+  },
+  "skip-forward.fill": {
+   "lucide": "skip-forward",
+   "fill": "all"
+  },
+  "sliders-horizontal": {
+   "lucide": "sliders-horizontal"
+  },
+  "space": {
+   "lucide": "space"
+  },
+  "space-bar": {
+   "lucide": "space"
+  },
+  "sparkle": {
+   "lucide": "sparkle"
+  },
+  "speaker-high": {
+   "lucide": "volume-2"
+  },
+  "square": {
+   "lucide": "square"
+  },
+  "square-arrow-out-up-right": {
+   "lucide": "square-arrow-out-up-right"
+  },
+  "squares-four": {
+   "lucide": "layout-grid"
+  },
+  "stack": {
+   "draw": "<rect x=\"3.5\" y=\"9\" width=\"17\" height=\"11.5\" rx=\"2\"/><path d=\"M6 5.8h12M8.5 2.8h7\"/>"
+  },
+  "star": {
+   "lucide": "star"
+  },
+  "star.fill": {
+   "lucide": "star",
+   "fill": "all"
+  },
+  "subtitles": {
+   "draw": "<path d=\"M4.5 4.5h15A2 2 0 0 1 21.5 6.5v8.5a2 2 0 0 1-2 2H11l-4.5 3.5V17h-2a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2z\"/><path d=\"M7 9.5h4M13.5 9.5h3.5M7 13h7\"/>"
+  },
+  "tab-downloads": {
+   "draw": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 8v8M8 12l4 4 4-4\"/>",
+   "scale": 0.9
+  },
+  "tab-downloads.fill": {
+   "draw": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 8v8M8 12l4 4 4-4\"/>",
+   "scale": 0.9
+  },
+  "tab-home": {
+   "draw": "<path d=\"M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/><path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/>"
+  },
+  "tab-home.fill": {
+   "draw": "<path d=\"M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/><rect x=\"10.1\" y=\"13.6\" width=\"3.8\" height=\"9\" rx=\"1.1\"/>"
+  },
+  "tab-movies": {
+   "lucide": "clapperboard"
+  },
+  "tab-movies.fill": {
+   "lucide": "clapperboard"
+  },
+  "tab-search": {
+   "draw": "<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>"
+  },
+  "tab-search.fill": {
+   "draw": "<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>"
+  },
+  "tab-series": {
+   "draw": "<rect x=\"3\" y=\"10\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M7 2h10M5 6h14\"/>"
+  },
+  "tab-series.fill": {
+   "draw": "<rect x=\"3\" y=\"10\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M7 2h10M5 6h14\"/>"
+  },
+  "tag": {
+   "lucide": "tag"
+  },
+  "television": {
+   "lucide": "tv"
+  },
+  "television-simple": {
+   "lucide": "tv-minimal"
+  },
+  "television-simple.fill": {
+   "lucide": "tv-minimal"
+  },
+  "television.fill": {
+   "lucide": "tv"
+  },
+  "text-aa": {
+   "lucide": "a-large-small"
+  },
+  "text-abc": {
+   "lucide": "case-sensitive"
+  },
+  "text-align-left": {
+   "lucide": "text-align-start"
+  },
+  "text-shadow": {
+   "lucide": "type"
+  },
+  "text-t": {
+   "lucide": "type"
+  },
+  "textbox": {
+   "lucide": "text-cursor-input"
+  },
+  "trash": {
+   "lucide": "trash-2"
+  },
+  "trash-off": {
+   "lucide": "trash-off"
+  },
+  "tray": {
+   "lucide": "inbox"
+  },
+  "tray-arrow-down": {
+   "lucide": "download"
+  },
+  "tv-play": {
+   "lucide": "tv-minimal-play"
+  },
+  "user": {
+   "lucide": "user"
+  },
+  "user.fill": {
+   "lucide": "user",
+   "fill": "all"
+  },
+  "users": {
+   "lucide": "users"
+  },
+  "users.fill": {
+   "lucide": "users"
+  },
+  "warning": {
+   "lucide": "triangle-alert"
+  },
+  "warning.fill": {
+   "lucide": "triangle-alert"
+  },
+  "waveform-magnifying-glass": {
+   "lucide": "search",
+   "add": "<path d=\"M8.3 10.3v1.4M11 8.8v4.4M13.7 10.3v1.4\"/>"
+  },
+  "wifi-high": {
+   "lucide": "wifi"
+  },
+  "wifi-slash": {
+   "lucide": "wifi-off"
+  },
+  "wifi-x": {
+   "lucide": "wifi-off"
+  },
+  "x": {
+   "lucide": "x"
+  },
+  "x-circle": {
+   "lucide": "circle-x"
+  },
+  "x-circle.fill": {
+   "lucide": "circle-x"
+  }
+ }
+}

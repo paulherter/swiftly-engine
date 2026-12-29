@@ -1,0 +1,21 @@
+// English for problem reports ("Probleme"; German text is the key).
+export const issuesEn: Record<string, string> = {
+  'Problem melden': 'Report a problem',
+  'Probleme': 'Problems',
+  Anderes: 'Other',
+  'Ganze Serie': 'Whole series',
+  Melden: 'Report',
+  Offen: 'Open',
+  Erledigt: 'Done',
+  'Wieder öffnen': 'Reopen',
+  'Staffel {s}, Folge {e}': 'Season {s}, episode {e}',
+  'Staffel {s}': 'Season {s}',
+  'Der Titel konnte gerade nicht geprüft werden. Versuch es gleich noch mal.': 'The title could not be checked just now. Try again in a moment.',
+  'Gemeldete Probleme': 'Reported problems',
+  'Meine Probleme': 'My problems',
+  Stand: 'Status',
+  'Gelöschtes Konto': 'Deleted account',
+  Senden: 'Send',
+  'Probleme melden gibt es hier nicht': 'Problems are not available here',
+  'Dafür fehlt dir das Recht, oder der Server nimmt keine Meldungen an.': 'You lack the right, or the server takes no reports.',
+};

@@ -1,0 +1,75 @@
+{
+  "addedAt": 1000000,
+  "childCount": 0,
+  "episodeNumber": 1,
+  "files": [
+    {
+      "bitrate": 8000000,
+      "container": "matroska,webm",
+      "durationMs": 100000,
+      "id": "0000000000000000000000000000100e",
+      "name": "S01E01.mkv",
+      "size": 1000,
+      "streams": [
+        {
+          "codec": "h264",
+          "displayTitle": "1080p H264",
+          "frameRate": 23.976,
+          "hdrType": "SDR",
+          "height": 1080,
+          "index": 0,
+          "isDefault": true,
+          "isExternal": false,
+          "isForced": false,
+          "isHearingImpaired": false,
+          "isText": false,
+          "kind": "video",
+          "width": 1920
+        },
+        {
+          "channelLayout": "5.1",
+          "channels": 6,
+          "codec": "eac3",
+          "displayTitle": "eng - EAC3 - 5.1",
+          "index": 1,
+          "isDefault": true,
+          "isExternal": false,
+          "isForced": false,
+          "isHearingImpaired": false,
+          "isText": false,
+          "kind": "audio",
+          "language": "eng"
+        },
+        {
+          "codec": "subrip",
+          "displayTitle": "eng - SUBRIP",
+          "index": 2,
+          "isDefault": false,
+          "isExternal": false,
+          "isForced": false,
+          "isHearingImpaired": false,
+          "isText": true,
+          "kind": "subtitle",
+          "language": "eng"
+        }
+      ]
+    }
+  ],
+  "id": "0000000000000000000000000000100d",
+  "kind": "episode",
+  "libraryId": "00000000000000000000000000001002",
+  "localTrailerCount": 0,
+  "locationType": "FileSystem",
+  "modifiedAt": 1000000,
+  "parentId": "0000000000000000000000000000100c",
+  "providerIds": {
+    "Tmdb": "603"
+  },
+  "recursiveItemCount": 0,
+  "rev": 9,
+  "runtimeMs": 100000,
+  "seasonNumber": 1,
+  "sortTitle": "pilot",
+  "title": "Pilot",
+  "year": 2020
+}

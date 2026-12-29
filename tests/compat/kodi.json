@@ -1,0 +1,519 @@
+{
+ "client": "kodi",
+ "note": "Jellyfin for Kodi (jellyfin-kodi): Authorization MediaBrowser with UNQUOTED values and UserId, lowercase paths, legacy /Users/{id}/Items routes, PascalCase params, ApiKey in stream/image URLs, comma-string arrays in Capabilities/Full, JSON null in Playing bodies, KodiSyncQueue plugin probe (404 on a server without the plugin).",
+ "auth": "kodi",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/system/info/public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public",
+   "auth": "client"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "client",
+   "body": {
+    "username": "alice",
+    "Pw": "secret-pass"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Initiate",
+   "auth": "client",
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Connect?Secret=0123456789abcdef",
+   "auth": "client",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateWithQuickConnect",
+   "auth": "client",
+   "data404": true,
+   "body": {
+    "Secret": "0123456789abcdef"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/system/info"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Configuration/encoding",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Users"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Views"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/{library}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?Ids={item},{series}&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&Recursive=True&Ids={item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&Recursive=True&Limit=1&IncludeItemTypes=Movie"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&IncludeItemTypes=Movie&Fields=Etag&EnableTotalRecordCount=True&LocationTypes=FileSystem,Remote,Offline&Recursive=True&Limit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&IncludeItemTypes=Movie&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio&SortBy=SortName&SortOrder=Ascending&CollapseBoxSetItems=False&IsVirtualUnaired=False&EnableTotalRecordCount=False&LocationTypes=FileSystem,Remote,Offline&IsMissing=False&Recursive=True&StartIndex=0&Limit=15"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&IncludeItemTypes=Series&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio&SortBy=SortName&SortOrder=Ascending&CollapseBoxSetItems=False&IsVirtualUnaired=False&EnableTotalRecordCount=False&LocationTypes=FileSystem,Remote,Offline&IsMissing=False&Recursive=True&StartIndex=0&Limit=15"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&IncludeItemTypes=BoxSet&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio&SortBy=SortName&SortOrder=Ascending&CollapseBoxSetItems=False&IsVirtualUnaired=False&EnableTotalRecordCount=False&LocationTypes=FileSystem,Remote,Offline&IsMissing=False&Recursive=True&StartIndex=0&Limit=15"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&IncludeItemTypes=Season&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio&SortBy=SortName&SortOrder=Ascending&CollapseBoxSetItems=False&IsVirtualUnaired=False&EnableTotalRecordCount=False&LocationTypes=FileSystem,Remote,Offline&IsMissing=False&Recursive=True"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&IncludeItemTypes=Episode&Fields=Etag&SortBy=SortName&SortOrder=Ascending&CollapseBoxSetItems=False&IsVirtualUnaired=False&EnableTotalRecordCount=False&LocationTypes=FileSystem,Remote,Offline&IsMissing=False&Recursive=True"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&Recursive=False&IsMissing=False&IsVirtualUnaired=False&IncludeItemTypes=Movie&MinDateLastSaved=2026-01-01T00:00:00Z&Fields=Etag"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&Recursive=True&IsMissing=False&IsVirtualUnaired=False&IncludeItemTypes=Movie&MinDateLastSavedForUser=2026-01-01T00:00:00Z&Fields=Etag"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?ParentId={library}&NameStartsWith=M&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio&Recursive=True&IncludeItemTypes=Movie"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?HasThemeVideo=True&ParentId={library}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items?HasThemeSong=True&ParentId={library}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/{series}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/{item}/Intros"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/{item}/LocalTrailers"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/Latest?Limit=20&UserId={user}&IncludeItemTypes=Movie&ParentId={library}&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Suggestions?Type=Movie,Episode&Limit=1"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Items/Resume?Limit=20&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?Limit=1&UserId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?Limit=25&UserId={user}&StartIndex=0"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?UserId={user}&AdjacentTo={item}&Fields=Overview"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?SeasonId={season}&EnableUserData=True&EnableImages=True&UserId={user}&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?EnableUserData=True&EnableImages=True&UserId={user}&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?UserId={user}&EnableImages=True&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Movies/Recommendations?ParentId={library}&UserId={user}&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio&Limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/Genres?ParentId={library}&UserId={user}&Fields=Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+  },
+  {
+   "method": "GET",
+   "path": "/Artists?UserId={user}&SortBy=SortName&SortOrder=Ascending&Fields=Etag,Genres&Recursive=True&EnableTotalRecordCount=False&Limit=15&StartIndex=0"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Ancestors?UserId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/ThemeMedia?UserId={user}&InheritFromParent=True"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/AdditionalParts"
+  },
+  {
+   "method": "GET",
+   "path": "/MediaSegments/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions?ControllableByUserId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions?DeviceId=dev-1"
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Channels?UserId={user}&EnableImages=True&EnableUserData=True",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Capabilities/Full",
+   "body": {
+    "PlayableMediaTypes": "Audio,Video",
+    "SupportsMediaControl": true,
+    "SupportedCommands": "MoveUp,MoveDown,Select,Back,GoHome,VolumeUp,DisplayMessage,SetAudioStreamIndex,SetSubtitleStreamIndex,Play,Playstate,PlayNext,PlayMediaSource"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Capabilities/Full",
+   "body": {
+    "PlayableMediaTypes": "Audio, Video",
+    "SupportsMediaControl": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "UserId": "{user}",
+    "DeviceProfile": {
+     "Name": "Kodi",
+     "MaxStaticBitrate": 2147483,
+     "MaxStreamingBitrate": 2147483,
+     "MusicStreamingTranscodingBitrate": 1280000,
+     "TimelineOffsetSeconds": 5,
+     "TranscodingProfiles": [
+      {
+       "Type": "Video",
+       "Container": "m3u8",
+       "AudioCodec": "aac,ac3",
+       "VideoCodec": "h264",
+       "MaxAudioChannels": "6"
+      },
+      {
+       "Type": "Audio"
+      },
+      {
+       "Type": "Photo",
+       "Container": "jpeg"
+      }
+     ],
+     "DirectPlayProfiles": [
+      {
+       "Type": "Video",
+       "VideoCodec": "h264,hevc"
+      },
+      {
+       "Type": "Audio"
+      },
+      {
+       "Type": "Photo"
+      }
+     ],
+     "ResponseProfiles": [],
+     "ContainerProfiles": [],
+     "CodecProfiles": [],
+     "SubtitleProfiles": [
+      {
+       "Format": "srt",
+       "Method": "External"
+      },
+      {
+       "Format": "srt",
+       "Method": "Embed"
+      },
+      {
+       "Format": "ass",
+       "Method": "External"
+      },
+      {
+       "Format": "pgssub",
+       "Method": "Embed"
+      }
+     ]
+    },
+    "AutoOpenLiveStream": true
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "UserId": "{user}",
+    "DeviceProfile": {
+     "Name": "Kodi",
+     "MaxStaticBitrate": 2147483,
+     "MaxStreamingBitrate": 2147483,
+     "MusicStreamingTranscodingBitrate": 1280000,
+     "TimelineOffsetSeconds": 5,
+     "TranscodingProfiles": [
+      {
+       "Type": "Video",
+       "Container": "m3u8",
+       "AudioCodec": "aac,ac3",
+       "VideoCodec": "h264",
+       "MaxAudioChannels": "6"
+      },
+      {
+       "Type": "Audio"
+      },
+      {
+       "Type": "Photo",
+       "Container": "jpeg"
+      }
+     ],
+     "DirectPlayProfiles": [
+      {
+       "Type": "Video",
+       "VideoCodec": "h264,hevc"
+      },
+      {
+       "Type": "Audio"
+      },
+      {
+       "Type": "Photo"
+      }
+     ],
+     "ResponseProfiles": [],
+     "ContainerProfiles": [],
+     "CodecProfiles": [],
+     "SubtitleProfiles": [
+      {
+       "Format": "srt",
+       "Method": "External"
+      },
+      {
+       "Format": "srt",
+       "Method": "Embed"
+      },
+      {
+       "Format": "ass",
+       "Method": "External"
+      },
+      {
+       "Format": "pgssub",
+       "Method": "Embed"
+      }
+     ]
+    },
+    "AutoOpenLiveStream": true,
+    "MediaSourceId": "{source}",
+    "AudioStreamIndex": 1,
+    "SubtitleStreamIndex": -1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream?static=true&MediaSourceId={source}&ApiKey={token}",
+   "auth": "none"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/master.m3u8?static=true&MediaSourceId={source}&ApiKey={token}&VideoCodec=h264&AudioCodec=aac&VideoBitrate=2000000&AudioBitrate=192000&maxWidth=1920&maxHeight=1080",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/{source}/Subtitles/2/Stream.srt?ApiKey={token}",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Audio/{item}/stream.mp3?static=true&ApiKey={token}",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary?MaxWidth=1000&format=jpg",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Backdrop/0?MaxWidth=1920&format=jpg",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "QueueableMediaTypes": [
+     "Video"
+    ],
+    "CanSeek": true,
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PlayMethod": "DirectStream",
+    "PositionTicks": 0,
+    "IsPaused": false,
+    "IsMuted": false,
+    "VolumeLevel": 100,
+    "AudioStreamIndex": 1,
+    "SubtitleStreamIndex": null,
+    "PlaySessionId": "ps1"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "QueueableMediaTypes": [
+     "Video"
+    ],
+    "CanSeek": true,
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PlayMethod": "DirectStream",
+    "PositionTicks": 100000000,
+    "IsPaused": false,
+    "IsMuted": false,
+    "VolumeLevel": 100,
+    "PlaySessionId": "ps1"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PositionTicks": 200000000,
+    "PlaySessionId": "ps1"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/Videos/ActiveEncodings?DeviceId=dev-1&PlaySessionId=ps1"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/{user}/FavoriteItems/{item}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/Users/{user}/FavoriteItems/{item}"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/{user}/PlayedItems/{item}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/Users/{user}/PlayedItems/{item}"
+  },
+  {
+   "method": "POST",
+   "path": "/Users/{user}/Items/{item}/UserData",
+   "body": {
+    "PlaybackPositionTicks": 100000000,
+    "Played": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/Refresh",
+   "body": {
+    "Recursive": true,
+    "ImageRefreshMode": "FullRefresh",
+    "MetadataRefreshMode": "FullRefresh",
+    "ReplaceAllImages": false,
+    "ReplaceAllMetadata": true
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Jellyfin.Plugin.KodiSyncQueue/GetPluginSettings",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Jellyfin.Plugin.KodiSyncQueue/GetServerDateTime",
+   "data404": true
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+categories:
+  - media
+icon_url: https://raw.githubusercontent.com/paulherter/swiftly-engine/main/web/static/engine-icon-512.png
+screenshots: []
+tags:
+  - media
+  - jellyfin
+  - movies
+  - music

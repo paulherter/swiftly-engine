@@ -1,0 +1,290 @@
+<script lang="ts">
+  import { tick, untrack, type Snippet } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import Btn from '../parts/Btn.svelte';
+  import Chip from '../parts/Chip.svelte';
+  import State from '../parts/State.svelte';
+  import { openMenu } from '../parts/menu';
+  import { letterAt } from '../alphabet-rail';
+  import { v1, ApiError } from '../api/client';
+  import type { GenreCount, Item, ItemsQuery, LetterIndex } from '../api/types';
+  import { count } from '../format';
+  import { t } from '../i18n';
+  import { hasPicture } from '../home-rules';
+  import { genreKey, spelled } from '../library-genre';
+  import { FILTERS, SORTINGS, filterLabel, lettersFit, sortLabel, wishQuery } from '../library-rules';
+  import { marks } from '../state/marks.svelte';
+  import { keepShown, loading, recall, remember, settle, type Load } from '../state/load';
+  import { news } from '../state/library-news.svelte';
+  import { shelf } from '../state/shelf.svelte';
+  import Glow from './Glow.svelte';
+  import LetterRail from './LetterRail.svelte';
+  import StateView from './StateView.svelte';
+  import Tile from './Tile.svelte';
+
+  // A library: its title, the two chips (filter with the genres, order), the posters, and the letters at the side when it
+  // stands by name. The engine orders and filters; titles come in pages.
+  type Props = {
+    /** what belongs here at all */ base: ItemsQuery;
+    title: Snippet;
+    /** the genres of this kind stand in the filter menu */ genresOf?: { kind: 'movie' | 'series'; libraryId?: string };
+    genre?: string;
+    ongenre?: (name: string) => void;
+    /** nothing here, and nothing was filtered */ empty?: Snippet;
+    /** nothing at all here: only `empty` shows, without the title */ bare?: boolean;
+    /** the light at the top, instead of the hue of the first poster */ hue?: number;
+    children?: Snippet;
+  };
+  let { base, title, genresOf, genre = '', ongenre, empty, bare = false, hue, children }: Props = $props();
+
+  type Data = { items: Item[]; total: number; next: string | undefined; tail: 'idle' | 'loading' | 'stuck' };
+  const filters = $derived(FILTERS.filter((f) => !base.favorite || f !== 'watchlist'));
+  // The spelling of a genre changes once the list of them arrives: that must not load the titles again.
+  const wish = $derived({ sort: shelf.sort, turned: shelf.turned, filter: filters.includes(shelf.filter) ? shelf.filter : ('all' as const), genre: genreKey(genre) });
+  const place = $derived(JSON.stringify(base));
+  const query = $derived<ItemsQuery>({ ...base, ...wishQuery(wish) });
+  const key = $derived(`shelf:${place}:${JSON.stringify(wishQuery(wish))}`);
+  const narrowed = $derived(wish.filter !== 'all' || !!wish.genre);
+  // On the watchlist a title that is no longer kept goes at once.
+  const kept = (l: Item[]) => news.still(base.favorite ? l.filter((i) => marks.of(i)?.isFavorite !== false) : l);
+
+  // Always replaced as a whole, never changed inside: a big library must not pay for watching every field of every title.
+  let view = $state.raw<Load<Data>>(untrack(() => recall<Data>(key)) ?? loading);
+  let shownPlace = '';
+  const shown = $derived(view.kind === 'ready' ? kept(view.data.items) : []);
+  const gone = $derived(view.kind === 'ready' ? view.data.items.length - shown.length : 0);
+  const nothing = $derived(view.kind === 'empty' || (view.kind === 'ready' && !narrowed && gone > 0 && !shown.length && !view.data.next));
+
+  async function load() {
+    const k = key;
+    // Seen before: there at once, fresh behind it. Another order or filter keeps the old posters until its own are here.
+    const known = recall<Data>(k);
+    view = known ?? (shownPlace === place && view.kind === 'ready' ? view : loading);
+    shownPlace = place;
+    const had = known?.kind === 'ready' ? known.data.items.length : 0;
+    // As many as were there: a shorter list would throw the way back from a title to another place.
+    if (had > 500) return;
+    const r = await settle(() => v1.items({ ...query, limit: Math.max(100, had) }), (p) => p.items.length === 0 && !narrowed);
+    if (k !== key) return;
+    const next: Load<Data> = r.kind === 'ready' ? { kind: 'ready', data: { items: r.data.items, total: r.data.total, next: r.data.nextCursor, tail: 'idle' } } : r;
+    remember(k, next);
+    view = keepShown(view, next);
+  }
+  $effect(() => {
+    void key;
+    untrack(() => void load());
+  });
+
+  let wanted = 0; // the place in the list a jump is on its way to
+  /** The next page, or on a jump every page up to its title: laid out once at the end. */
+  async function more() {
+    if (view.kind !== 'ready' || !view.data.next || view.data.tail === 'loading') return;
+    const k = key;
+    const d = view.data;
+    view = { kind: 'ready', data: { ...d, tail: 'loading' } };
+    let { total, next } = d;
+    const items = [...d.items];
+    try {
+      do {
+        const p = await v1.items({ ...query, limit: items.length <= wanted ? 500 : 100, cursor: next });
+        if (k !== key) return;
+        items.push(...p.items);
+        ({ total, nextCursor: next } = p);
+      } while (next && items.length <= wanted);
+      view = { kind: 'ready', data: { items, total, next, tail: 'idle' } };
+      remember(k, view);
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      if (k === key) view = { kind: 'ready', data: { items, total, next, tail: 'stuck' } };
+    }
+  }
+  let sentinel: HTMLElement | undefined = $state();
+  $effect(() => {
+    if (!sentinel) return;
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && void more(), { rootMargin: '900px' });
+    io.observe(sentinel);
+    return () => io.disconnect();
+  });
+
+  // The genres this person may see here.
+  let genres = $state<GenreCount[]>([]);
+  $effect(() => {
+    const ask = genresOf ? { kind: genresOf.kind, libraryId: genresOf.libraryId } : null;
+    let gone = false;
+    genres = [];
+    if (ask) v1.genres(ask).then((g) => !gone && (genres = g), () => {});
+    return () => void (gone = true);
+  });
+  const lit = $derived(spelled(genres, genre));
+
+  const pickFilter = (f: typeof shelf.filter) => {
+    shelf.filter = f;
+    if (genre) ongenre?.('');
+  };
+  const pickGenre = (g: string) => {
+    shelf.filter = 'all';
+    ongenre?.(g);
+  };
+  const all = () => pickFilter('all');
+  const filterMenu = (e: MouseEvent & { currentTarget: HTMLElement }) =>
+    openMenu(e.currentTarget, {
+      title: t('Filtern'),
+      rows: [
+        ...filters.map((f) => ({ label: filterLabel(f), on: !lit && wish.filter === f, pick: () => pickFilter(f) })),
+        ...(genres.length ? (['line'] as const) : []),
+        ...genres.map((g) => ({ label: g.name, on: lit === g.name, pick: () => pickGenre(g.name) }))
+      ]
+    });
+  const sortMenu = (e: MouseEvent & { currentTarget: HTMLElement }) =>
+    openMenu(e.currentTarget, {
+      title: t('Sortieren'),
+      rows: [
+        ...SORTINGS.map((s) => ({ label: sortLabel(s), on: shelf.sort === s, pick: () => ((shelf.sort = s), (shelf.turned = false)) })),
+        { n: 'sort', label: t('Umgekehrt'), pick: () => (shelf.turned = !shelf.turned) }
+      ]
+    });
+
+  // The letters: the engine says which there are and where each starts.
+  let letters = $state<LetterIndex | undefined>();
+  $effect(() => {
+    if (!lettersFit(wish)) return void (letters = undefined);
+    const k = key;
+    const { kind, libraryId } = base;
+    if (base.favorite) return void (letters = undefined);
+    v1.letters({ kind, libraryId, genre: wish.genre || undefined, recursive: true }).then((l) => k === key && (letters = l), () => {});
+  });
+  const railOn = $derived(!!letters?.shown && view.kind === 'ready');
+  let grid: HTMLElement | undefined = $state();
+  let top = $state<string | undefined>(); // the letter under the top edge while scrolling
+  let touched = $state<string | undefined>(); // the letter jumped to, until the next scroll
+  let jumping = 0;
+  let touchedAt = 0;
+
+  const topbar = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--size-topbar')) || 64;
+  function onscroll() {
+    if (touched && Date.now() - touchedAt > 700) touched = undefined; // the jump's own scroll keeps its letter lit for a moment
+    if (!railOn || !grid || !letters) return;
+    const tiles = grid.children;
+    const edge = topbar() + 24;
+    let lo = 0;
+    let hi = tiles.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1; // the tiles run in rows: the first one whose bottom is under the bar
+      if (tiles[mid].getBoundingClientRect().bottom > edge) hi = mid;
+      else lo = mid + 1;
+    }
+    top = letterAt(letters.entries, Math.max(0, lo));
+  }
+
+  // Jump: load the pages on the way, then put the first title of the letter under the bar.
+  async function jump(letter: string, scrub: boolean) {
+    const e = letters?.entries.find((x) => x.letter === letter);
+    if (!e) return;
+    const mine = ++jumping;
+    touched = letter;
+    touchedAt = Date.now();
+    wanted = e.first;
+    while (mine === jumping && view.kind === 'ready' && view.data.items.length <= e.first && view.data.next && view.data.tail !== 'stuck') {
+      if (view.data.tail === 'loading') await new Promise((r) => setTimeout(r, 30));
+      else await more();
+    }
+    if (mine === jumping) wanted = 0;
+    if (mine !== jumping || view.kind !== 'ready' || !grid) return;
+    await tick();
+    const el = grid.children[Math.min(e.first, view.data.items.length - 1)];
+    if (!el) return;
+    const where = () => Math.max(0, el.getBoundingClientRect().top + window.scrollY - topbar() - 12);
+    const y = where();
+    // a short hop glides, a long one lands at once (a long glide crosses the whole library)
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const glide = !scrub && !calm && Math.abs(y - window.scrollY) <= window.innerHeight * 1.5;
+    window.scrollTo({ top: y, behavior: glide ? 'smooth' : 'instant' });
+    if (glide) return;
+    // Rows far from the screen are painted lazily (content-visibility), so their heights settle after the first scroll: land again until the title stays put.
+    for (let n = 0, still = 0; n < 20 && still < 3 && mine === jumping; n++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const again = where();
+      if (Math.abs(again - window.scrollY) < 2) still++;
+      else {
+        still = 0;
+        window.scrollTo({ top: again, behavior: 'instant' });
+      }
+    }
+  }
+  const wide = new MediaQuery('min-width: 760px', true);
+  const lead = $derived(view.kind === 'ready' && hasPicture(view.data.items[0]?.images, 'primary') ? view.data.items[0] : undefined);
+</script>
+
+<svelte:window {onscroll} />
+
+<!-- How many there are: beside the title, on a phone behind the chips. -->
+{#snippet many()}{#if view.kind === 'ready'}<span class="libcount">{count(view.data.total - gone)}</span>{/if}{/snippet}
+
+<Glow hue={hue ?? (view.kind === 'loading' || lead ? undefined : null)} id={lead?.id} rev={lead?.rev} />
+<div class="content pad-top titled" style="gap: 0">
+  {#if !(bare && nothing)}
+    <div class="libhead">
+      {@render title()}
+      {#if wide.current || nothing}{@render many()}{/if}
+    </div>
+  {/if}
+  {#if view.kind === 'ready' && !nothing}
+    {@const d = { ...view.data, items: shown }}
+    <div class="s-chips row">
+      <Chip n="funnel" on={narrowed || undefined} aria-haspopup="menu" aria-expanded="false" aria-label="{t('Filtern')}: {lit || filterLabel(wish.filter)}" onclick={filterMenu}>{lit || filterLabel(wish.filter)}</Chip>
+      <Chip n="sort" aria-haspopup="menu" aria-expanded="false" aria-label="{t('Sortieren')}: {sortLabel(shelf.sort)}" onclick={sortMenu}>{sortLabel(shelf.sort)}</Chip>
+      {#if !wide.current}{@render many()}{/if}
+    </div>
+    {#if d.items.length}
+      <div class="pgrid" bind:this={grid}>
+        {#each d.items as i (i.id)}<Tile item={i} />{/each}
+      </div>
+      {#if d.next}
+        <div bind:this={sentinel} class="end"></div>
+        {#if d.tail === 'stuck'}<div class="again"><Btn kind="side" compact n="reload" onclick={() => more()}>{t('Nochmal versuchen')}</Btn></div>{/if}
+      {/if}
+      {#if railOn && letters}
+        <LetterRail letters={letters.entries.map((e) => e.letter)} lit={touched ?? top ?? letters.entries[0]?.letter} onjump={jump} />
+      {/if}
+    {:else}
+      <div class="none"><State n="funnel" title={t('Nichts dabei')}>{#snippet ways()}<Btn kind="side" compact onclick={all}>{t('Alle zeigen')}</Btn>{/snippet}</State></div>
+    {/if}
+  {:else}
+    <StateView state={view.kind === 'ready' ? { kind: 'empty' } : view} retry={load} {empty}>
+      {#snippet skeleton()}
+        <div class="s-chips row" aria-hidden="true"><span class="sk s-c wait"></span><span class="sk s-c wait"></span></div>
+        <div class="pgrid">
+          {#each Array(18) as _, n (n)}<div class="tile"><div class="sk pic"></div><div class="sk" style="width: 60%; height: 12px"></div></div>{/each}
+        </div>
+      {/snippet}
+    </StateView>
+  {/if}
+  {@render children?.()}
+</div>
+
+<style>
+  .row {
+    align-items: center;
+    padding-top: var(--p-12);
+  }
+
+  .wait {
+    flex: none;
+    width: var(--p-84);
+    height: var(--h-chip);
+  }
+
+  .end {
+    height: 1px;
+  }
+
+  .again {
+    display: flex;
+    justify-content: center;
+    padding-top: var(--p-20);
+  }
+
+  .none {
+    padding-top: var(--p-120);
+  }
+</style>

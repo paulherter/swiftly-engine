@@ -1,0 +1,662 @@
+//! Music requests, a request area of their own: `/music/requests*`, the search
+//! behind them (`/music-requests/search`) and the admin routes for the music rights, the quota and
+//! the Lidarr connection. Thin mapping over `engine_requests::MusicRequests`;
+//! every rule lives there. Everything answers 404 while no music library has music on; requests answer
+//! 404 `music_not_set_up` until a service is connected, Soulseek and Usenet without the music switch (`music_switch`). The video routes and the Seerr-compatible API never see these requests.
+
+use axum::Json;
+use axum::extract::{DefaultBodyLimit, Extension};
+use engine_domain::music_requests::MusicCatalog;
+use engine_domain::music_requests::{
+    MusicQuotaDefaults, MusicRequest, MusicRequestFilter, MusicRequestKind, MusicRights,
+};
+use engine_domain::requests::RequestState;
+use engine_domain::{EngineError, Id};
+use engine_requests::{
+    Actor, LidarrInput, LidarrProbeInput, MusicRequests, NewMusicRequest, SlskdInput,
+    SlskdProbeInput, UsenetInput, UsenetProbeInput,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+use crate::Entry;
+use crate::error::ApiError;
+use crate::extract::{Authed, V1Json, V1Path, V1Query};
+
+type Svc = Option<Extension<MusicRequests>>;
+type Catalog = Option<Extension<Arc<dyn MusicCatalog>>>;
+type Out = Result<Json<Value>, ApiError>;
+
+pub(crate) fn routes() -> Vec<Entry> {
+    use axum::routing::{get, post};
+    let small = DefaultBodyLimit::max(64 * 1024);
+    vec![
+        (
+            "/music/requests",
+            &["GET", "POST"],
+            get(list).post(create).layer(small),
+        ),
+        ("/music/requests/rights", &["GET"], get(rights)),
+        (
+            "/music/requests/{id}",
+            &["GET", "DELETE"],
+            get(get_one).delete(delete_one),
+        ),
+        ("/music/requests/{id}/approve", &["POST"], post(approve)),
+        (
+            "/music/requests/{id}/decline",
+            &["POST"],
+            post(decline).layer(small),
+        ),
+        (
+            "/admin/music-request-rights",
+            &["GET", "PUT"],
+            get(get_rights).put(set_rights).layer(small),
+        ),
+        ("/music-requests/search", &["GET"], get(search)),
+        ("/music-requests/albums/{mbid}", &["GET"], get(album_page)),
+        ("/music-requests/artists/{mbid}", &["GET"], get(artist_page)),
+        (
+            "/admin/music-lidarr",
+            &["GET", "PUT", "DELETE"],
+            get(lidarr_get)
+                .put(lidarr_save)
+                .delete(lidarr_delete)
+                .layer(small),
+        ),
+        (
+            "/admin/music-lidarr/test",
+            &["POST"],
+            post(lidarr_test).layer(small),
+        ),
+        ("/admin/music-lidarr/run", &["POST"], post(lidarr_run)),
+        (
+            "/admin/music-slskd",
+            &["GET", "PUT", "DELETE"],
+            get(slskd_get)
+                .put(slskd_save)
+                .delete(slskd_delete)
+                .layer(small),
+        ),
+        (
+            "/admin/music-slskd/test",
+            &["POST"],
+            post(slskd_test).layer(small),
+        ),
+        ("/admin/music-slskd/run", &["POST"], post(slskd_run)),
+        (
+            "/admin/music-usenet",
+            &["GET", "PUT", "DELETE"],
+            get(usenet_get)
+                .put(usenet_save)
+                .delete(usenet_delete)
+                .layer(small),
+        ),
+        (
+            "/admin/music-usenet/test",
+            &["POST"],
+            post(usenet_test).layer(small),
+        ),
+        ("/admin/music-usenet/run", &["POST"], post(usenet_run)),
+        ("/admin/music-usenet/wanted", &["GET"], get(usenet_wanted)),
+        (
+            "/admin/music-usenet/quarantine",
+            &["GET"],
+            get(usenet_quarantine),
+        ),
+        (
+            "/admin/music-usenet/quarantine/{id}",
+            &["DELETE"],
+            axum::routing::delete(usenet_quarantine_delete),
+        ),
+        (
+            "/admin/music-usenet/quarantine/{id}/release",
+            &["POST"],
+            post(usenet_quarantine_release),
+        ),
+        ("/admin/music-wanted", &["GET"], get(wanted_list)),
+        (
+            "/admin/music-wanted/{id}",
+            &["DELETE"],
+            axum::routing::delete(wanted_cancel),
+        ),
+        (
+            "/admin/music-wanted/{id}/retry",
+            &["POST"],
+            post(wanted_retry),
+        ),
+        ("/admin/music-quarantine", &["GET"], get(quarantine_list)),
+        (
+            "/admin/music-quarantine/{id}",
+            &["DELETE"],
+            axum::routing::delete(quarantine_delete),
+        ),
+        (
+            "/admin/music-quarantine/{id}/release",
+            &["POST"],
+            post(quarantine_release),
+        ),
+        (
+            "/admin/music-request-quota",
+            &["GET", "PUT"],
+            get(quota).put(set_quota).layer(small),
+        ),
+    ]
+}
+
+fn svc(s: Svc) -> Result<MusicRequests, ApiError> {
+    s.map(|Extension(s)| s)
+        .ok_or(ApiError(EngineError::NotFound))
+}
+
+fn actor(a: &Authed) -> Actor {
+    Actor {
+        id: a.session.user.id,
+        admin: a.session.user.policy.is_administrator && !a.session.device.pin_login,
+    }
+}
+
+async fn blk<T: Send + 'static>(
+    s: &MusicRequests,
+    f: impl FnOnce(&MusicRequests) -> engine_domain::Result<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    let s = s.clone();
+    tokio::task::spawn_blocking(move || f(&s))
+        .await
+        .map_err(|_| ApiError(EngineError::Io("task failed".into())))?
+        .map_err(ApiError)
+}
+
+fn ok<T: serde::Serialize>(v: &T) -> Out {
+    Ok(Json(
+        serde_json::to_value(v).map_err(|e| ApiError(EngineError::Io(e.to_string())))?,
+    ))
+}
+
+fn local_id(s: &str) -> Result<Id, ApiError> {
+    s.parse::<Id>().map_err(|_| ApiError(EngineError::NotFound))
+}
+
+/// The requests as the caller reads them; who manages them also gets `userName`. `percent` stands only
+/// where the server knows it, `errorCode` only where there is one.
+pub fn requests_json(s: &MusicRequests, who: &Actor, rows: &[MusicRequest]) -> Vec<Value> {
+    let names = s.names(who, rows);
+    let percent = s.percent(rows);
+    let codes = s.error_codes(rows);
+    rows.iter()
+        .map(|r| {
+            let mut v = plain_json(r);
+            if let Some(n) = names.get(&r.user_id) {
+                v["userName"] = json!(n);
+            }
+            if let Some(p) = percent.get(&r.id) {
+                v["percent"] = json!(p);
+            }
+            if let Some(c) = codes.get(&r.id) {
+                v["errorCode"] = json!(c);
+            }
+            v
+        })
+        .collect()
+}
+
+pub fn request_json(s: &MusicRequests, who: &Actor, r: &MusicRequest) -> Value {
+    requests_json(s, who, std::slice::from_ref(r)).remove(0)
+}
+
+fn plain_json(r: &MusicRequest) -> Value {
+    json!({
+        "area": "music",
+        "id": r.id.to_string(),
+        "kind": r.kind,
+        "mbid": r.mbid,
+        "title": r.title,
+        "artist": r.artist,
+        "state": r.state,
+        "userId": r.user_id.to_string(),
+        "approvedBy": r.approved_by.map(|i| i.to_string()),
+        "error": r.error,
+        "createdAt": r.created_at,
+        "updatedAt": r.updated_at,
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ListQuery {
+    state: Option<String>,
+    mine: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+async fn list(a: Authed, s: Svc, V1Query(q): V1Query<ListQuery>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let state = match q.state.as_deref() {
+        None | Some("") => None,
+        Some(t) => Some(
+            t.parse::<RequestState>()
+                .map_err(|m| ApiError(EngineError::invalid("state", m)))?,
+        ),
+    };
+    let f = MusicRequestFilter {
+        user: q.mine.unwrap_or(false).then_some(who.id),
+        state,
+        limit: q.limit.unwrap_or(50),
+        offset: q.offset.unwrap_or(0),
+    };
+    let rows = blk(&s, move |s| Ok(requests_json(s, &who, &s.list(&who, f)?))).await?;
+    Ok(Json(json!({"requests": rows})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateBody {
+    kind: MusicRequestKind,
+    mbid: String,
+    title: String,
+    artist: Option<String>,
+}
+
+async fn create(a: Authed, s: Svc, V1Json(b): V1Json<CreateBody>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let n = NewMusicRequest {
+        kind: b.kind,
+        mbid: b.mbid,
+        title: b.title,
+        artist: b.artist,
+    };
+    let r = blk(&s, move |s| {
+        if !s.may_ask(&who)? {
+            return Err(EngineError::Forbidden);
+        }
+        Ok(request_json(s, &who, &s.create(&who, n)?))
+    })
+    .await?;
+    Ok(Json(r))
+}
+
+async fn rights(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let (rights, may_ask) = blk(&s, move |s| Ok((s.rights(&who)?, s.may_ask(&who)?))).await?;
+    let mut v =
+        serde_json::to_value(rights).map_err(|e| ApiError(EngineError::Io(e.to_string())))?;
+    // `perm` stays what the person was given; `request` says whether asking works now.
+    v["request"] = json!(may_ask);
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct RawId(String);
+
+async fn get_one(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    // A bad id is "not found" only while music is on; off wins, so the area stays invisible.
+    let id = local_id(&id);
+    let r = blk(&s, move |s| {
+        let r = s.get(&who, id.map_err(|_| EngineError::NotFound)?)?;
+        Ok(request_json(s, &who, &r))
+    })
+    .await?;
+    Ok(Json(r))
+}
+
+async fn delete_one(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let id = local_id(&id)?;
+    s.delete_and_stop(&who, id).await.map_err(ApiError)?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn approve(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let id = local_id(&id)?;
+    let r = blk(&s, move |s| {
+        Ok(request_json(s, &who, &s.approve(&who, id)?))
+    })
+    .await?;
+    Ok(Json(r))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DeclineBody {
+    reason: Option<String>,
+}
+
+async fn decline(
+    a: Authed,
+    s: Svc,
+    V1Path(RawId(id)): V1Path<RawId>,
+    V1Json(b): V1Json<DeclineBody>,
+) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let id = local_id(&id)?;
+    let r = blk(&s, move |s| {
+        Ok(request_json(s, &who, &s.decline(&who, id, b.reason)?))
+    })
+    .await?;
+    Ok(Json(r))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RightsQuery {
+    user_id: Option<Id>,
+}
+
+/// `GET /admin/music-request-rights?userId=`: no `userId` = the default row.
+async fn get_rights(a: Authed, s: Svc, V1Query(q): V1Query<RightsQuery>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.rights_view(&who, q.user_id)).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RightsBody {
+    user_id: Option<Id>,
+    rights: MusicRights,
+}
+
+async fn set_rights(a: Authed, s: Svc, V1Json(b): V1Json<RightsBody>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.set_rights(&who, b.user_id, &b.rights)).await?;
+    Ok(Json(json!({"saved": true})))
+}
+
+async fn quota(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.quota_defaults(&who)).await?)
+}
+
+async fn set_quota(a: Authed, s: Svc, V1Json(b): V1Json<MusicQuotaDefaults>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.set_quota_defaults(&who, b)).await?;
+    Ok(Json(json!({"saved": true})))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    kinds: Option<String>,
+}
+
+/// The kinds a search asks for: `artist`, `album`, `track`, comma separated. Without `kinds` it
+/// is artists and albums, as before.
+fn search_kinds(raw: Option<&str>) -> Result<(bool, bool, bool), ApiError> {
+    let Some(raw) = raw else {
+        return Ok((true, true, false));
+    };
+    let (mut artist, mut album, mut track) = (false, false, false);
+    for k in raw.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        match k {
+            "artist" => artist = true,
+            "album" => album = true,
+            "track" => track = true,
+            _ => {
+                return Err(ApiError(EngineError::invalid(
+                    "kinds",
+                    "artist, album or track, comma separated",
+                )));
+            }
+        }
+    }
+    if !(artist || album || track) {
+        return Err(ApiError(EngineError::invalid(
+            "kinds",
+            "artist, album or track, comma separated",
+        )));
+    }
+    Ok((artist, album, track))
+}
+
+/// `GET /music-requests/search?q=&kinds=`: artists, albums and, when asked, tracks from
+/// MusicBrainz, for the request page. Every hit says `inLibrary` and names a request the caller
+/// can see. Needs the right to request; the answers are cached and paced by the catalog.
+async fn search(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<SearchQuery>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let (artist, album, track) = search_kinds(q.kinds.as_deref())?;
+    blk(&s, move |s| s.may_search(&who)).await?;
+    let Some(Extension(cat)) = c else {
+        return Err(ApiError(EngineError::External {
+            provider: "musicbrainz".into(),
+        }));
+    };
+    let mut found = if artist || album {
+        cat.search(&q.q).await.map_err(ApiError)?
+    } else {
+        Default::default()
+    };
+    if !artist {
+        found.artists.clear();
+    }
+    if !album {
+        found.albums.clear();
+    }
+    // Songs nobody here can bring are not offered.
+    let songs = track && !blk(&s, |s| Ok(s.only_albums())).await?;
+    let tracks = if songs {
+        Some(cat.search_tracks(&q.q).await.map_err(ApiError)?)
+    } else {
+        track.then(Vec::new)
+    };
+    let who = actor(&a);
+    ok(&blk(&s, move |s| Ok(s.flag_search(&who, found, tracks))).await?)
+}
+
+fn mbid_of(raw: &str) -> Result<String, ApiError> {
+    let ok = raw.len() == 36
+        && raw.chars().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    if ok {
+        Ok(raw.to_ascii_lowercase())
+    } else {
+        Err(ApiError(EngineError::NotFound))
+    }
+}
+
+#[derive(Deserialize)]
+struct MbidPath(String);
+
+/// `GET /music-requests/albums/{mbid}`: an album (release group) with its track list and the
+/// flags; 404 for an unknown album.
+async fn album_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path<MbidPath>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.may_search(&who)).await?;
+    let id = mbid_of(&id)?;
+    let Some(Extension(cat)) = c else {
+        return Err(ApiError(EngineError::External {
+            provider: "musicbrainz".into(),
+        }));
+    };
+    let d = cat
+        .album_detail(&id)
+        .await
+        .map_err(ApiError)?
+        .ok_or(ApiError(EngineError::NotFound))?;
+    ok(&blk(&s, move |s| Ok(s.flag_album_page(&who, d))).await?)
+}
+
+/// `GET /music-requests/artists/{mbid}`: an artist with their albums and the flags.
+async fn artist_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path<MbidPath>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.may_search(&who)).await?;
+    let id = mbid_of(&id)?;
+    let Some(Extension(cat)) = c else {
+        return Err(ApiError(EngineError::External {
+            provider: "musicbrainz".into(),
+        }));
+    };
+    let d = cat
+        .artist_detail(&id)
+        .await
+        .map_err(ApiError)?
+        .ok_or(ApiError(EngineError::NotFound))?;
+    ok(&blk(&s, move |s| Ok(s.flag_artist_page(&who, d))).await?)
+}
+
+async fn lidarr_get(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.lidarr_get(&who)).await?;
+    Ok(Json(json!({"lidarr": v})))
+}
+
+async fn lidarr_save(a: Authed, s: Svc, V1Json(b): V1Json<LidarrInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.lidarr_save(&who, b)).await?)
+}
+
+async fn lidarr_delete(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.lidarr_delete(&who)).await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn lidarr_test(a: Authed, s: Svc, V1Json(b): V1Json<LidarrProbeInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&s.lidarr_probe(&who, b).await.map_err(ApiError)?)
+}
+
+async fn lidarr_run(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&s.lidarr_run_now(&who).await.map_err(ApiError)?)
+}
+
+async fn slskd_get(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.slskd_get(&who)).await?;
+    Ok(Json(json!({"slskd": v})))
+}
+
+async fn slskd_save(a: Authed, s: Svc, V1Json(b): V1Json<SlskdInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.slskd_save(&who, b)).await?)
+}
+
+async fn slskd_delete(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    s.slskd_remove(&who).await.map_err(ApiError)?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn slskd_test(a: Authed, s: Svc, V1Json(b): V1Json<SlskdProbeInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&s.slskd_probe(&who, b).await.map_err(ApiError)?)
+}
+
+async fn slskd_run(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&s.slskd_run_now(&who).await.map_err(ApiError)?)
+}
+
+async fn usenet_get(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.usenet_get(&who)).await?;
+    Ok(Json(json!({"usenet": v})))
+}
+
+async fn usenet_save(a: Authed, s: Svc, V1Json(b): V1Json<UsenetInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.usenet_save(&who, b)).await?)
+}
+
+async fn usenet_delete(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    s.usenet_remove(&who).await.map_err(ApiError)?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn usenet_test(a: Authed, s: Svc, V1Json(b): V1Json<UsenetProbeInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&s.usenet_probe(&who, b).await.map_err(ApiError)?)
+}
+
+async fn usenet_run(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&s.usenet_run_now(&who).await.map_err(ApiError)?)
+}
+
+/// `GET /admin/music-usenet/wanted`: every album Usenet works on, wanted ones first.
+async fn usenet_wanted(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.usenet_wanted(&who)).await?;
+    Ok(Json(json!({"wanted": v})))
+}
+
+/// `GET /admin/music-usenet/quarantine`: Usenet folders that failed the check, with why.
+async fn usenet_quarantine(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.usenet_quarantine(&who)).await?;
+    Ok(Json(json!({"quarantine": v})))
+}
+
+/// `POST /admin/music-usenet/quarantine/{id}/release`: the folder is the album after all.
+async fn usenet_quarantine_release(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.usenet_quarantine_release(&who, &id)).await?;
+    Ok(Json(json!({"released": true})))
+}
+
+/// `DELETE /admin/music-usenet/quarantine/{id}`: the files are thrown away.
+async fn usenet_quarantine_delete(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.usenet_quarantine_delete(&who, &id)).await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+/// `GET /admin/music-wanted`: every album slskd works on, wanted ones first.
+async fn wanted_list(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.wanted_list(&who)).await?;
+    Ok(Json(json!({"wanted": v})))
+}
+
+async fn wanted_retry(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let id = local_id(&id);
+    // slskd first; a request it holds no job for may be a Usenet one.
+    blk(&s, move |s| {
+        let id = id.map_err(|_| EngineError::NotFound)?;
+        match s.wanted_retry(&who, id) {
+            Err(EngineError::NotFound) => s.usenet_wanted_retry(&who, id),
+            r => r,
+        }
+    })
+    .await?;
+    Ok(Json(json!({"retry": true})))
+}
+
+/// `GET /admin/music-quarantine`: folders that failed the check after the download, with why.
+async fn quarantine_list(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let v = blk(&s, move |s| s.quarantine_list(&who)).await?;
+    Ok(Json(json!({"quarantine": v})))
+}
+
+/// `POST /admin/music-quarantine/{id}/release`: the folder is the album after all.
+async fn quarantine_release(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.quarantine_release(&who, &id)).await?;
+    Ok(Json(json!({"released": true})))
+}
+
+/// `DELETE /admin/music-quarantine/{id}`: the files are thrown away.
+async fn quarantine_delete(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    blk(&s, move |s| s.quarantine_delete(&who, &id)).await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+async fn wanted_cancel(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let id = local_id(&id)?;
+    match s.wanted_cancel(&who, id).await {
+        Err(EngineError::NotFound) => s.usenet_wanted_cancel(&who, id).await,
+        r => r,
+    }
+    .map_err(ApiError)?;
+    Ok(Json(json!({"cancelled": true})))
+}

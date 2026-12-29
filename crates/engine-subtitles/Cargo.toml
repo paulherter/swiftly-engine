@@ -1,0 +1,30 @@
+[package]
+name = "engine-subtitles"
+description = "Subtitles from OpenSubtitles (SUBS-1): search by file hash, IMDb/TMDB id and language, download, rate limit and daily quota"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# A small fake OpenSubtitles server for the tests of this and other crates. Never in a build that serves.
+testing = []
+
+[dependencies]
+engine-domain.workspace = true
+engine-core.workspace = true
+engine-requests = { path = "../engine-requests" }
+swiftly-net.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "net", "io-util", "macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+engine-subtitles = { path = ".", features = ["testing"] }
+engine-testkit.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net", "io-util", "sync"] }
+
+[lints]
+workspace = true

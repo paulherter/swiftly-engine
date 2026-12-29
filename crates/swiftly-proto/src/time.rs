@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Jellyfin's date format without a date library: ISO 8601 UTC with seven fractional digits.
 
 /// `2026-11-29T12:00:00.0000000Z` for a Unix time in milliseconds.

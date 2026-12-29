@@ -1,0 +1,19 @@
+name: Question
+description: Ask how something works or how to set it up.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: "The [FAQ](https://github.com/paulherter/swiftly-engine/blob/main/docs/FAQ.md) answers the most common questions. Please leave out passwords, keys and public addresses."
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What do you want to do, and what have you tried?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Swiftly Engine version
+      description: Shown in Settings, System. Leave it empty if you have not installed it yet.

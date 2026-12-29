@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/*", "vendor/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-beta.1"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -14,10 +14,28 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 ts-rs = "12"
+utoipa = { version = "5", default-features = false, features = ["macros"] }
+argon2 = "0.5"
+blake3 = "1"
+rand = "0.9"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path", "original-uri", "ws", "multipart"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tracing = "0.1"
 
 swiftly-proto = { path = "crates/swiftly-proto" }
 engine-domain = { path = "crates/engine-domain" }
 engine-testkit = { path = "crates/engine-testkit" }
+engine-auth = { path = "crates/engine-auth" }
+engine-core = { path = "crates/engine-core" }
+engine-api-jellyfin = { path = "crates/engine-api-jellyfin" }
+engine-api-swiftly = { path = "crates/engine-api-swiftly" }
+engine-db = { path = "crates/engine-db" }
+engine-images = { path = "crates/engine-images" }
+engine-meta = { path = "crates/engine-meta" }
+engine-hub = { path = "crates/engine-hub" }
 
 # Player crates, vendored. Only types, no ICU, no HTTP stack.
 swiftly-rules = { path = "vendor/swiftly-rules", default-features = false }
@@ -50,3 +68,17 @@ debug = 0
 opt-level = 3
 lto = "thin"
 strip = "symbols"
+
+# Argon2 at 32 MiB / t=3 is far too slow unoptimised; tests hash and verify often.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+# Imported Jellyfin hashes are PBKDF2-SHA512 (Jellyfin uses 210k rounds); unoptimised they hold the login gate for
+# seconds and parallel tests time out on it.
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3

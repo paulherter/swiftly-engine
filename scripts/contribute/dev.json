@@ -1,0 +1,134 @@
+{
+ "leave_out": ["crates/engine-web/dist/index.html"],
+ "name": "Swiftly Engine",
+ "ask": "https://github.com/paulherter/swiftly-engine/issues/new/choose",
+ "help_page": "https://github.com/paulherter/swiftly-engine/blob/main/CONTRIBUTING.md#if-it-does-not-start",
+ "space_gb": 10,
+ "node": [
+  [
+   22,
+   22,
+   2
+  ],
+  [
+   24,
+   15
+  ],
+  [
+   26
+  ]
+ ],
+ "groups": {
+  "Start here": [
+   "doctor",
+   "run",
+   "web"
+  ],
+  "Your change": [
+   "check",
+   "test",
+   "picture",
+   "all"
+  ]
+ },
+ "commands": {
+  "doctor": {
+   "say": "look what is missing on this computer, and how to get it"
+  },
+  "run": {
+   "say": "start the server with its web interface and a small test film",
+   "not_on": {
+    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+   },
+   "needs": [
+    "compiler",
+    "rust",
+    "node",
+    "ffmpeg",
+    "space"
+   ],
+   "run": [
+    [
+     "bash",
+     "scripts/contribute/run.sh"
+    ]
+   ]
+  },
+  "web": {
+   "say": "beside it: the web interface that shows each change at once",
+   "not_on": {
+    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+   },
+   "needs": [
+    "node"
+   ],
+   "in": "web",
+   "say_before": [
+    "",
+    "Leave ./dev run open in another terminal. Open http://localhost:5173 and sign in as dev, password only-for-testing. Ctrl+C ends it."
+   ],
+   "run": [
+    [
+     "npm",
+     "run",
+     "dev"
+    ]
+   ]
+  },
+  "check": {"options": ["./dev check --known    also the older findings, with their places"], 
+   "say": "the quick check before a pull request: design, components, layout of the code"
+  },
+  "test": {"options": ["./dev test --list     only name them"], 
+   "say": "run only the tests that belong to your change"
+  },
+  "picture": {
+   "say": "pictures of a page, wide and as on a phone: ./dev picture settings/libraries before",
+   "not_on": {
+    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+   },
+   "needs": [
+    "node"
+   ],
+   "run": [
+    [
+     "node",
+     "scripts/contribute/pictures.mjs"
+    ]
+   ]
+  },
+  "all": {
+   "say": "everything GitHub checks for the server; takes long the first time",
+   "not_on": {
+    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+   },
+   "needs": [
+    "compiler",
+    "rust",
+    "node",
+    "ffmpeg",
+    "space"
+   ],
+   "run": [
+    [
+     "bash",
+     "scripts/ci.sh"
+    ]
+   ]
+  }
+ },
+ "needs": {
+  "app": {
+   "say": "the server",
+   "next": "./dev run",
+   "parts": [
+    "git",
+    "curl",
+    "compiler",
+    "rust",
+    "node",
+    "ffmpeg",
+    "space"
+   ]
+  }
+ }
+}

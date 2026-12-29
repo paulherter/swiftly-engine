@@ -1,0 +1,214 @@
+[
+ {
+  "username": "mia",
+  "token": 28816303,
+  "fileCount": 20,
+  "files": [
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\01 - Airbag.flac",
+    "size": 30000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 284,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\02 - Paranoid Android.flac",
+    "size": 30001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 383,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\03 - Subterranean Homesick Alien.flac",
+    "size": 30002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 267,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\04 - Exit Music (For a Film).flac",
+    "size": 30003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 264,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\05 - Let Down.flac",
+    "size": 30004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 299,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\06 - Karma Police.flac",
+    "size": 30005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 261,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\07 - Fitter Happier.flac",
+    "size": 30006000,
+    "extension": "",
+    "isLocked": false,
+    "length": 117,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\08 - Electioneering.flac",
+    "size": 30007000,
+    "extension": "",
+    "isLocked": false,
+    "length": 230,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\09 - Climbing Up the Walls.flac",
+    "size": 30008000,
+    "extension": "",
+    "isLocked": false,
+    "length": 285,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\10 - No Surprises.flac",
+    "size": 30009000,
+    "extension": "",
+    "isLocked": false,
+    "length": 229,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\11 - Lucky.flac",
+    "size": 30010000,
+    "extension": "",
+    "isLocked": false,
+    "length": 260,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\12 - The Tourist.flac",
+    "size": 30011000,
+    "extension": "",
+    "isLocked": false,
+    "length": 324,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\13 - Man of War.flac",
+    "size": 30012000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\14 - Polyethylene.flac",
+    "size": 30013000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\15 - Pearly.flac",
+    "size": 30014000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\16 - A Reminder.flac",
+    "size": 30015000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\17 - Melatonin.flac",
+    "size": 30016000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\18 - Palo Alto.flac",
+    "size": 30017000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\19 - How I Made My Millions.flac",
+    "size": 30018000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@m\\Radiohead\\OK Computer (Deluxe)\\20 - Lull.flac",
+    "size": 30019000,
+    "extension": "",
+    "isLocked": false,
+    "length": 250,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   }
+  ],
+  "hasFreeUploadSlot": true,
+  "lockedFileCount": 0,
+  "lockedFiles": [],
+  "queueLength": 0,
+  "uploadSpeed": 1500000
+ }
+]

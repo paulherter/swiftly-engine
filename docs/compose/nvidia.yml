@@ -1,0 +1,19 @@
+# Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
+# Swiftly Engine with an NVIDIA card (NVENC). Needs the NVIDIA Container Toolkit on the host.
+# Not yet tested on real NVIDIA hardware: the encoder setup is covered by argument tests only.
+# Start from plain.yml, then add these lines to the service (never `privileged: true`):
+services:
+  swiftly-engine:
+    environment:
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+      - NVIDIA_VISIBLE_DEVICES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, video, compute, utility]
+    # Older compose versions: `runtime: nvidia` instead of the deploy block.
+    # Unraid: add `--runtime=nvidia` under Extra Parameters.
+# Consumer cards limit the number of parallel NVENC sessions; Settings > Convert says so when it is hit.

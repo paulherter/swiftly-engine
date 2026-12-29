@@ -1,0 +1,243 @@
+name: Release image
+
+# Tag v* (for example v0.1.0-beta.1): multi-arch image to ghcr.io with SBOM and provenance, then the release page.
+# Servers find a new version through that page (crates/engine-update/src/releases.rs), never through the image alone.
+# Nightly and manual runs only build (amd64 + arm64) and check the image; they push nothing.
+#
+# Needs in the repository settings (Secrets and variables > Actions), see "Releasing" in DEVELOPING.md:
+#   secret   TMDB_KEY        the TMDB key built into release images; without it, or with a placeholder, a tag stops before the first build
+#   variable UPDATE_PUBKEY   the public half of the update key, 64 hex characters; without it a tag only warns
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/swiftly-engine
+
+jobs:
+  ready:
+    name: everything a release needs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag, templates, notes and keys fit together
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          UPDATE_PUBKEY: ${{ vars.UPDATE_PUBKEY }}
+        run: |
+          set -eu
+          bad() { echo "::error::$*"; fail=1; }
+          fail=0
+          version="${GITHUB_REF_NAME#v}"
+          # The moving tag this run pushes (see "tags" below) must be the one the install templates pull.
+          case "$version" in
+            *-beta*) moving=beta ;;
+            *-*) moving=none; bad "$GITHUB_REF_NAME: only beta and final versions are published" ;;
+            *) moving=latest ;;
+          esac
+          grep -qx "tag: $moving" deploy/templates/spec.yml || bad "the templates pull another tag than '$moving' (deploy/templates/spec.yml)"
+          grep -qx "image: $IMAGE" deploy/templates/spec.yml || bad "the templates pull another image than $IMAGE (deploy/templates/spec.yml)"
+          python3 scripts/gen-templates.py --check || bad "the install templates differ from deploy/templates/spec.yml"
+          grep -qx "version = \"$version\"" Cargo.toml || bad "Cargo.toml has another version than $version"
+          scripts/release-notes.sh "$version" > /dev/null || bad "no release notes for $version in CHANGELOG.md"
+          why="$(printf '%s\n' "$TMDB_KEY" | sh scripts/check-tmdb-key.sh 2>&1)" || bad "repository secret TMDB_KEY: $why"
+          if [ -z "$UPDATE_PUBKEY" ]; then
+            echo "::warning::the repository variable UPDATE_PUBKEY is not set: this image can never update itself, only a newer image can"
+          elif ! printf '%s' "$UPDATE_PUBKEY" | grep -Eqx '[0-9a-f]{64}'; then
+            bad "the repository variable UPDATE_PUBKEY is not 64 lower-case hex characters"
+          fi
+          exit "$fail"
+
+  image:
+    name: image (${{ matrix.arch }})
+    needs: ready
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web UI (the image embeds crates/engine-web/dist)
+        run: cd web && npm ci --no-audit --no-fund && npm run build
+      - uses: docker/setup-buildx-action@v3
+      - name: Build one platform and run the healthcheck
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: swiftly-engine:check
+          # A tag builds with everything the published image gets; other runs build without the key, and say so.
+          build-args: |
+            REPO_OWNER=${{ github.repository_owner }}
+            UPDATE_PUBKEY=${{ vars.UPDATE_PUBKEY }}
+            REQUIRE_TMDB_KEY=${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
+          secrets: |
+            ${{ startsWith(github.ref, 'refs/tags/v') && format('tmdb_key={0}', secrets.TMDB_KEY) || '' }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+      - name: Container starts and reports healthy
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/c" "$RUNNER_TEMP/k" "$RUNNER_TEMP/m"
+          docker run -d --name check -e PUID="$(id -u)" -e PGID="$(id -g)" \
+            -v "$RUNNER_TEMP/c:/config" -v "$RUNNER_TEMP/k:/cache" -v "$RUNNER_TEMP/m:/media:ro" swiftly-engine:check
+          for _ in $(seq 1 60); do
+            if docker exec check /usr/local/bin/swiftly-engine healthcheck; then echo healthy; exit 0; fi
+            sleep 2
+          done
+          docker logs check; exit 1
+      - name: The built-in TMDB key is in the image
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: docker logs check 2>&1 | grep -F "TMDB is on with the key built into this release" > /dev/null
+      - name: ffmpeg is the pinned build
+        run: docker run --rm --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg swiftly-engine:check -version | head -1
+
+  publish:
+    name: publish (multi-arch)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cd web && npm ci --no-audit --no-fund && npm run build
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          # 0.1.0-beta.1 and the moving beta tag (what the docs name); never `latest` for a pre-release.
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=beta,enable=${{ contains(github.ref_name, '-beta') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+      # The arm64 program published below is cross-compiled here, not the one the arm64 runner built and tried above.
+      # The same build again (from the cache of this builder), started once under qemu before anything is pushed.
+      - name: Build the arm64 image that is published
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/arm64
+          load: true
+          tags: swiftly-engine:check-arm64
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ github.event.head_commit.timestamp }}
+            REPO_OWNER=${{ github.repository_owner }}
+            UPDATE_PUBKEY=${{ vars.UPDATE_PUBKEY }}
+            REQUIRE_TMDB_KEY=1
+          secrets: |
+            tmdb_key=${{ secrets.TMDB_KEY }}
+      - name: It starts and reports healthy
+        run: |
+          set -eu
+          docker run -d --name arm --platform linux/arm64 swiftly-engine:check-arm64
+          for _ in $(seq 1 60); do
+            if docker exec arm /usr/local/bin/swiftly-engine healthcheck; then docker rm -f -v arm; exit 0; fi
+            sleep 3
+          done
+          docker logs arm; exit 1
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ github.event.head_commit.timestamp }}
+            REPO_OWNER=${{ github.repository_owner }}
+            UPDATE_PUBKEY=${{ vars.UPDATE_PUBKEY }}
+            REQUIRE_TMDB_KEY=1
+          secrets: |
+            tmdb_key=${{ secrets.TMDB_KEY }}
+          cache-from: type=gha,scope=amd64
+      - name: Manifest lists both platforms
+        run: docker buildx imagetools inspect ${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
+
+  page:
+    name: release page
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      # A new package on ghcr.io is private. Without this look the page would announce an image nobody can pull.
+      - name: Everybody can pull the image
+        run: |
+          set -eu
+          if ! docker manifest inspect "$IMAGE:${GITHUB_REF_NAME#v}" > /dev/null; then
+            echo "::error::$IMAGE is not public yet. Package settings > Change visibility > Public, then run this job again."
+            exit 1
+          fi
+      # What a server reads from it: the tag (its version), draft, prerelease, the address, the date and the files.
+      # No files yet: the update button of a later version needs manifest.json, manifest.json.sig and the programs.
+      - name: Create the release page
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          scripts/release-notes.sh "$version" > "$RUNNER_TEMP/notes.md"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "the release page exists already"
+          else
+            kind=""
+            case "$version" in *-*) kind="--prerelease" ;; esac
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Swiftly Engine $version" --notes-file "$RUNNER_TEMP/notes.md" $kind
+          fi
+      - name: A server can find it
+        run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/tags"
+          grep -qxF "$GITHUB_REF_NAME" "$RUNNER_TEMP/tags"

@@ -3,7 +3,7 @@
 Swiftly Engine is a self-hosted media server written in Rust. It is in beta (0.1.0-beta.1): it runs day to day, and the database layout can still change between betas.
 This page lists what is planned, what is in progress and what is done. It has no dates: we ship when it works.
 
-Last reviewed: 2026-12-26
+Last reviewed: 2026-12-28
 
 ## Planned
 
@@ -11,13 +11,25 @@ Last reviewed: 2026-12-26
 
 ## In progress
 
+- New web interface in the look of Swiftly Player and Swiftly Music on the Mac: shared colours, corners and controls, settings as a window over the page. Not in a release yet.
+- Music pages of the web interface: start page, library, albums, artists, playlists, search, the player at the bottom with lyrics and "Up next". They show your own music. Not in a release yet.
 - Getting ready for the first beta: a fresh install on an empty host (with and without internet) now also signs in, plays a film and saves its progress the way Swiftly Player does, as a repeatable check.
 - Real-app runs for the Jellyfin apps that were only checked by replaying their calls: Infuse, Swiftfin and Symfonium. Findroid, Finamp, Streamyfin, Feishin and Kodi with JellyCon (films) have been played against a real server.
 
 ## Done
 
+- Music requests through Lidarr: it is connected beside Radarr and Sonarr, and then artists and whole albums can be requested in Music, with approval, limits, rights and notices as for films. Nobody gets a right by it that they do not have with films, an album is found once, and a song asked for in an app ends at once with the reason. Without a Lidarr nothing of it shows. Soulseek, Usenet and music import stay off.
+- The side bar of the browser is as wide in Music as in Player, on every page. Before, Safari could keep the width of the half one had left.
+- Descriptions in the Live TV guide show their paragraphs. Some guides write a line break as the characters `\n`, or put a backslash before a quotation mark, and those stood in the text, in the browser and in the apps. Descriptions already stored are right too.
+- A film that runs in Safari goes on by itself after the server restarted, also when one jumps in it right then. Before, it stood still for good without a word, and the browser asked the server for the same piece hundreds of times a second.
+- "Run now" for the optimized versions starts at once on a machine that other programs keep busy. Before, it waited without a word until the load fell.
+- The albums of an artist that are still missing are listed once each. Before, one could stand there twice when MusicBrainz got a new album while its pages were read; an app that expects each album once could close on that page.
+- A film that plays in the browser can be picked up on the phone, as with Jellyfin: while its player is open a tab says over its live connection that it takes stop, pause and seek, so Swiftly Player offers "watch here". The browser stops at the exact place before the phone starts, and then offers to go on there. A closed tab, a paused film, two tabs, Live TV and other accounts are covered by tests.
+- From where a film or an episode stands under "Continue watching" is a server setting (30 seconds, 1 minute, 2 minutes, 5 %, 10 %); 5 % stays the standard. It holds at once for the browser and all apps.
+- The web player puts its controls away while you watch, notices can be removed, a title is never watched and begun at once, and "is here" on the start page names only what really arrived in the last two weeks.
 - Delete a film, or single seasons of a series, with its files from the web interface (administrators). Radarr or Sonarr deletes them and stops looking, a running download is cancelled and the requests go too. Any doubt about a file deletes nothing. Tried with a real Radarr and Sonarr; without them it is not offered.
 - Titles whose files are gone are never deleted by themselves: the server warns when a media folder is away or many titles vanish, and an administrator removes entries from a list.
+- A request says when the search in Radarr or Sonarr is over and nothing was taken, and who manages requests can search again from its page. For a film it also names the reason Radarr gives (blocklisted, not wanted in the profile, or found only by a manual search); the same line goes to the log.
 - HD and 4K are two versions when a normal and a 4K Radarr or Sonarr are connected. Anime settings and override rules come along in the move from Seerr.
 - A title that TMDB can only hand out in parts can be opened, asked for and filled again, with what TMDB does say. An age rating that could not be read keeps the title hidden from people with an age limit, and the log names the reason of every failed TMDB call.
 - A second move from Jellyfin, Emby or Plex brings what is new there and keeps what was changed here.
@@ -42,7 +54,7 @@ Last reviewed: 2026-12-26
 - All settings live in one place in the web: your own and the server's in one list with a search, the page beside it (one after the other on the phone). The old addresses lead there.
 - The web shows what plays on another device of yours: a bar at the bottom (a capsule on the phone) with the place, pause and "Hier weiterschauen", and "Abspielen auf" sends a title to a device, also out of the running player.
 - Films and series in the web are one page each, newest first, with filters, sorting, genres and the letters at the side; the server sorts and filters, so a big library loads page by page.
-- The web shows the switch between Player and Music at the top on every page. Music leads nowhere until its pages are there.
+- The web shows the switch between Player and Music at the top on every page, for people who can see a music library.
 - The web interface has one set of parts (buttons, chips, menus, sheets, switches, rows) and a new frame: side bar, search in the bar, the menu behind the profile and the notices, drawn like the Mac app.
 - Closing the web player always ends it: picture and sound stop at the click, in every phase of loading, and the server is told, also when the whole browser tab closes. Before, the next episode could start by itself after the player was closed, a film closed while it was still loading stayed open on the server, and starting a title from the beginning and closing it before the first picture lost the place it had. Checked in Chromium and WebKit against a mock server.
 - The web player looks and works like today's Swiftly Player on the Mac: the same controls, full-size menus for sound and subtitles, subtitle look, settings with a sleep timer, episodes and chapters, and the same loading and error pages. Jumping is 10 seconds each way, and a double click jumps instead of going to full screen. Compared side by side with pictures of the Mac app; phone, live TV and chapters were built from the app's code without such a picture.
@@ -51,7 +63,6 @@ Last reviewed: 2026-12-26
 - After the move from Seerr the server asks whether requests go through Swiftly Wish from now on. Before, turning Seerr off lost every new request without a word.
 - The pages of the server show the mark of Swiftly Engine and the pictures for the home screen are no longer empty.
 - Books, audiobooks and photos are gone, from the web and for Jellyfin apps: Swiftly is films, series, Live TV and music. Such a folder no longer becomes a library by itself, and a library that is already there shows up nowhere, neither on the start page nor in search or "continue watching". Files and progress are not touched.
-- The music pages of the web are hidden until the Swiftly Music app sets their look. Music apps are not affected.
 - Pictures come back by themselves when the cache was emptied and the database kept (a new disk, a restored backup): covers inside music files, stills of films and episodes, posters and portraits from TMDB, artist pictures and covers of identified albums. Before, some of them stayed away for days or for good.
 - A new title whose poster or details could not be fetched, because TMDB was busy, answered with an error or was not reachable, is asked for again after ten minutes, also when the server was restarted in between. Before, it could stay without its picture for a week. While TMDB is down it gets a single question every ten minutes, not one per title.
 - Cleaning the cache never removes a cover, poster or portrait the library still shows. Before, each one was deleted half a year after it was fetched, or as soon as the folder passed 2 GB.

@@ -1,0 +1,30 @@
+[package]
+name = "engine-scrobble"
+description = "Scrobbling (D14): ListenBrainz and Last.fm per person, now playing, a durable retry queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-domain.workspace = true
+engine-requests = { path = "../engine-requests" }
+swiftly-net.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+rand.workspace = true
+tracing.workspace = true
+md-5 = "0.10"
+tokio = { workspace = true, features = ["sync", "time", "rt", "net"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+[features]
+# A scripted local HTTP server standing in for ListenBrainz and Last.fm (tests of this and other crates).
+testing = ["tokio/io-util", "tokio/net"]
+
+[dev-dependencies]
+engine-scrobble = { path = ".", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net", "io-util", "sync"] }
+
+[lints]
+workspace = true

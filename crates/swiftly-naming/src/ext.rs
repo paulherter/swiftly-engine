@@ -20,7 +20,9 @@ const SUBTITLE: &[&str] = &[
     "ass", "idx", "mks", "sami", "smi", "srt", "ssa", "sub", "sup", "vtt",
 ];
 const LYRICS: &[&str] = &["elrc", "lrc"];
-const IMAGE: &[&str] = &["avif", "bmp", "gif", "jpeg", "jpg", "png", "tbn", "webp"];
+const IMAGE: &[&str] = &[
+    "avif", "bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "tbn", "webp",
+];
 
 /// Class of a file extension, with or without the leading dot, any case.
 pub fn extension_kind(ext: &str) -> FileKind {

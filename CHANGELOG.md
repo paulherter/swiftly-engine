@@ -1,0 +1,91 @@
+# Changelog
+
+## 0.1.0-beta.1
+
+First public beta. Some things can still change between betas; the server makes a checked copy of its database before it changes the layout.
+What does not work yet and what nobody has checked is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+### Library and metadata
+
+- A scan makes titles searchable within seconds and keeps a title's identity when its file is renamed or moved.
+- Movies, series, seasons, extras and music are recognized from file names, tested against more than 500 real-world names.
+- A folder that mixes movies and series shows both.
+- TMDB titles and plots arrive in your language, with a fallback to English. Series that TMDB does not know by their folder name are found through TVmaze.
+- Posters, backdrops, logos and episode stills follow your language first, then text-free art, then English.
+- Local posters, NFO files and clean episode titles are read after every scan.
+- Every video gets a frame-grab picture; files an interrupted scan never probed are picked up again.
+- Titles whose files are gone are hidden, not deleted, and come back as they were. An administrator sees them in a list per library and can remove the entries. `SWIFTLY_PURGE_MISSING=true` removes them after 30 days.
+- An administrator can delete a film, or single seasons of a series, with its files: Radarr or Sonarr deletes them and stops looking, and the requests go too. A window lists before what goes along with the videos, and a file that is not surely part of it has to be ticked. When it is not sure which file belongs to the title, nothing is deleted. The rare cases in which a subtitle or picture goes along unlisted are in [docs/LIMITATIONS.md](docs/LIMITATIONS.md#known-gaps).
+- Settings > System warns when a media folder can not be reached or many titles vanished at once. While a library folder is away or empty nothing in it is hidden or removed.
+- A network drive that does not answer holds up its own files only; films on other disks still start.
+
+### Playback
+
+- A film that plays in the browser can be picked up on the phone: Swiftly Player offers it, the browser stops at the exact place, and afterwards the browser offers to go on there.
+- An administrator can choose from where a film stands under "Continue watching": 30 seconds, 1 minute, 2 minutes, 5 % (default) or 10 %.
+- Direct Play with seeking and watch progress; HLS remux and transcoding with hardware encoding.
+- The first playlist of a large file starts at once instead of waiting for a scan of the whole file.
+- Video conversion is off on a new server. A file that needs it tells the app why and where an admin can turn it on.
+- A built-in test checks what the graphics chip can decode and encode (H.264, HEVC, AV1, VP9), HDR tone mapping and the full conversion path, and explains failures.
+- HDR10 and HLG play with correct colours on screens without HDR. Dolby Vision profile 5 is refused with a message instead of wrong colours.
+- Subtitle files (`.srt`, `.vtt`, `.ass`) and text tracks inside files are sent as WebVTT.
+- Intro, recap and credits detection with skip buttons, and scrub previews made in a night window.
+- One call returns a playback plan: how to play the file, which streams, skip segments, scrub previews and chapters, with signed stream links.
+- A bandwidth ladder offers lower levels for slow connections, and a bandwidth test lets an app pick the level.
+- Dolby Digital, DTS and TrueHD films play with sound in every browser.
+- On a slow line the web player steps down to a smaller level within about 2 seconds and keeps playing without a stop.
+
+### Apps and compatibility
+
+- A title is either watched or in "Continue watching", never both. Starting a watched film again puts it back into that row.
+- A Jellyfin-compatible API: sign-in with passwords or Quick Connect, library browsing, search, filters, favourites, watched marks, playlists, live updates, and server discovery on UDP 7359.
+- A Live TV channel that breaks off comes back by itself in the browser. A channel that is missing from its list for a while keeps its favourites.
+- Radarr and Sonarr connect with an API key, and a new file is picked up by a scan of just its folder within seconds.
+- Music for Finamp and Symfonium: artists, albums, tracks, genres, instant mixes, lyrics from `.lrc` files and conversion to MP3, AAC or Opus.
+- Live TV from an M3U playlist and an XMLTV guide, with a seven-day guide, HDHomeRun network tuners and DVB hardware through tvheadend. Live TV is for watching, there is no recording. See [docs/LIVETV-TUNERS.md](docs/LIVETV-TUNERS.md).
+- The music pages of the web interface show your own music library in the look of Swiftly Music on the Mac: start page, albums, artists, songs, playlists, search, lyrics and what plays next.
+- Music apps that speak OpenSubsonic (Symfonium, Feishin and others) under `/rest`, with app passwords.
+- There is no plugin system; features are built in. Webhooks tell other tools about new titles, playback, requests and problems, and API keys open the REST API.
+- Remote control of other sessions through the Jellyfin-compatible API and the Swiftly API.
+- A change feed (`/swiftly/v1/sync`) so an app can fetch what changed since its last visit, and unknown values from a newer server decode to a safe default instead of failing.
+- Tested with real apps: Findroid, Finamp, Streamyfin, Feishin and Kodi with JellyCon (films). Infuse, Swiftfin and Symfonium are answered but not run against the server yet. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+- A versioned Swiftly API under `/swiftly/v1` with an OpenAPI document at `/swiftly/v1/openapi.json`.
+- Built-in requests: search TMDB, request a movie or a series by season, approve, send to Radarr or Sonarr, and follow progress. Seerr-compatible routes let request apps work against it.
+- Several Radarr and Sonarr, one for HD and one for 4K, with settings of their own for anime. With both, HD and 4K are two versions that can be asked for one by one.
+- Music requests through Lidarr: connect it beside Radarr and Sonarr, then artists and whole albums can be requested in Music, with approval, limits, rights and notices as for films. Without a Lidarr nobody sees anything of it.
+- When Radarr or Sonarr searched and took nothing, the request says so instead of "searching", and who manages requests can search again and reads why Radarr refused what it found.
+- Titles to request come in the language chosen for the server. People with an age limit do not see requests, watchlist titles and notices above it.
+- Artists of your music library get a picture and a short text from Wikimedia Commons and Wikipedia (found through MusicBrainz, no key), with author, licence and source kept; local artwork, NFO texts and your own edits always win.
+- Instant mixes and radio are ranked from your own library and plays: related artists, tracks played together, recent plays and early skips. Nothing is asked of an outside service.
+
+### Web interface
+
+- Setup, sign-in (also with a code or QR), home, libraries, search, title pages, watchlist, requests, collections, people, playlists and a page to connect a device with a Quick Connect code.
+- A player with audio, subtitle and version menus.
+- A bell with notices: requests, new episodes, and for administrators a newer version of the server. Notices can be removed one by one or all at once.
+- While a film plays, the controls of the player leave after a few quiet seconds, or at once with the pointer. The volume shows its percent.
+- The settings open over the page you came from, and it stands still behind them.
+- Inviting people: a single-use link, valid for 7 days, with a QR code.
+
+### Accounts
+
+- Rights per person: remote access, allowed devices, session limit, lockout and access schedules.
+
+### Moving over
+
+- Import from Jellyfin (database copy or API), Emby (API) and Plex (database copy or API): people, history, favourites, ratings, collections and playlists. A preview comes first. A second run brings only what is new on the old server and keeps what was changed here. See [docs/MIGRATION.md](docs/MIGRATION.md).
+
+### Running it
+
+- Updates come as a new image. Once a day the server looks for a newer version and tells the administrators (`SWIFTLY_UPDATE_CHECK=false` switches it off). An update button comes later.
+- The container starts with `PUID` and `PGID` or as your own user, stops cleanly within 30 seconds and answers "migrating" while the database updates.
+- Nightly database backups (7 daily and 4 weekly, each one checked), also after a wrong clock, automatic restore of the newest good backup, `swiftly-engine backup` and `swiftly-engine admin reset-password`.
+- A fault in one request or background job answers 500 and no longer stops the server.
+- A support file with version, health, settings without secrets and the last 500 log lines.
+- Sign-in is limited to 20 tries a minute per account; a flood of password checks gets a "busy" answer instead of piling up.
+- Forwarded client addresses are trusted only from proxies you list.
+
+### Built, but hidden in this beta
+
+- Scrobbling, optimized 1080p and 720p copies, channel packs, request override rules and the automatic request, incoming webhooks and scheduled calls, and fixed limits for video conversion. How to bring them back is in the [FAQ](docs/FAQ.md#where-are-scrobbling-and-the-other-extras).
+- Soulseek, Usenet for music and music import are not part of this beta (`SWIFTLY_MUSIC` is off). Artists and whole albums can be requested through Lidarr, and your own music library plays in the browser and in music apps.

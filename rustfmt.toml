@@ -1,0 +1,4 @@
+# Same style as the player (a root config also stops rustfmt from reading a parent folder's file).
+edition = "2024"
+max_width = 100
+use_small_heuristics = "Default"

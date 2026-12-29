@@ -1,0 +1,254 @@
+{
+ "client": "swiftly-player-engine",
+ "api": "swiftly",
+ "note": "The calls of Swiftly Player to the engine's own API (crate swiftly-engine-client, as of 2026-12-21), paths as on the wire. Replayed by crates/engine-api-swiftly/tests/it/player_replay.rs; {code} {secret} come from a quick-connect start, {code2} from a second one, {playsession} from a play plan. auth none = no token (the calls before sign-in).",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/system",
+   "auth": "none"
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/auth/login",
+   "body": {
+    "username": "alice",
+    "password": "secret-pass",
+    "deviceId": "replay-login",
+    "deviceName": "Replay",
+    "client": "Swiftly Player",
+    "clientVersion": "1.0"
+   },
+   "auth": "none"
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/auth/quick-connect",
+   "body": {
+    "deviceId": "replay-qc",
+    "deviceName": "Replay TV",
+    "client": "Swiftly Player",
+    "clientVersion": "1.0"
+   },
+   "auth": "none"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/auth/quick-connect/{code}"
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/auth/quick-connect/{code}/approve"
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/auth/quick-connect/poll",
+   "body": {
+    "secret": "{secret}"
+   },
+   "auth": "none"
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/auth/quick-connect/{code2}/deny"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/me"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/libraries"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/home?limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items?libraryId={library}&kind=movie&recursive=true&limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items?parentId={series}&recursive=false&favorite=false&search=a&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items/latest?groupItems=true&libraryId={library}&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items/{series}"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items/{item}/people"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/items/{item}/extras"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/persons/{person}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/user-data/{item}"
+  },
+  {
+   "method": "PATCH",
+   "path": "/swiftly/v1/user-data/{item}",
+   "body": {
+    "played": true,
+    "isFavorite": true,
+    "positionMs": 1000
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/search?q=a&kinds=movie,series&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/sync?limit=50"
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/playback/capabilities",
+   "body": {
+    "containers": [
+     "matroska",
+     "mp4"
+    ],
+    "videoCodecs": [
+     "h264",
+     "hevc"
+    ],
+    "audioCodecs": [
+     "aac",
+     "eac3"
+    ],
+    "subtitles": [
+     "subrip"
+    ],
+    "maxHeight": 2160,
+    "hdr": true,
+    "dv": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/playback/prepare",
+   "body": {
+    "itemId": "{item}"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/playback/plan",
+   "body": {
+    "itemId": "{item}",
+    "capabilities": {
+     "containers": [
+      "matroska",
+      "mp4"
+     ],
+     "videoCodecs": [
+      "h264",
+      "hevc"
+     ],
+     "audioCodecs": [
+      "aac",
+      "eac3"
+     ],
+     "subtitles": [
+      "subrip"
+     ],
+     "maxHeight": 2160,
+     "hdr": true,
+     "dv": false
+    },
+    "startMs": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/playback/{playsession}/progress",
+   "body": {
+    "positionMs": 5000,
+    "paused": false
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/playback/{playsession}/stop",
+   "body": {
+    "positionMs": 6000
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/playback/bandwidth"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/playback/bandwidth/last"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/livetv"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/livetv/channels?limit=50"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/livetv/channels/{item}",
+   "data404": true
+  },
+  {
+   "method": "PUT",
+   "path": "/swiftly/v1/livetv/channels/{item}/favorite",
+   "data404": true
+  },
+  {
+   "method": "DELETE",
+   "path": "/swiftly/v1/livetv/channels/{item}/favorite",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/livetv/groups"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/livetv/guide?from=0&to=3600000&limit=50"
+  },
+  {
+   "method": "GET",
+   "path": "/swiftly/v1/livetv/programs/{item}",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/swiftly/v1/livetv/plan",
+   "data404": true,
+   "body": {
+    "channelId": "{item}"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/swiftly/v1/livetv/streams/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "data404": true
+  }
+ ]
+}

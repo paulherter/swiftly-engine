@@ -1,0 +1,20 @@
+[package]
+name = "engine-web"
+description = "The built web UI, embedded in the binary, with its security headers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+axum.workspace = true
+rust-embed = { version = "8", features = ["compression", "mime-guess"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+tower.workspace = true
+http-body-util.workspace = true
+
+[lints]
+workspace = true

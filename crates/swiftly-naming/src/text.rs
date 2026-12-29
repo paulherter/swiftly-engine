@@ -168,3 +168,67 @@ pub(crate) fn cap(s: &str) -> &str {
         None => s,
     }
 }
+
+/// An episode title that says nothing: `TBA`/`TBD` (a release written before the episode was
+/// titled), `To be announced`, `Episode 3`, `Folge 3`, `Épisode 3` (one word and a number). Such a
+/// title never beats a real one and is never shown when anything better exists.
+pub fn is_generic_episode_title(title: &str) -> bool {
+    let t = title.trim().trim_matches(['-', '.', '_', ' ']);
+    if t.is_empty() {
+        return true;
+    }
+    let l = t.to_lowercase();
+    if matches!(
+        l.as_str(),
+        "tba"
+            | "tbd"
+            | "tbc"
+            | "n/a"
+            | "to be announced"
+            | "to be determined"
+            | "noch offen"
+            | "unbekannt"
+            | "unknown"
+            | "episode"
+    ) {
+        return true;
+    }
+    let Some((word, n)) = t.rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    let word = word.trim().trim_end_matches(['.', ':']);
+    n.trim().parse::<u32>().is_ok()
+        && !word.is_empty()
+        && word.chars().count() <= 14
+        && word.chars().all(char::is_alphabetic)
+}
+
+#[cfg(test)]
+mod generic_title_tests {
+    use super::is_generic_episode_title as g;
+
+    #[test]
+    fn placeholders_are_generic_real_titles_are_not() {
+        for t in [
+            "TBA",
+            " tba ",
+            "TBD",
+            "Episode 3",
+            "Folge 12",
+            "Épisode 3",
+            "Episode",
+            "",
+        ] {
+            assert!(g(t), "{t}");
+        }
+        for t in [
+            "C Alert",
+            "Spider-Man",
+            "5 Jahre TV total!",
+            "Folge mir",
+            "Tba Tomorrow",
+        ] {
+            assert!(!g(t), "{t}");
+        }
+    }
+}

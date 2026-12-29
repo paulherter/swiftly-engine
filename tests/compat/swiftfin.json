@@ -1,0 +1,446 @@
+{
+ "client": "swiftfin",
+ "note": "Swiftfin (iOS/tvOS, jellyfin-sdk-swift 3.4.0): header MediaBrowser with Token first and percent-encoded values, repeated array params, UserViews, Latest/Resume/NextUp rows, library paging with filters, Filters2, UserImage, Splashscreen, PlaybackInfo with a native DeviceProfile, stream with ApiKey, Playing* reports, quick connect.",
+ "auth": "swiftfin",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Splashscreen?format=jpg",
+   "auth": "client",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "client",
+   "body": {
+    "Pw": "secret-pass",
+    "Username": "alice"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Initiate",
+   "auth": "client"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Connect?secret=0123456789abcdef",
+   "auth": "client",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Users/AuthenticateWithQuickConnect",
+   "auth": "client",
+   "data404": true,
+   "body": {
+    "Secret": "0123456789abcdef"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Me"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}"
+  },
+  {
+   "method": "GET",
+   "path": "/UserImage?userId={user}",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}&parentId={library}&limit=20&enableUserData=true&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}&enableUserData=true&limit=20&startIndex=0&mediaTypes=Video&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}&enableRewatching=false&enableUserData=true&limit=20&startIndex=0&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&enableUserData=true&includeItemTypes=Movie&includeItemTypes=Series&recursive=true&limit=20&sortBy=DateCreated&sortOrder=Descending&startIndex=0&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&enableUserData=true&includeItemTypes=Movie&recursive=false&parentId={library}&sortBy=SortName&sortOrder=Ascending&limit=60&startIndex=0&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&includeItemTypes=Movie&recursive=true&filters=IsUnplayed&filters=IsFavorite&genres=Drama&years=2020&nameStartsWith=M&limit=60&startIndex=0&sortBy=Name&sortOrder=Ascending"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&parentId={library}&includeItemTypes=Movie&recursive=true&nameLessThan=A&limit=60"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&personIds={person}&includeItemTypes=Movie&includeItemTypes=Series&recursive=true&sortBy=Name"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&studioIds={studio}&includeItemTypes=Movie&recursive=true&sortBy=Name"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&includeItemTypes=Movie&includeItemTypes=Series&recursive=true&limit=3&sortBy=Random&filters=IsUnplayed"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&searchTerm=mov&includeItemTypes=Movie&includeItemTypes=Series&recursive=true&limit=20&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Filters2?userId={user}&parentId={library}&includeItemTypes=Movie"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Filters?userId={user}&parentId={library}&includeItemTypes=Movie"
+  },
+  {
+   "method": "GET",
+   "path": "/Genres?userId={user}&parentId={library}&sortBy=SortName&includeItemTypes=Movie"
+  },
+  {
+   "method": "GET",
+   "path": "/Studios?userId={user}&parentId={library}"
+  },
+  {
+   "method": "GET",
+   "path": "/Persons?userId={user}&limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Similar?userId={user}&limit=20&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/LocalTrailers?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/SpecialFeatures?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/AdditionalParts?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Seasons?userId={user}&isMissing=false&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}&isMissing=false&enableUserData=true&fields=Overview&fields=MediaStreams&fields=Genres&fields=Studios"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{series}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{season}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/MediaSegments/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Playback/BitrateTest?size=500000"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Primary?maxWidth=400&quality=90&tag=abc",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images/Backdrop?maxWidth=1920",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Images",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "UserId": "{user}",
+    "MaxStreamingBitrate": 20000000,
+    "AutoOpenLiveStream": true,
+    "MediaSourceId": "{source}",
+    "StartTimeTicks": 0,
+    "DeviceProfile": {
+     "Name": "Swiftfin",
+     "MaxStreamingBitrate": 20000000,
+     "DirectPlayProfiles": [
+      {
+       "Container": "mp4,m4v,mov,mkv",
+       "Type": "Video",
+       "VideoCodec": "h264,hevc",
+       "AudioCodec": "aac,ac3,eac3,flac,opus,mp3"
+      }
+     ],
+     "TranscodingProfiles": [
+      {
+       "Container": "ts",
+       "Type": "Video",
+       "Protocol": "hls",
+       "VideoCodec": "h264,hevc",
+       "AudioCodec": "aac,ac3,eac3",
+       "Context": "Streaming",
+       "MaxAudioChannels": "6",
+       "MinSegments": 2,
+       "BreakOnNonKeyFrames": true
+      }
+     ],
+     "CodecProfiles": [
+      {
+       "Type": "Video",
+       "Codec": "h264",
+       "Conditions": [
+        {
+         "Condition": "LessThanEqual",
+         "Property": "VideoLevel",
+         "Value": "52",
+         "IsRequired": false
+        }
+       ]
+      }
+     ],
+     "SubtitleProfiles": [
+      {
+       "Format": "vtt",
+       "Method": "External"
+      },
+      {
+       "Format": "subrip",
+       "Method": "External"
+      },
+      {
+       "Format": "ass",
+       "Method": "Embed"
+      }
+     ]
+    },
+    "EnableDirectPlay": true,
+    "EnableDirectStream": true,
+    "EnableTranscoding": true
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo",
+   "body": {
+    "UserId": "{user}",
+    "MaxStreamingBitrate": 20000000,
+    "AutoOpenLiveStream": true,
+    "MediaSourceId": "{source}",
+    "StartTimeTicks": 0,
+    "DeviceProfile": {
+     "Name": "Swiftfin",
+     "MaxStreamingBitrate": 20000000,
+     "DirectPlayProfiles": [
+      {
+       "Container": "mp4,m4v,mov,mkv",
+       "Type": "Video",
+       "VideoCodec": "h264,hevc",
+       "AudioCodec": "aac,ac3,eac3,flac,opus,mp3"
+      }
+     ],
+     "TranscodingProfiles": [
+      {
+       "Container": "ts",
+       "Type": "Video",
+       "Protocol": "hls",
+       "VideoCodec": "h264,hevc",
+       "AudioCodec": "aac,ac3,eac3",
+       "Context": "Streaming",
+       "MaxAudioChannels": "6",
+       "MinSegments": 2,
+       "BreakOnNonKeyFrames": true
+      }
+     ],
+     "CodecProfiles": [
+      {
+       "Type": "Video",
+       "Codec": "h264",
+       "Conditions": [
+        {
+         "Condition": "LessThanEqual",
+         "Property": "VideoLevel",
+         "Value": "52",
+         "IsRequired": false
+        }
+       ]
+      }
+     ],
+     "SubtitleProfiles": [
+      {
+       "Format": "vtt",
+       "Method": "External"
+      },
+      {
+       "Format": "subrip",
+       "Method": "External"
+      },
+      {
+       "Format": "ass",
+       "Method": "Embed"
+      }
+     ]
+    },
+    "EnableDirectPlay": false,
+    "EnableDirectStream": false,
+    "EnableTranscoding": true,
+    "AudioStreamIndex": 1,
+    "SubtitleStreamIndex": -1
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/stream?static=true&tag=abc&playSessionId=ps1&mediaSourceId={source}&ApiKey={token}",
+   "auth": "none"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/master.m3u8?mediaSourceId={source}&playSessionId=ps1&videoCodec=h264&audioCodec=aac&ApiKey={token}",
+   "auth": "none",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/Trickplay/320/0.jpg",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PlaySessionId": "ps1",
+    "PositionTicks": 0,
+    "IsPaused": false,
+    "IsMuted": false,
+    "CanSeek": true,
+    "PlayMethod": "DirectPlay",
+    "RepeatMode": "RepeatNone",
+    "PlaybackOrder": "Default",
+    "AudioStreamIndex": 1,
+    "SubtitleStreamIndex": -1,
+    "SecondarySubtitleStreamIndex": -1
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PlaySessionId": "ps1",
+    "PositionTicks": 100000000,
+    "IsPaused": true,
+    "IsMuted": false,
+    "CanSeek": true,
+    "PlayMethod": "DirectPlay",
+    "RepeatMode": "RepeatNone",
+    "PlaybackOrder": "Default",
+    "SecondarySubtitleStreamIndex": -1
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "MediaSourceId": "{source}",
+    "PlaySessionId": "ps1",
+    "PositionTicks": 200000000
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserFavoriteItems/{item}?userId={user}"
+  },
+  {
+   "method": "POST",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "DELETE",
+   "path": "/UserPlayedItems/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions"
+  },
+  {
+   "method": "GET",
+   "path": "/Library/MediaFolders?isHidden=false"
+  },
+  {
+   "method": "GET",
+   "path": "/Plugins"
+  },
+  {
+   "method": "GET",
+   "path": "/Devices"
+  },
+  {
+   "method": "GET",
+   "path": "/ScheduledTasks?isHidden=false"
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Programs/Recommended?userId={user}&isAiring=true&limit=10",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/LiveTv/Channels?userId={user}&limit=10",
+   "data404": true
+  }
+ ]
+}

@@ -1,0 +1,134 @@
+[
+ {
+  "username": "lena",
+  "token": 68106872,
+  "fileCount": 12,
+  "files": [
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD1\\01 - Airbag.flac",
+    "size": 30000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 284,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD1\\02 - Paranoid Android.flac",
+    "size": 30001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 383,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD1\\03 - Subterranean Homesick Alien.flac",
+    "size": 30002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 267,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD1\\04 - Exit Music (For a Film).flac",
+    "size": 30003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 264,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD1\\05 - Let Down.flac",
+    "size": 30004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 299,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD1\\06 - Karma Police.flac",
+    "size": 30005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 261,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD2\\07 - Fitter Happier.flac",
+    "size": 31000000,
+    "extension": "",
+    "isLocked": false,
+    "length": 117,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD2\\08 - Electioneering.flac",
+    "size": 31001000,
+    "extension": "",
+    "isLocked": false,
+    "length": 230,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD2\\09 - Climbing Up the Walls.flac",
+    "size": 31002000,
+    "extension": "",
+    "isLocked": false,
+    "length": 285,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD2\\10 - No Surprises.flac",
+    "size": 31003000,
+    "extension": "",
+    "isLocked": false,
+    "length": 229,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD2\\11 - Lucky.flac",
+    "size": 31004000,
+    "extension": "",
+    "isLocked": false,
+    "length": 260,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   },
+   {
+    "code": 1,
+    "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\CD2\\12 - The Tourist.flac",
+    "size": 31005000,
+    "extension": "",
+    "isLocked": false,
+    "length": 324,
+    "bitDepth": 16,
+    "sampleRate": 44100
+   }
+  ],
+  "hasFreeUploadSlot": true,
+  "lockedFileCount": 0,
+  "lockedFiles": [],
+  "queueLength": 0,
+  "uploadSpeed": 1500000
+ }
+]

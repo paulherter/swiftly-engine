@@ -1,0 +1,115 @@
+[
+ {
+  "username": "alice",
+  "directories": [
+   {
+    "directory": "@@xyz\\Music\\Radiohead\\1997 - OK Computer",
+    "fileCount": 6,
+    "files": [
+     {
+      "id": "6f1c0a7e-0000-4000-8000-000000000000",
+      "username": "alice",
+      "direction": "Download",
+      "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\01 - Airbag.flac",
+      "size": 30000000,
+      "startOffset": 0,
+      "state": "Completed, Succeeded",
+      "requestedAt": "2026-12-04T10:00:00Z",
+      "enqueuedAt": "2026-12-04T10:00:01Z",
+      "bytesTransferred": 30000000,
+      "averageSpeed": 1200000.0,
+      "bytesRemaining": 0,
+      "percentComplete": 100.0,
+      "attempts": 0,
+      "removed": false
+     },
+     {
+      "id": "6f1c0a7e-0000-4000-8000-000000000001",
+      "username": "alice",
+      "direction": "Download",
+      "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\02 - Paranoid Android.flac",
+      "size": 30001000,
+      "startOffset": 0,
+      "state": "Completed, Succeeded",
+      "requestedAt": "2026-12-04T10:00:00Z",
+      "enqueuedAt": "2026-12-04T10:00:01Z",
+      "bytesTransferred": 30001000,
+      "averageSpeed": 1200000.0,
+      "bytesRemaining": 0,
+      "percentComplete": 100.0,
+      "attempts": 0,
+      "removed": false
+     },
+     {
+      "id": "6f1c0a7e-0000-4000-8000-000000000002",
+      "username": "alice",
+      "direction": "Download",
+      "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\03 - Subterranean Homesick Alien.flac",
+      "size": 30002000,
+      "startOffset": 0,
+      "state": "Completed, Succeeded",
+      "requestedAt": "2026-12-04T10:00:00Z",
+      "enqueuedAt": "2026-12-04T10:00:01Z",
+      "bytesTransferred": 30002000,
+      "averageSpeed": 1200000.0,
+      "bytesRemaining": 0,
+      "percentComplete": 100.0,
+      "attempts": 0,
+      "removed": false
+     },
+     {
+      "id": "6f1c0a7e-0000-4000-8000-000000000003",
+      "username": "alice",
+      "direction": "Download",
+      "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\04 - Exit Music (For a Film).flac",
+      "size": 30003000,
+      "startOffset": 0,
+      "state": "Completed, Succeeded",
+      "requestedAt": "2026-12-04T10:00:00Z",
+      "enqueuedAt": "2026-12-04T10:00:01Z",
+      "bytesTransferred": 30003000,
+      "averageSpeed": 1200000.0,
+      "bytesRemaining": 0,
+      "percentComplete": 100.0,
+      "attempts": 0,
+      "removed": false
+     },
+     {
+      "id": "6f1c0a7e-0000-4000-8000-000000000004",
+      "username": "alice",
+      "direction": "Download",
+      "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\05 - Let Down.flac",
+      "size": 30004000,
+      "startOffset": 0,
+      "state": "InProgress",
+      "requestedAt": "2026-12-04T10:00:00Z",
+      "enqueuedAt": "2026-12-04T10:00:01Z",
+      "bytesTransferred": 5000,
+      "averageSpeed": 1200000.0,
+      "bytesRemaining": 29999000,
+      "percentComplete": 0.01666444474070124,
+      "attempts": 0,
+      "removed": false
+     },
+     {
+      "id": "6f1c0a7e-0000-4000-8000-000000000005",
+      "username": "alice",
+      "direction": "Download",
+      "filename": "@@xyz\\Music\\Radiohead\\1997 - OK Computer\\06 - Karma Police.flac",
+      "size": 30005000,
+      "startOffset": 0,
+      "state": "Queued, Remotely",
+      "requestedAt": "2026-12-04T10:00:00Z",
+      "enqueuedAt": "2026-12-04T10:00:01Z",
+      "bytesTransferred": 0,
+      "averageSpeed": 1200000.0,
+      "bytesRemaining": 30005000,
+      "percentComplete": 0.0,
+      "attempts": 0,
+      "removed": false
+     }
+    ]
+   }
+  ]
+ }
+]

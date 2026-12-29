@@ -1,0 +1,185 @@
+{
+ "client": "streamyfin",
+ "note": "Streamyfin (Expo/React Native, uses the Jellyfin SDK): home sections, search, trickplay, segments, Jellyseerr links, admin pages.",
+ "known_gap": [],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/System/Info/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Public"
+  },
+  {
+   "method": "GET",
+   "path": "/QuickConnect/Enabled"
+  },
+  {
+   "method": "GET",
+   "path": "/Branding/Configuration"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Ping"
+  },
+  {
+   "method": "GET",
+   "path": "/System/Info"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/Me"
+  },
+  {
+   "method": "GET",
+   "path": "/UserViews?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Users/{user}/Views"
+  },
+  {
+   "method": "GET",
+   "path": "/Items?userId={user}&ParentId={library}&Recursive=true&Limit=40&Fields=ParentId,Overview&SortBy=SortName"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Latest?userId={user}&ParentId={library}&Limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/UserItems/Resume?userId={user}&Limit=20&MediaTypes=Video"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/NextUp?userId={user}&Limit=20"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/Suggestions?userId={user}&type=Movie&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Search/Hints?userId={user}&searchTerm=mov&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Similar?userId={user}&limit=10"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/Intros"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/AdditionalParts"
+  },
+  {
+   "method": "POST",
+   "path": "/Items/{item}/PlaybackInfo?userId={user}",
+   "body": {
+    "UserId": "{user}",
+    "DeviceProfile": {
+     "Name": "Streamyfin"
+    },
+    "EnableDirectPlay": true
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/MediaSegments/{item}"
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/Trickplay/320/0.jpg",
+   "data404": true
+  },
+  {
+   "method": "GET",
+   "path": "/Videos/{item}/master.m3u8?MediaSourceId={item}",
+   "data404": true
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Progress",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 10
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/Sessions/Playing/Stopped",
+   "body": {
+    "ItemId": "{item}",
+    "PositionTicks": 20
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/Genres?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Studios?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Persons?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/{series}/Episodes?userId={user}&seasonId={season}"
+  },
+  {
+   "method": "GET",
+   "path": "/Shows/Upcoming?userId={user}"
+  },
+  {
+   "method": "GET",
+   "path": "/Sessions"
+  },
+  {
+   "method": "GET",
+   "path": "/Devices"
+  },
+  {
+   "method": "GET",
+   "path": "/ScheduledTasks"
+  },
+  {
+   "method": "GET",
+   "path": "/Plugins"
+  },
+  {
+   "method": "GET",
+   "path": "/Localization/Cultures"
+  },
+  {
+   "method": "POST",
+   "path": "/QuickConnect/Initiate",
+   "body": {}
+  },
+  {
+   "method": "GET",
+   "path": "/System/Endpoint"
+  },
+  {
+   "method": "GET",
+   "path": "/Items/{item}/ThemeSongs"
+  }
+ ]
+}

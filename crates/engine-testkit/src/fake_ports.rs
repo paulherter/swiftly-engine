@@ -58,6 +58,17 @@ impl FakeHeaderProbe {
 }
 
 impl HeaderProbe for FakeHeaderProbe {
+    fn probe_with_chapters(
+        &self,
+        path: &std::path::Path,
+        budget: engine_domain::ProbeBudget,
+    ) -> Result<
+        (engine_domain::Tier1Info, engine_domain::ports::ChapterMarks),
+        engine_domain::ProbeError,
+    > {
+        Ok((self.probe(path, budget)?, Vec::new()))
+    }
+
     fn probe(&self, path: &Path, budget: ProbeBudget) -> Result<Tier1Info, ProbeError> {
         let (delay, result) = {
             let mut state = lock(&self.inner);

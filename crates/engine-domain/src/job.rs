@@ -13,6 +13,12 @@ pub enum JobKind {
     Metadata,
     Images,
     Backup,
+    Trickplay,
+    Segments,
+    /// Text subtitle tracks of one file, extracted once into the cache.
+    Subtitles,
+    /// The pre-made HLS ladder of one file (OPT-1), night window only.
+    Optimize,
 }
 
 impl JobKind {
@@ -24,6 +30,10 @@ impl JobKind {
             JobKind::Metadata => "metadata",
             JobKind::Images => "images",
             JobKind::Backup => "backup",
+            JobKind::Trickplay => "trickplay",
+            JobKind::Segments => "segments",
+            JobKind::Subtitles => "subtitles",
+            JobKind::Optimize => "optimize",
         }
     }
 }

@@ -1,0 +1,40 @@
+# Swiftly Engine: save this file as docker-compose.yml, change PUID, PGID and the media path, run `docker compose up -d`, open http://<host>:8096.
+# The tag `beta` always is the newest beta. For another image or a fixed version set SWIFTLY_IMAGE in a .env file.
+services:
+  swiftly-engine:
+    image: ${SWIFTLY_IMAGE:-ghcr.io/paulherter/swiftly-engine:beta}
+    restart: unless-stopped
+    stop_grace_period: 30s     # lets the database close cleanly
+    environment:
+      - PUID=1000              # the user that owns your files: `id -u` and `id -g`
+      - PGID=1000
+      - TZ=Europe/Berlin         # your time zone: background work runs at night
+      # - SWIFTLY_SERVER_ID=...   # optional: take over Jellyfin's server id (see docs/SWITCH-FROM-JELLYFIN.md)
+    ports:
+      # For your home network only. Never open this port to the internet: put Caddy in front (caddy.yml).
+      # Jellyfin used 8096 too: stop it first, or use "8097:8096" while both run.
+      - "8096:8096"
+      # Same server id as your old Jellyfin (data/device.txt)? Set SWIFTLY_SERVER_ID above, before the first start.
+      # A Jellyfin on this host that still answers on 7359/udp: set SWIFTLY_DISCOVERY=false.
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+      - /path/to/media:/media:ro
+      # - /path/on/another/disk:/backups   # optional: every backup is also copied here
+    # GPU (optional, Intel/AMD): the render group is added for you.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    # Root is needed only for the first moments (PUID/PGID); then it is dropped for good.
+    cap_drop: [ALL]
+    # KILL: tini (root) must forward SIGTERM to the engine after it dropped to PUID, or a stop is unclean.
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

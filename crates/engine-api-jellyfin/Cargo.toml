@@ -1,0 +1,47 @@
+[package]
+name = "engine-api-jellyfin"
+description = "Jellyfin-compatible HTTP adapter (axum) over engine-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# `TestPeer`: lets tests pick the client address. Never enable it in a build that serves.
+test-peer = []
+
+[dependencies]
+engine-domain.workspace = true
+engine-auth.workspace = true
+engine-core.workspace = true
+engine-images.workspace = true
+engine-hub.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+engine-ffmpeg = { path = "../engine-ffmpeg" }
+blake3.workspace = true
+swiftly-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-util.workspace = true
+tower.workspace = true
+tracing.workspace = true
+engine-livetv = { path = "../engine-livetv" }
+engine-subtitles = { path = "../engine-subtitles" }
+swiftly-net.workspace = true
+
+[dev-dependencies]
+engine-core = { path = "../engine-core", features = ["testing"] }
+engine-api-jellyfin = { path = ".", features = ["test-peer"] }
+engine-testkit.workspace = true
+engine-requests = { path = "../engine-requests" }
+engine-subtitles = { path = "../engine-subtitles", features = ["testing"] }
+http-body-util.workspace = true
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std", "alloc"] }
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[lints]
+workspace = true

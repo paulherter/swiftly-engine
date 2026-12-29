@@ -1,0 +1,48 @@
+// English for the admin page Benachrichtigungen and the "plays not in the browser" hint (German text is the key).
+export const notifyEn: Record<string, string> = {
+  "Keine Verbindung.": "No connection.",
+  "Neue Titel": "New titles",
+  "Wiedergabe startet": "Playback starts",
+  "Wiedergabe endet": "Playback ends",
+  "Anmeldung fehlgeschlagen": "Sign-in failed",
+  "Problem am Server": "Server problem",
+  "Server aktualisiert": "Server updated",
+  "Anfrage freigegeben": "Request approved",
+  "Anfrage verfügbar": "Request available",
+  "{n} Ereignisse": "{n} events",
+  "Zuletzt gesendet {when}": "Last sent {when}",
+  "{name} bearbeiten": "Edit {name}",
+  "Trag die Adresse ein.": "Enter the address.",
+  "Wähl mindestens ein Ereignis.": "Pick at least one event.",
+};
+
+// The bell in the top bar and the words of the notices (German text is the key).
+export const noticesEn: Record<string, string> = {
+  'Mitteilungen': 'Notifications',
+  'Mitteilungen, {n} ungelesen': 'Notifications, {n} unread',
+  'Alle gelesen': 'Mark all read',
+  'Alle entfernen': 'Remove all',
+  '{title} entfernen': 'Remove {title}',
+  'Keine Mitteilungen': 'No notifications',
+  'Ohne Titel': 'Untitled',
+  '„{title}“ ist freigegeben': '“{title}” is approved',
+  '„{title}“ ist jetzt da': '“{title}” is here now',
+  '„{title}“ wurde abgelehnt': '“{title}” was declined',
+  '„{title}“ hat nicht geklappt': '“{title}” did not work out',
+  'Neue Anfrage: {title}': 'New request: {title}',
+  'Neues Problem: {title}': 'New problem: {title}',
+  'Neue Antwort zu „{title}“': 'New reply on “{title}”',
+  'Problem gelöst: {title}': 'Problem solved: {title}',
+  'Neue Folge: {title}': 'New episode: {title}',
+  'Neues Album: {title}': 'New album: {title}',
+  'Neue Alben von {artist}': 'New albums by {artist}',
+  '{n} Alben': '{n} albums',
+  'Neue Version vom Server: {version}': 'New server version: {version}',
+  '{n} Personen brauchen einen Einladungslink': '{n} people need an invitation link',
+  'Eine Person braucht einen Einladungslink': 'One person needs an invitation link',
+  'Neue Mitteilung': 'New notification',
+  'Mitteilungen sind an': 'Notifications are on',
+  'So sieht eine aus.': 'This is what one looks like.',
+  'gerade eben': 'just now',
+  'gestern': 'yesterday'
+};

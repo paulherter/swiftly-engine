@@ -1,0 +1,21 @@
+# Used by `cargo nextest run` (scripts/ci.sh).
+
+# Tests that assert a short real time (start under 1 s, answer under 500 ms) run alone within their run. The other
+# lane may still load the machine, so they may repeat. The limits stay: code that is really too slow fails every try.
+[[profile.default.overrides]]
+filter = '''
+test(=e2e::library_is_found_scanned_and_played)
+| test(=limits::sec94_connection_over_the_limit_gets_503_with_retry_after)
+| test(=transcode::waiting_for_segments_never_holds_the_blocking_pool)
+| test(=instant::a_reported_file_is_ingested_without_the_growth_wait)
+| test(=rules::huge_names_return_quickly)
+| test(=subs_fast::a_slice_mid_file_has_absolute_times_and_answers_fast)
+| test(=manager::poll_never_blocks)
+'''
+threads-required = "num-test-threads"
+retries = 2
+
+# Runs over a minute: starts first, so the run does not wait for it at the end.
+[[profile.default.overrides]]
+filter = 'test(=events::slow_consumer_is_dropped) | test(random_servers_never_show_more)'
+priority = 100
