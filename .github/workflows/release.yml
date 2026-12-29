@@ -82,7 +82,7 @@ jobs:
         run: cd web && npm ci --no-audit --no-fund && npm run build
       - uses: docker/setup-buildx-action@v3
       - name: Build one platform and run the healthcheck
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime
@@ -154,7 +154,7 @@ jobs:
       # The arm64 program published below is cross-compiled here, not the one the arm64 runner built and tried above.
       # The same build again (from the cache of this builder), started once under qemu before anything is pushed.
       - name: Build the arm64 image that is published
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime
@@ -179,7 +179,7 @@ jobs:
             sleep 3
           done
           docker logs arm; exit 1
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime
