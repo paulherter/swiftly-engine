@@ -40,7 +40,7 @@
 - [ ] Tests are added or updated for the changed behavior; none is weakened.
 - [ ] The API only grew, and saved data stays compatible (no renamed routes, fields, keys or columns).
 - [ ] No new outside service, and no new dependency without a license that fits.
-- [ ] `ROADMAP.md`, `CHANGELOG.md` or the docs are updated when users notice the change.
+- [ ] `CHANGELOG.md` or the docs are updated when users notice the change (`ROADMAP.md` is kept by the maintainers).
 - An AI tool helped: yes / no
 - [ ] I, the person who sends this, have read every changed line.
 - [ ] "Allow edits by maintainers" is on.

@@ -80,6 +80,9 @@ pub fn takes_long(path: &str) -> bool {
         || p.contains("/export")
         || p.contains("/events")
         || p.contains("/import")
+        // Taking out a large library.
+        || p.contains("/admin/libraries/")
+        || p.ends_with("/setup/libraries")
         || p.contains("/upload")
 }
 

@@ -148,6 +148,16 @@ impl LibraryRepo for Store {
     fn delete(&self, id: Id) -> Result<()> {
         self.db.write_blocking(move |tx| library::delete(tx, id))
     }
+    fn remove(&self, id: Id) -> Result<()> {
+        self.db.write_blocking(move |tx| library::remove(tx, id))
+    }
+    fn leave_out(&self, folders: Vec<PathBuf>) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| library::leave_out(tx, &folders))
+    }
+    fn left_out(&self) -> Result<Vec<PathBuf>> {
+        self.db.read_blocking(library::left_out)
+    }
     fn set_state(&self, id: Id, state: &ScanState) -> Result<()> {
         let state = state.clone();
         self.db

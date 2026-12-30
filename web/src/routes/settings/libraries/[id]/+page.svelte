@@ -6,12 +6,14 @@
   import { errorText } from '#lib/api/error-text';
   import type { LibraryOptions, LibraryOptionsPatch } from '#lib/api/identify';
   import { t } from '#lib/i18n';
+  import { ask } from '#lib/parts/ask';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import type { SignName } from '#lib/parts/Sign.svelte';
   import { toast } from '#lib/parts/toast';
   import Choice from '#lib/settings/Choice.svelte';
   import Form from '#lib/settings/Form.svelte';
+  import { goto } from '#lib/settings/go';
   import { infoChoices, libraryTrouble } from '#lib/settings/library-rules';
   import { missingCount } from '#lib/settings/missing-rules';
   import { href } from '#lib/settings/pages';
@@ -23,6 +25,7 @@
   type Data = { library: AdminLibrary; options: LibraryOptions; missing: number };
   let view = $state<Load<Data>>(loading);
   let naming = $state(false);
+  let removing = $state(false);
   const find = async () => {
     const l = (await admin.libraries()).find((x) => x.id === id);
     if (!l) throw new Error('no such library');
@@ -72,6 +75,20 @@
       return errorText(e);
     }
   }
+  async function remove(name: string) {
+    const text = t('Deine Dateien bleiben, wie sie sind. Plätze in Sammlungen und eigene Änderungen gehen verloren. Du kannst den Ordner später wieder hinzufügen.');
+    if (removing || !(await ask(t('„{name}“ entfernen?', { name }), t('Entfernen'), { text }))) return;
+    removing = true;
+    try {
+      await admin.removeLibrary(id);
+      toast(t('Mediathek entfernt'));
+      // eslint-disable-next-line svelte/no-navigation-without-resolve
+      void goto(href('libraries'), { replace: true });
+    } catch (e) {
+      toast(errorText(e), 'warn');
+      removing = false;
+    }
+  }
   async function scan() {
     if (view.kind !== 'ready') return;
     const library = view.data.library;
@@ -111,6 +128,7 @@
       <Choice n="globe" title={t('Sprache')} list={infoChoices('language', options.language)} value={options.language ?? ''} change={(language) => void save({ language })} />
       <Choice n="home" title={t('Land')} list={infoChoices('region', options.country)} value={options.country ?? ''} change={(country) => void save({ country })} />
     </Cells>
+    <Cells><Cell n="trash" tone="kill" title={removing ? t('Wird entfernt …') : t('Mediathek entfernen')} disabled={removing} onclick={() => void remove(library.name)} /></Cells>
   {/snippet}
 </Wait>
 

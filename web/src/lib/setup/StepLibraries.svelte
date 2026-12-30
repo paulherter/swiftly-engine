@@ -13,7 +13,7 @@
   import { shelvesInBrowser, withoutShelves } from '#lib/state/shelves';
   import FolderSheet from './FolderSheet.svelte';
   import { kindName, takeFolder } from './folder';
-  import { canSave, chosen, foldersOf, fromDetected, remove, setKind, toggle, type Folder, type Libraries } from './wizard';
+  import { canSave, chosen, foldersOf, fromDetected, remove, setKind, toggle, unticked, type Folder, type Libraries } from './wizard';
 
   let { done }: { done: () => void } = $props();
   let s = $state<Libraries>({ kind: 'detecting' });
@@ -54,9 +54,10 @@
     if (!canSave(s)) return;
     const folders = foldersOf(s);
     const specs = chosen(s);
+    const leave = unticked(s);
     s = { kind: 'saving', folders };
     try {
-      await v1.saveLibraries(specs);
+      await v1.saveLibraries(specs, leave);
       done();
     } catch (e) {
       s = { kind: 'saveFailed', folders, message: e instanceof ApiError && e.kind === 'offline' ? t('Keine Verbindung. Versuch es gleich noch mal.') : t('Das Speichern hat nicht geklappt. Versuch es gleich noch mal.') };

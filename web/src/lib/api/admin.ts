@@ -334,6 +334,8 @@ export const admin = {
   overview: () => call<Overview>('GET', '/admin/overview'),
   libraries: () => call<{ libraries: AdminLibrary[] }>('GET', '/admin/libraries').then((r) => r.libraries),
   missing: (library: string, offset = 0, limit = 50) => call<MissingTitles>('GET', `/admin/libraries/${library}/missing?offset=${offset}&limit=${limit}`),
+  /** The library and its titles go, never a file. */
+  removeLibrary: (id: string) => call<void>('DELETE', `/admin/libraries/${id}`),
   removeMissing: (library: string, stamp: string) => call<{ removed: number }>('DELETE', `/admin/libraries/${library}/missing?stamp=${encodeURIComponent(stamp)}`).then((r) => r.removed),
   scan: (id: string) => call<{ accepted: boolean }>('POST', `/libraries/${id}/scan`),
   users: () => call<{ users: Person[] }>('GET', '/admin/users').then((r) => r.users),

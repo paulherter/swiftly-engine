@@ -3,7 +3,7 @@ manifestVersion: 1
 id: swiftly-engine
 category: media
 name: Swiftly Engine
-version: "0.1.0-beta.2"
+version: "0.1.0-beta.3"
 tagline: Your own media server. Movies, series, music and Live TV, with many Jellyfin apps.
 description: >-
   Self-hosted media server with a Jellyfin-compatible API and its own web interface.

@@ -18,7 +18,7 @@ pub struct NewLibraries {
     cfg: Config,
     scanner: Arc<dyn LibraryScanner>,
     /// Folders already seen (boot or an earlier check). A folder in here is never added again:
-    /// a library the admin removed stays removed until the next restart (boot re-adds it).
+    /// a library the admin removed stays removed, also after a restart (`LibraryRepo::left_out`).
     known: Mutex<HashSet<PathBuf>>,
     /// New folders with no media file yet (just created, still being copied, or holding other
     /// files, books or photos): looked into again only when their modification time changes, at
@@ -66,12 +66,13 @@ impl NewLibraries {
             let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
             let mut waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
             let existing = LibraryRepo::list(&self.store).unwrap_or_default();
+            let left_out = LibraryRepo::left_out(&self.store).unwrap_or_default();
             let top = crate::detect::top_folders(&self.cfg.media_dir);
             waiting.retain(|root, _| top.iter().any(|(_, r)| r == root));
             let now = Instant::now();
             let fresh: Vec<_> = top
                 .into_iter()
-                .filter(|(_, root)| !known.contains(root))
+                .filter(|(_, root)| !known.contains(root) && !left_out.contains(root))
                 // A folder inside an existing library (also the "Media" library for loose files at
                 // the top) is part of it, not a new library.
                 .filter(|(_, root)| {

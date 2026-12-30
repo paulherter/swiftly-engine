@@ -37,6 +37,20 @@ pub trait LibraryRepo: Send + Sync {
     /// Deletes the library with its dirs, files and items. User data stays (it hangs on
     /// `content_key`, not on items).
     fn delete(&self, id: Id) -> Result<()>;
+    /// [`LibraryRepo::delete`] by a person: its folders are remembered in [`LibraryRepo::left_out`]
+    /// too, so the server does not make the library again by itself. Never touches a file.
+    fn remove(&self, id: Id) -> Result<()> {
+        self.delete(id)
+    }
+    /// A person wants no library for these folders: a library loses them, one with no other folder
+    /// goes, and all of them are remembered. All in ONE transaction. Never touches a file.
+    fn leave_out(&self, _folders: Vec<PathBuf>) -> Result<()> {
+        Ok(())
+    }
+    /// Folders the server makes no library from by itself.
+    fn left_out(&self) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
     fn set_state(&self, id: Id, state: &ScanState) -> Result<()>;
     fn set_last_scan(&self, id: Id, at: i64) -> Result<()>;
     /// Changes the library type and marks every folder as unprocessed, so the next scan reads

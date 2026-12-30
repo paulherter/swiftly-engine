@@ -32,6 +32,7 @@ struct Fake {
     probe: Mutex<SeerrProbe>,
     /// Libraries that exist already and get another kind.
     retyped: Mutex<Vec<Id>>,
+    left: Mutex<Vec<String>>,
 }
 
 impl SetupBackend for Fake {
@@ -56,7 +57,12 @@ impl SetupBackend for Fake {
             }],
         })
     }
-    fn save_libraries(&self, libs: Vec<LibraryInput>) -> Result<SavedLibraries> {
+    fn save_libraries(
+        &self,
+        libs: Vec<LibraryInput>,
+        leave: Vec<String>,
+    ) -> Result<SavedLibraries> {
+        self.left.lock().unwrap().extend(leave);
         let n = libs.len() as u8;
         self.saved.lock().unwrap().extend(libs);
         Ok(SavedLibraries {

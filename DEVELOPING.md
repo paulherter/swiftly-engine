@@ -133,8 +133,9 @@ Rootless podman test run: add `--userns=keep-id --user 1000:1000`, otherwise `/c
 
 ## Releasing
 
-`.github/workflows/release.yml` does everything after a tag `v<version>` (`v0.1.0-beta.1`): it checks that nothing is missing, builds and starts the image
-on amd64 and arm64, pushes `<version>` and the moving tag (`beta` for a beta, `latest` for a final version) and creates the release page. Servers read
+`.github/workflows/release.yml` does everything after a tag `v<version>` (`v0.1.0-beta.1`): it checks that nothing is missing, builds the image once
+on an amd64 and once on an arm64 machine, starts and checks it there, copies exactly these two images (same digests) to `<version>` and the moving tag (`beta` for a beta, `latest` for a final version) and creates the release page.
+A manual run (`gh workflow run release.yml`) rehearses all of it without publishing. Servers read
 that page once a day to find a new version: the tag, `prerelease`, `draft`, the address, the date and the files. A server that runs a
 beta follows betas, one that runs a final version does not.
 

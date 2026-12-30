@@ -64,8 +64,8 @@ pub(crate) fn routes() -> Vec<Entry> {
         ),
         (
             "/admin/libraries/{id}",
-            &["PATCH"],
-            patch(rename_library).layer(small),
+            &["PATCH", "DELETE"],
+            patch(rename_library).delete(remove_library).layer(small),
         ),
         (
             "/admin/libraries/{id}/options",
@@ -429,6 +429,17 @@ async fn rename_library(
     let s = a.session;
     let name = blocking(&st.core, move |c| c.rename_library(&s, id, &b.name)).await?;
     Ok(Json(serde_json::json!({ "name": name })))
+}
+
+/// `DELETE /admin/libraries/{id}`: the library and its titles go, never a file. Its folders do not come back by themselves.
+async fn remove_library(
+    State(st): State<V1State>,
+    a: Authed,
+    V1Path(id): V1Path<Id>,
+) -> Result<StatusCode, ApiError> {
+    let s = a.session;
+    blocking(&st.core, move |c| c.remove_library(&s, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn library_options(

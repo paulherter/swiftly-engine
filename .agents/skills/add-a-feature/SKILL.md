@@ -81,7 +81,7 @@ Use `t('…')` and add the English line to the file of its area in `web/src/lib/
 ## 5. Finish
 
 - `.agents/skills/break-the-ui/SKILL.md` for what can be seen, `.agents/skills/every-device/SKILL.md` for windows, browsers and apps.
-- One line in [CHANGELOG.md](../../../CHANGELOG.md) under `## Unreleased` at the top (add the heading if it is missing) when people notice the change, and in [ROADMAP.md](../../../ROADMAP.md) if it was listed there.
+- One line in [CHANGELOG.md](../../../CHANGELOG.md) under `## Unreleased` at the top (add the heading if it is missing) when people notice the change. The roadmap is kept by the maintainers: leave `ROADMAP.md` as it is and name its entry (`SE-…`) in the pull request.
 - `./dev check`, then `./dev test`.
 - `.agents/skills/review-a-feature/SKILL.md`: someone who did not build it looks at it.
 - `.agents/skills/pull-request/SKILL.md`.

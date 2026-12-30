@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta.3
+
+- First setup: a folder you switch off is no library any more. Before, it was added anyway.
+- Settings > Libraries > a library > Remove library takes a library out. Your files stay, and the folder does not come back by itself.
+
 ## 0.1.0-beta.2
 
 Fixes for the first reports. Your settings, accounts and library stay as they are.
@@ -94,6 +99,21 @@ What does not work yet and what nobody has checked is in [docs/LIMITATIONS.md](d
 - A support file with version, health, settings without secrets and the last 500 log lines.
 - Sign-in is limited to 20 tries a minute per account; a flood of password checks gets a "busy" answer instead of piling up.
 - Forwarded client addresses are trusted only from proxies you list.
+
+### Also in this beta
+
+This list left these out when 0.1.0-beta.1 came out.
+
+- Backups can be copied to a second disk: mount a folder at `/backups`. The backup page, or `swiftly-engine restore <file>`, puts one back on a fresh install.
+- A move from Jellyfin, Emby or Plex takes the libraries along with their folders, language and who may see them, and what the old server hid from somebody stays hidden.
+- Your language decides the sound and the subtitles a film starts with, and switching subtitles off is remembered.
+- A film in several files (cd1, cd2) is one film and plays on by itself.
+- Trailers from YouTube and from NFO files, and seasons and episodes with their own cast.
+- A late report from another device no longer throws your place in a film back.
+- Music apps can keep bookmarks and list internet radio stations; stars for songs, albums and artists show up in every app.
+- Converted sound follows the app and the file: 5.1 stays 5.1 where the app takes it, and sound the app can play is passed through untouched.
+- When the picture cache was emptied, covers, posters and stills come back by themselves.
+- Everybody signs in by picking their name, with a password or PIN, and can report a problem with a title and follow the answer.
 
 ### Built, but hidden in this beta
 

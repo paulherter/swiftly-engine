@@ -114,7 +114,9 @@ pub trait SetupBackend: Send + Sync {
     /// Sub-folders of an allowed folder; `None` lists the roots.
     fn browse(&self, path: Option<&Path>) -> Result<Browse>;
     /// Adds the libraries; a root that already is one keeps its library, which only takes the kind.
-    fn save_libraries(&self, libs: Vec<LibraryInput>) -> Result<SavedLibraries>;
+    /// `leave`: folders somebody unticked. They are no library any more and do not become one by themselves.
+    fn save_libraries(&self, libs: Vec<LibraryInput>, leave: Vec<String>)
+    -> Result<SavedLibraries>;
     /// Old servers' data found in the import folder.
     fn import_sources(&self) -> Result<Vec<ImportSource>>;
     fn save_metadata(&self, language: &str, country: &str, tmdb_key: Option<&str>) -> Result<()>;
@@ -234,6 +236,9 @@ async fn browse(
 #[derive(Deserialize)]
 struct LibrariesBody {
     libraries: Vec<LibraryInput>,
+    /// Paths of folders that were offered and unticked.
+    #[serde(default)]
+    leave: Vec<String>,
 }
 
 async fn save_libraries(
@@ -241,7 +246,7 @@ async fn save_libraries(
     State(st): State<V1State>,
     V1Json(b): V1Json<LibrariesBody>,
 ) -> std::result::Result<Json<Value>, ApiError> {
-    if b.libraries.len() > 64 {
+    if b.libraries.len() > 64 || b.leave.len() > 1024 {
         return Err(bad("libraries", "too many folders"));
     }
     for l in &b.libraries {
@@ -262,9 +267,13 @@ async fn save_libraries(
             return Err(bad("path", "give the absolute path of a folder"));
         }
     }
-    let libs = b.libraries;
+    let usable = |p: &String| p.starts_with('/') && p.len() <= 4096 && !p.contains('\0');
+    if !b.leave.iter().all(usable) {
+        return Err(bad("leave", "give the absolute paths of folders"));
+    }
+    let (libs, leave) = (b.libraries, b.leave);
     let created = on_backend(&a, move |b| {
-        let saved = b.save_libraries(libs)?;
+        let saved = b.save_libraries(libs, leave)?;
         for id in saved.created.iter().chain(&saved.changed) {
             st.scan.trigger(*id);
         }

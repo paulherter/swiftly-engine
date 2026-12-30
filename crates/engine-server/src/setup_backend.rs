@@ -268,7 +268,11 @@ impl SetupBackend for Backend {
         })
     }
 
-    fn save_libraries(&self, libs: Vec<LibraryInput>) -> Result<SavedLibraries> {
+    fn save_libraries(
+        &self,
+        libs: Vec<LibraryInput>,
+        leave: Vec<String>,
+    ) -> Result<SavedLibraries> {
         // Check everything first: a bad folder in the list changes nothing.
         let mut checked = Vec::new();
         for l in libs {
@@ -282,6 +286,16 @@ impl SetupBackend for Backend {
                 _ => LibraryKind::Movies,
             };
             checked.push((l.name.trim().to_owned(), kind, real));
+        }
+        let mut left = Vec::new();
+        for p in leave {
+            let real = self.host.resolve(Path::new(&p))?;
+            if !checked.iter().any(|(_, _, root)| *root == real) {
+                left.push(real);
+            }
+        }
+        if !left.is_empty() {
+            LibraryRepo::leave_out(&self.store, left)?;
         }
         let existing = LibraryRepo::list(&self.store)?;
         let (mut new, mut retype, mut changed) = (Vec::new(), Vec::new(), Vec::new());

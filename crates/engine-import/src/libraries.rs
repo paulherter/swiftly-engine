@@ -26,7 +26,6 @@ use crate::source::{SrcDb, SrcLibrary};
 pub(crate) const MAPPING: &str = "import.libraries";
 const LANGUAGE: &str = "metadata.language";
 const COUNTRY: &str = "metadata.country";
-const LEFT_OUT: &str = "import.left_out_folders";
 /// As in the wizard: more libraries in one go are refused.
 const MAX_LIBRARIES: usize = 64;
 /// Titles looked at to recognise a folder, and how many of them must be there.
@@ -756,13 +755,7 @@ fn left_out(l: &Library) -> LeftOut {
 /// Folders without an automatic library: the old server did not show them either. Boot leaves
 /// them alone; a library somebody makes from one counts as any other.
 pub fn left_out_folders(store: &Store) -> Result<Vec<PathBuf>> {
-    store.db().read_blocking(read_left_out)
-}
-
-fn read_left_out(c: &Connection) -> Result<Vec<PathBuf>> {
-    let v = repo::misc::setting_get(c, LEFT_OUT)?.unwrap_or(Value::Null);
-    let list = v.as_array().into_iter().flatten();
-    Ok(list.filter_map(Value::as_str).map(PathBuf::from).collect())
+    store.db().read_blocking(repo::library::left_out)
 }
 
 /// Kinds that a folder may be mistaken for one another. Home videos count as photos on the old
@@ -1307,12 +1300,9 @@ impl Job {
         }
         self.write_mapping(tx, &steps)?;
         if !left.is_empty() {
-            let mut folders = read_left_out(tx.conn())?;
             for l in &left {
-                repo::library::delete(tx, l.id)?;
-                folders.extend(l.roots.iter().cloned());
+                repo::library::remove(tx, l.id)?;
             }
-            repo::misc::setting_set(tx, LEFT_OUT, &json!(folders), now)?;
         }
         if language == "take" {
             self.write_language(tx, &mut scan)?;

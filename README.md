@@ -42,9 +42,9 @@ One Docker container, for a computer or NAS with Intel, AMD or ARM. In beta.
 
 ## Status
 
-Beta (0.1.0-beta.2). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
+Beta (0.1.0-beta.3). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
 Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md) before you move a library over. The [roadmap](ROADMAP.md) lists what is
-planned, in progress and done, and the [changelog](CHANGELOG.md) lists what each release changed.
+planned, being built and in a beta, and the [changelog](CHANGELOG.md) lists what each release changed.
 
 <br>
 
@@ -156,13 +156,13 @@ The tag `beta` always is the newest beta. Other ready-made files (a setup withou
    The key is also the one line in the file `setup-token` in your `config` folder (with `docker run`: `docker exec swiftly-engine cat /config/setup-token`).
    Only the user in `PUID` and root can read it. It is never written to the log and is deleted when the setup is done, so nobody else in your network can take the server over before you.
 2. "Coming from Jellyfin?" takes over libraries, people and history, from Emby and Plex too. Skip it if not; you can do it later too.
-3. Check the folders that were found and the language of titles. The titles appear while the server is still reading.
+3. Check the folders that were found and the language of titles. A folder you switch off is no library, and does not become one later. The titles appear while the server is still reading.
 
 Everything else is in the settings, behind your picture at the top. Invite others under Settings > People.
 
 **Another folder later.** A new folder directly in your media folder becomes a library by itself once films, series or music are in it, mostly within a minute, at the latest after half an hour. Choose
 any other folder under `/media` in Settings > Libraries > Add folder. A folder outside needs its own line under `volumes` in the Compose file first,
-then `docker compose up -d`. How to connect [Radarr and Sonarr](docs/FAQ.md#how-do-i-connect-radarr-and-sonarr) and
+then `docker compose up -d`. To get rid of a library, open it in Settings > Libraries and choose Remove library: your files stay. How to connect [Radarr and Sonarr](docs/FAQ.md#how-do-i-connect-radarr-and-sonarr) and
 [Live TV](docs/FAQ.md#how-do-i-add-live-tv) is in the FAQ.
 
 <br>

@@ -147,7 +147,8 @@ export const importApi = {
   librariesWaiting: () => call<{ waiting: boolean }>('GET', '/admin/import/libraries').then((r) => r.waiting),
   browse: (path: string | null) => call<BrowseListing>('GET', path ? `/setup/browse?path=${encodeURIComponent(path)}` : '/setup/browse'),
   detect: () => call<{ folders: DetectedFolder[] }>('GET', '/setup/detect').then((r) => r.folders),
-  saveLibraries: (libs: LibrarySpec[]) => call<{ saved: boolean }>('PUT', '/setup/libraries', { libraries: libs }),
+  /** `leave`: folders that are to be no library, now and later. */
+  saveLibraries: (libs: LibrarySpec[], leave: string[] = []) => call<{ saved: boolean }>('PUT', '/setup/libraries', { libraries: libs, ...(leave.length ? { leave } : {}) }),
   detectImport: () =>
     call<{ found: FoundSource[] }>('GET', '/admin/import/detect').then((r) =>
       r.found.filter((f) => f.source === 'jellyfin' && f.mode === 'file').map((f): DetectedImport => ({ kind: 'jellyfin', path: f.location, version: f.version ?? '', users: f.users ?? 0, items: f.titles ?? 0 }))

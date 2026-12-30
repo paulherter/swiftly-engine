@@ -72,6 +72,8 @@ export const addFolder = (s: Libraries, raw: string, kind: FolderKind = 'movies'
 };
 
 export const chosen = (s: Libraries): LibrarySpec[] => foldersOf(s).filter((f) => f.included).map(({ path, name, kind }) => ({ path, name, kind }));
+/** What the server offered and the person unticked. An empty folder is not among them: nobody ticks it, and films may come later. */
+export const unticked = (s: Libraries): string[] => foldersOf(s).filter((f) => f.readable && !f.included && !f.added && f.videoCount > 0).map((f) => f.path);
 export const canSave = (s: Libraries) => (s.kind === 'list' || s.kind === 'saveFailed') && chosen(s).length > 0;
 
 /** Metadata languages and countries the pickers offer. */

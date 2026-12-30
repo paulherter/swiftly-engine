@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { LANGUAGES, choices, addFolder, addPicked, browseLoaded, canChoose, entryFor, upTarget, canSave, chosen, defaultLocale, foldersOf, fromDetected, keepStep, keptStep, nextStep, prevStep, remove, setKind, stepNumber, toggle } from './wizard';
+import { LANGUAGES, choices, addFolder, addPicked, browseLoaded, canChoose, entryFor, upTarget, canSave, chosen, defaultLocale, foldersOf, fromDetected, keepStep, keptStep, nextStep, prevStep, remove, setKind, stepNumber, toggle, unticked } from './wizard';
 
 const d = [
   { path: '/media/Filme', name: 'Filme', kind: 'movies' as const, videoCount: 12, readable: true },
@@ -54,6 +54,15 @@ describe('libraries', () => {
   it('ticks only readable folders with videos', () => {
     const s = fromDetected(d);
     expect(chosen(s).map((c) => c.name)).toEqual(['Filme']);
+  });
+  it('names what was offered and unticked, but no empty, unreadable or added folder', () => {
+    const f = (name: string, more = {}) => ({ path: `/media/${name}`, name, kind: 'movies' as const, videoCount: 3, readable: true, ...more });
+    let s = fromDetected([f('Filme'), f('sort'), f('leer', { videoCount: 0 }), f('Privat', { readable: false })]);
+    expect(unticked(s)).toEqual([]);
+    s = toggle(s, '/media/sort');
+    expect(unticked(s)).toEqual(['/media/sort']);
+    const r = addFolder(s, '/media/mehr');
+    expect(r.ok && unticked(toggle(r.state, '/media/mehr'))).toEqual(['/media/sort']);
   });
   it('no folders is the empty state, add still works', () => {
     const s = fromDetected([]);

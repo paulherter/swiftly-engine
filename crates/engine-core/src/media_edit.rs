@@ -324,6 +324,16 @@ impl Core {
         self.r().libraries.get(lib)
     }
 
+    /// Administrators only; logged. The library goes with its titles, never a file, and its folders do not become one
+    /// again by themselves. Watch state hangs on the content and is there again when somebody adds the folder.
+    pub fn remove_library(&self, s: &Session, lib: Id) -> Result<()> {
+        self.require_admin(s)?;
+        let name = self.r().libraries.get(lib)?.name;
+        self.r().libraries.remove(lib)?;
+        self.audit(s, "library", &("removed", name));
+        Ok(())
+    }
+
     /// Administrators only; logged. One line of 1 to 128 characters that no other library has.
     /// Titles, watch state, lists, pictures and rights hang on ids and stay.
     pub fn rename_library(&self, s: &Session, lib: Id, name: &str) -> Result<String> {

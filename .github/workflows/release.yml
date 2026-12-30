@@ -2,7 +2,9 @@ name: Release image
 
 # Tag v* (for example v0.1.0-beta.1): multi-arch image to ghcr.io with SBOM and provenance, then the release page.
 # Servers find a new version through that page (crates/engine-update/src/releases.rs), never through the image alone.
-# Nightly and manual runs only build (amd64 + arm64) and check the image; they push nothing.
+# Every image is built once, on a machine of its own kind, into a registry that lives only on that machine. What was started and checked
+# there is copied to ghcr.io as it is, with the same digest: nothing is built again and nothing unchecked ever reaches ghcr.io.
+# Nightly and manual runs do the same up to the copy, which then goes to such a local registry; they publish nothing.
 #
 # Needs in the repository settings (Secrets and variables > Actions), see "Releasing" in DEVELOPING.md:
 #   secret   TMDB_KEY        the TMDB key built into release images; without it, or with a placeholder, a tag stops before the first build
@@ -71,6 +73,8 @@ jobs:
         include:
           - { arch: amd64, runner: ubuntu-latest }
           - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      LOCAL: localhost:5000/swiftly-engine
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -80,17 +84,37 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build the web UI (the image embeds crates/engine-web/dist)
         run: cd web && npm ci --no-audit --no-fund && npm run build
+      - name: A registry on this machine
+        run: |
+          mkdir -p "$RUNNER_TEMP/registry"
+          docker run -d --name registry -p 127.0.0.1:5000:5000 -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:2
       - uses: docker/setup-buildx-action@v3
-      - name: Build one platform and run the healthcheck
+        with:
+          driver-opts: network=host
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+      - name: Build one platform
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           target: runtime
           platforms: linux/${{ matrix.arch }}
-          load: true
-          tags: swiftly-engine:check
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ env.LOCAL }}:${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
           # A tag builds with everything the published image gets; other runs build without the key, and say so.
           build-args: |
+            VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || 'dev' }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ github.event.head_commit.timestamp || 'unknown' }}
             REPO_OWNER=${{ github.repository_owner }}
             UPDATE_PUBKEY=${{ vars.UPDATE_PUBKEY }}
             REQUIRE_TMDB_KEY=${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
@@ -98,6 +122,14 @@ jobs:
             ${{ startsWith(github.ref, 'refs/tags/v') && format('tmdb_key={0}', secrets.TMDB_KEY) || '' }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+      - name: Take exactly that image back, by its digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          docker pull "$LOCAL@$DIGEST"
+          docker tag "$LOCAL@$DIGEST" swiftly-engine:check
+          echo "$DIGEST" > "$RUNNER_TEMP/registry/${{ matrix.arch }}.digest"
       - name: Container starts and reports healthy
         run: |
           set -eu
@@ -109,39 +141,70 @@ jobs:
             sleep 2
           done
           docker logs check; exit 1
+      # As a stranger without any settings, too.
+      - name: It starts without any settings
+        run: |
+          set -eu
+          docker run -d --name bare swiftly-engine:check
+          for _ in $(seq 1 60); do
+            if docker exec bare /usr/local/bin/swiftly-engine healthcheck; then docker rm -f -v bare; exit 0; fi
+            sleep 2
+          done
+          docker logs bare; exit 1
       - name: The built-in TMDB key is in the image
         if: startsWith(github.ref, 'refs/tags/v')
         run: docker logs check 2>&1 | grep -F "TMDB is on with the key built into this release" > /dev/null
       - name: ffmpeg is the pinned build
         run: docker run --rm --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg swiftly-engine:check -version | head -1
+      # Only after every check above: the registry of this machine, for the job that publishes.
+      - name: Hand the checked image over
+        run: |
+          set -eu
+          docker stop registry
+          sudo tar cf "$RUNNER_TEMP/image-${{ matrix.arch }}.tar" -C "$RUNNER_TEMP/registry" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   publish:
     name: publish (multi-arch)
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: image
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
+    env:
+      LOCAL: localhost:5000/swiftly-engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: cd web && npm ci --no-audit --no-fund && npm run build
-      - uses: docker/setup-qemu-action@v3
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+      - name: Both checked images in one registry on this machine
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/registry"
+          for arch in amd64 arm64; do sudo tar xf "$RUNNER_TEMP/images/image-$arch.tar" -C "$RUNNER_TEMP/registry"; done
+          docker run -d --name registry -p 127.0.0.1:5000:5000 -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:2
+          for _ in $(seq 1 30); do curl -fsS http://localhost:5000/v2/ > /dev/null && exit 0; sleep 1; done
+          docker logs registry; exit 1
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+        with:
+          driver-opts: network=host
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
@@ -151,56 +214,31 @@ jobs:
             type=semver,pattern={{version}}
             type=raw,value=beta,enable=${{ contains(github.ref_name, '-beta') }}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
-      # The arm64 program published below is cross-compiled here, not the one the arm64 runner built and tried above.
-      # The same build again (from the cache of this builder), started once under qemu before anything is pushed.
-      - name: Build the arm64 image that is published
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: runtime
-          platforms: linux/arm64
-          load: true
-          tags: swiftly-engine:check-arm64
-          build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
-            REVISION=${{ github.sha }}
-            CREATED=${{ github.event.head_commit.timestamp }}
-            REPO_OWNER=${{ github.repository_owner }}
-            UPDATE_PUBKEY=${{ vars.UPDATE_PUBKEY }}
-            REQUIRE_TMDB_KEY=1
-          secrets: |
-            tmdb_key=${{ secrets.TMDB_KEY }}
-      - name: It starts and reports healthy
+      - name: Copy the two checked images under one name
+        env:
+          # A run without a tag copies them within this machine: the same step, nothing published.
+          TAGS: ${{ steps.meta.outputs.tags || 'localhost:5000/rehearsal:check' }}
         run: |
           set -eu
-          docker run -d --name arm --platform linux/arm64 swiftly-engine:check-arm64
-          for _ in $(seq 1 60); do
-            if docker exec arm /usr/local/bin/swiftly-engine healthcheck; then docker rm -f -v arm; exit 0; fi
-            sleep 3
-          done
-          docker logs arm; exit 1
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: runtime
-          platforms: linux/amd64,linux/arm64
-          push: true
-          sbom: true
-          provenance: mode=max
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
-            REVISION=${{ github.sha }}
-            CREATED=${{ github.event.head_commit.timestamp }}
-            REPO_OWNER=${{ github.repository_owner }}
-            UPDATE_PUBKEY=${{ vars.UPDATE_PUBKEY }}
-            REQUIRE_TMDB_KEY=1
-          secrets: |
-            tmdb_key=${{ secrets.TMDB_KEY }}
-          cache-from: type=gha,scope=amd64
-      - name: Manifest lists both platforms
-        run: docker buildx imagetools inspect ${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
+          names=(); while read -r t; do [ -z "$t" ] || names+=(-t "$t"); done <<< "$TAGS"
+          docker buildx imagetools create "${names[@]}" \
+            "$LOCAL@$(cat "$RUNNER_TEMP/registry/amd64.digest")" "$LOCAL@$(cat "$RUNNER_TEMP/registry/arm64.digest")"
+      - name: What is there now is what was checked, for both platforms
+        env:
+          TAGS: ${{ steps.meta.outputs.tags || 'localhost:5000/rehearsal:check' }}
+        run: |
+          set -eu
+          digest() { docker buildx imagetools inspect --raw "$1" | jq -er --arg a "$2" '[.manifests[] | select(.platform.architecture == $a) | .digest] | if length == 1 then .[0] else error("not one image") end'; }
+          while read -r t; do
+            [ -n "$t" ] || continue
+            docker buildx imagetools inspect "$t"
+            for arch in amd64 arm64; do
+              was="$(digest "$LOCAL@$(cat "$RUNNER_TEMP/registry/$arch.digest")" "$arch")"
+              now="$(digest "$t" "$arch")"
+              [ "$was" = "$now" ] || { echo "::error::$t ($arch) is $now, checked was $was"; exit 1; }
+              echo "$t $arch $now: the checked image"
+            done
+          done <<< "$TAGS"
 
   page:
     name: release page
@@ -239,5 +277,11 @@ jobs:
       - name: A server can find it
         run: |
           set -eu
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/tags"
-          grep -qxF "$GITHUB_REF_NAME" "$RUNNER_TEMP/tags"
+          # GitHub's list shows a new page a moment late: ask again for up to a minute, then it is an error.
+          for _ in $(seq 12); do
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/tags"
+            if grep -qxF "$GITHUB_REF_NAME" "$RUNNER_TEMP/tags"; then echo "found"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::the list of releases does not show $GITHUB_REF_NAME"
+          exit 1

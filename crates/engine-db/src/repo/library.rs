@@ -365,6 +365,56 @@ pub fn delete(tx: &mut Tx<'_>, id: Id) -> Result<()> {
     Ok(())
 }
 
+/// Folders that get no library by themselves (the old server did not show them, or somebody left them out or removed
+/// their library here). The name is from the first of these.
+const LEFT_OUT: &str = "import.left_out_folders";
+
+pub fn left_out(c: &Connection) -> Result<Vec<PathBuf>> {
+    let v = misc::setting_get(c, LEFT_OUT)?.unwrap_or_default();
+    let list = v.as_array().into_iter().flatten();
+    Ok(list
+        .filter_map(serde_json::Value::as_str)
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// Boot and the look for new folders pass these by from now on; a library somebody makes from one counts as any other.
+pub fn add_left_out(tx: &mut Tx<'_>, folders: &[PathBuf]) -> Result<()> {
+    let mut all = left_out(tx.conn())?;
+    for f in folders {
+        if !all.contains(f) {
+            all.push(f.clone());
+        }
+    }
+    let now = tx.now();
+    misc::setting_set(tx, LEFT_OUT, &serde_json::json!(all), now)
+}
+
+/// See `LibraryRepo::leave_out`.
+pub fn leave_out(tx: &mut Tx<'_>, folders: &[PathBuf]) -> Result<()> {
+    for l in list(tx.conn())? {
+        let rest: Vec<PathBuf> = l
+            .roots
+            .iter()
+            .filter(|r| !folders.contains(r))
+            .cloned()
+            .collect();
+        if rest.is_empty() {
+            delete(tx, l.id)?;
+        } else if rest.len() < l.roots.len() {
+            update_roots(tx, l.id, rest)?;
+        }
+    }
+    add_left_out(tx, folders)
+}
+
+/// See `LibraryRepo::remove`.
+pub fn remove(tx: &mut Tx<'_>, id: Id) -> Result<()> {
+    let roots = library_by_id(tx.conn(), id)?.roots;
+    delete(tx, id)?;
+    add_left_out(tx, &roots)
+}
+
 pub fn set_state(tx: &mut Tx<'_>, id: Id, state: &ScanState) -> Result<()> {
     let n = tx
         .conn()

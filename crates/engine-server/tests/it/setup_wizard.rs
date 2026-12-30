@@ -824,6 +824,91 @@ async fn save_libraries_skips_folders_that_already_are_libraries() {
     assert_eq!(after.iter().filter(|n| *n == "Dokus").count(), 1);
 }
 
+/// Boot makes a library of every folder before anybody is asked. What is unticked then goes again, and so does what is
+/// removed later: neither comes back at the next look or start, no file is touched, and adding the folder brings it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unticked_folder_and_a_removed_library_stay_away() {
+    let s = site();
+    let media = s.tmp.path().join("media");
+    let film = media.join("sort/Heat (1995)/Heat (1995).mkv");
+    touch(&film);
+    let app = boot_app(&s.cfg);
+    let t = first_admin(&app.router, &s.cfg).await;
+    let had = library_roots(&app.router, &t).await;
+    assert!(had.contains(&"sort".to_owned()), "{had:?}");
+    let at = |n: &str| media.join(n).display().to_string();
+    let save = |body: Value| {
+        let (router, t) = (app.router.clone(), t.clone());
+        async move {
+            call(
+                &router,
+                Method::PUT,
+                "/setup/libraries",
+                Some(&t),
+                Some(body),
+            )
+            .await
+        }
+    };
+    // A folder that is no path of ours changes nothing.
+    let bad = json!({"libraries": [], "leave": ["/etc"]});
+    assert_eq!(save(bad).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(library_roots(&app.router, &t).await, had);
+
+    let films = json!({"path": at("Filme"), "name": "Filme", "kind": "movies"});
+    let r = save(json!({"libraries": [films], "leave": [at("sort"), at("Filme")]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let mut want: Vec<String> = had.iter().filter(|n| *n != "sort").cloned().collect();
+    assert_eq!(library_roots(&app.router, &t).await, want, "ticked wins");
+    assert_eq!(app.check_new_libraries(), 0);
+
+    // Later, in the settings: "Serien" goes.
+    let all = call(&app.router, Method::GET, "/admin/libraries", Some(&t), None).await;
+    let id = all.json["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "Serien")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/admin/libraries/{id}");
+    let r = call(&app.router, Method::DELETE, &uri, None, None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = call(&app.router, Method::DELETE, &uri, Some(&t), None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.json);
+    let r = call(&app.router, Method::DELETE, &uri, Some(&t), None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    want.retain(|n| n != "Serien");
+    assert_eq!(library_roots(&app.router, &t).await, want);
+    assert_eq!(app.check_new_libraries(), 0);
+    drop(app);
+
+    let app = boot_app(&s.cfg);
+    assert_eq!(library_roots(&app.router, &t).await, want, "after a start");
+    assert_eq!(app.check_new_libraries(), 0);
+    assert!(film.is_file() && media.join("Serien").is_dir());
+
+    let sort = json!({"libraries": [{"path": at("sort"), "name": "sort", "kind": "movies"}]});
+    let r = call(
+        &app.router,
+        Method::PUT,
+        "/setup/libraries",
+        Some(&t),
+        Some(sort),
+    )
+    .await;
+    assert_eq!(r.json["created"], 1, "{}", r.json);
+    drop(app);
+    let app = boot_app(&s.cfg);
+    assert!(
+        library_roots(&app.router, &t)
+            .await
+            .contains(&"sort".to_owned())
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_after_setup_keeps_the_admin_and_adds_no_second_library() {
     let s = site();
