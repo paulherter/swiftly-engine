@@ -31,6 +31,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-024 | bug | planned | 0.1.0 Beta 4 | Docker | Lyrics jump from line to line in the browser | They will glide like in Swiftly Music. | the team |
+| SE-023 | bug | planned | 0.1.0 Beta 4 | Docker | Gray lines flash when you switch between albums |  | the team |
 | SE-022 | bug | planned | 0.1.0 Beta 4 | Docker | Notifications are missing their pictures | Music shows a film icon. | the team |
 | SE-021 | bug | planned | 0.1.0 Beta 4 | Docker | Deleted seasons still show as requested |  | the team |
 | SE-020 | bug | planned | 0.1.0 Beta 4 | Docker | You can’t request missing seasons from a series page | In the browser. The apps show them already. | the team |
