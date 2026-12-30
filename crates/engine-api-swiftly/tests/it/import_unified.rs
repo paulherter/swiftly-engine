@@ -273,8 +273,14 @@ async fn a_long_move_goes_on_as_a_job_and_the_page_fetches_its_answer() {
         // A lost answer can be fetched once more.
         assert_eq!(w.send(get(&at).token(&root)).await.status, end);
     }
-    let r = w.send(get("/admin/import/jobs/nope").token(&root)).await;
+    // A number nobody was given is unknown; text that is no number is refused, as on every other route.
+    let other = engine_domain::Id::from_bytes([7; 16]);
+    let r = w
+        .send(get(&format!("/admin/import/jobs/{other}")).token(&root))
+        .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = w.send(get("/admin/import/jobs/nope").token(&root)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     // Without `background` the call waits for the whole answer, as before.
     let r = w
         .send(

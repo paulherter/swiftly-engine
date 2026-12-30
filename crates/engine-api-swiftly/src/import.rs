@@ -69,7 +69,7 @@ impl Default for Patience {
 const KEPT: Duration = Duration::from_secs(600);
 
 type Done = Option<(Instant, engine_domain::Result<Value>)>;
-type Jobs = Mutex<HashMap<String, tokio::sync::watch::Receiver<Done>>>;
+type Jobs = Mutex<HashMap<Id, tokio::sync::watch::Receiver<Done>>>;
 
 fn jobs() -> &'static Jobs {
     static JOBS: OnceLock<Jobs> = OnceLock::new();
@@ -98,7 +98,7 @@ where
         let out = blocking(&st.core, f).await;
         return Ok(Json(out.inspect_err(|e| told(what, &e.0))?).into_response());
     }
-    let id = engine_auth::fresh_id().to_string();
+    let id = engine_auth::fresh_id();
     let (tx, rx) = tokio::sync::watch::channel::<Done>(None);
     {
         let mut all = jobs().lock().unwrap_or_else(PoisonError::into_inner);
@@ -107,7 +107,7 @@ where
                 .as_ref()
                 .is_none_or(|(at, _)| at.elapsed() < KEPT)
         });
-        all.insert(id.clone(), rx.clone());
+        all.insert(id, rx.clone());
     }
     let core = st.core.clone();
     tokio::spawn(async move {
@@ -121,7 +121,7 @@ where
 }
 
 async fn waited(
-    id: String,
+    id: Id,
     mut rx: tokio::sync::watch::Receiver<Done>,
     patience: Option<Extension<Patience>>,
 ) -> Result<Response, ApiError> {
@@ -144,7 +144,7 @@ pub async fn job(
     a: Authed,
     axum::extract::State(st): axum::extract::State<V1State>,
     patience: Option<Extension<Patience>>,
-    V1Path(id): V1Path<String>,
+    V1Path(id): V1Path<Id>,
 ) -> Result<Response, ApiError> {
     let s = a.session;
     blocking(&st.core, move |c| c.require_admin(&s)).await?;
