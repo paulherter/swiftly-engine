@@ -50,3 +50,4 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-012 | feature | idea |  | Docker | Mark a request as complete yourself | For series that come in different releases. | ponchofreedo |
 | SE-013 | change | idea |  | Docker | Subtitles from OpenSubtitles without a key of your own | You’ll only sign in with your OpenSubtitles account. | Fix.IT |
 | SE-028 | feature | idea |  | Docker | Recent requests on the start page | With who asked and where each request stands. | the team |
+| SE-029 | feature | idea |  | Docker | Sync what you watched with Simkl | In both directions. | Fix.IT |
