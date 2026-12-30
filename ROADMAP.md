@@ -22,7 +22,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| SE-010 | bug | building | 0.1.0 Beta 3 | Docker | Every folder becomes a library and you can’t remove it | You’ll choose the folders yourself and remove a library without losing files. | Fix.IT |
+| SE-010 | bug | beta | 0.1.0 Beta 3 | Docker | Every folder becomes a library and you can’t remove it | Choose the folders yourself and remove a library without losing files. | Fix.IT |
 | SE-009 | bug | beta | 0.1.0 Beta 2 | Docker | The key for OpenSubtitles isn’t accepted | Now it’s checked with OpenSubtitles before it’s saved. | Fix.IT |
 | SE-008 | bug | beta | 0.1.0 Beta 2 | Docker | Taking over a large library fails | It stopped after 30 seconds. | Fix.IT |
 | SE-001 | feature | beta | 0.1.0 Beta 1 | Docker | One server for films, series and music |  | the team |
@@ -30,7 +30,11 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-016 | bug | planned | 0.1.0 Beta 4 | Docker | One tap on an artist requests all of their albums | Tapping will only open the page. Requesting gets its own button. | the team |
+| SE-015 | bug | planned | 0.1.0 Beta 4 | Docker | Music requests: the search often gives no answer | It fails when MusicBrainz is overloaded. | the team |
+| SE-014 | feature | planned | 0.1.0 Beta 4 | Docker | Request music right from the search | Search finds artists and albums that are not on your server too. Open an artist, tap an album, request it. | the team |
 | SE-006 | feature | planned |  | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
 | SE-007 | feature | idea |  | Docker | Suggestions based on what you’ve watched |  | someone on Discord |
 | SE-011 | feature | idea |  | Docker | See in Sonarr and Radarr who asked for a title | As a tag with the name. | Fix.IT |
 | SE-012 | feature | idea |  | Docker | Mark a request as complete yourself | For series that come in different releases. | ponchofreedo |
+| SE-013 | change | idea |  | Docker | Subtitles from OpenSubtitles without a key of your own | You’ll only sign in with your OpenSubtitles account. | Fix.IT |
