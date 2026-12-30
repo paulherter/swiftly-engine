@@ -14,16 +14,22 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The ffmpeg below finds intros by their sound: the tests for that fail here instead of leaving themselves out.
+  ENGINE_TEST_CHROMAPRINT: required
+  # Every test is in the log: what failed again at the end, what was ignored, and what left itself out ("skipped: ...").
+  NEXTEST_FINAL_STATUS_LEVEL: skip
+  NEXTEST_FAILURE_OUTPUT: immediate-final
+  NEXTEST_SUCCESS_OUTPUT: final
 
 jobs:
   ci:
     name: ci (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,7 +38,23 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Install system packages
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev fonts-dejavu-core
+      # The same ffmpeg as in the image: package, version and key are read from the Dockerfile, so the two never drift apart.
+      - name: Install the image's ffmpeg
+        run: |
+          set -euo pipefail
+          arg() { sed -n "s/^ARG $1=//p" Dockerfile; }
+          . /etc/os-release
+          curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key -o "$RUNNER_TEMP/jellyfin.key"
+          got="$(gpg --show-keys --with-colons "$RUNNER_TEMP/jellyfin.key" | awk -F: '/^fpr/ && !n++ {print $10}')"
+          [ "$got" = "$(arg JELLYFIN_KEY_FPR)" ] || { echo "Jellyfin key fingerprint mismatch: $got" >&2; exit 1; }
+          sudo gpg --dearmor -o /usr/share/keyrings/jellyfin.gpg "$RUNNER_TEMP/jellyfin.key"
+          echo "deb [signed-by=/usr/share/keyrings/jellyfin.gpg] https://repo.jellyfin.org/ubuntu $VERSION_CODENAME main" | sudo tee /etc/apt/sources.list.d/jellyfin.list
+          version="$(arg FFMPEG_VERSION)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "$(arg FFMPEG_PACKAGE)=${version%-*}-$VERSION_CODENAME"
+          echo /usr/lib/jellyfin-ffmpeg >> "$GITHUB_PATH"
+          /usr/lib/jellyfin-ffmpeg/ffmpeg -version | head -1
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/cache@v4
@@ -46,6 +68,18 @@ jobs:
           restore-keys: cargo-${{ matrix.os }}-
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
+      - name: Install cargo-nextest
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) sum=1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4 ;;
+            aarch64) sum=3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd ;;
+          esac
+          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/cargo-nextest-0.9.151-$(uname -m)-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/nextest.tar.gz"
+          echo "$sum  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
+          # One red test does not end the run: all are counted.
+          printf '\n[profile.default]\nfail-fast = false\n' >> .config/nextest.toml
       - name: Build the web UI
         working-directory: web
         run: |
