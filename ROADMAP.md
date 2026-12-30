@@ -31,6 +31,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-021 | bug | planned | 0.1.0 Beta 4 | Docker | Deleted seasons still show as requested |  | the team |
+| SE-020 | bug | planned | 0.1.0 Beta 4 | Docker | You can’t request missing seasons from a series page | In the browser. The apps show them already. | the team |
 | SE-011 | feature | planned | 0.1.0 Beta 4 | Docker | See in Sonarr and Radarr who asked for a title | As a tag with the name. | Fix.IT |
 | SE-019 | change | planned | 0.1.0 Beta 4 | Docker | Requests show every step live | From the request to the finished download, with Sonarr, Radarr and Lidarr. | the team |
 | SE-018 | change | planned | 0.1.0 Beta 4 | Docker | Pictures and details load faster | Also right after you add a library. | the team |
