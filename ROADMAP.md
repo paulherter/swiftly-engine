@@ -31,6 +31,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-026 | change | planned | 0.1.0 Beta 4 | Docker | Smooth switching between movies, series and music | The same spacing everywhere, no flicker. | the team |
+| SE-025 | feature | planned | 0.1.0 Beta 4 | Docker | Error codes you can look up | Every error gets a short code, and the docs explain it. | the team |
 | SE-024 | bug | planned | 0.1.0 Beta 4 | Docker | Lyrics jump from line to line in the browser | They will glide like in Swiftly Music. | the team |
 | SE-023 | bug | planned | 0.1.0 Beta 4 | Docker | Gray lines flash when you switch between albums |  | the team |
 | SE-022 | bug | planned | 0.1.0 Beta 4 | Docker | Notifications are missing their pictures | Music shows a film icon. | the team |
