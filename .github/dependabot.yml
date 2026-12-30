@@ -1,14 +1,30 @@
+# One pull request every three months for each kind, not one for every library.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 6 15 */3 *"
+    open-pull-requests-limit: 1
+    groups:
+      rust:
+        patterns: ["*"]
   - package-ecosystem: npm
     directory: /web
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 6 15 */3 *"
+    open-pull-requests-limit: 1
+    groups:
+      web:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 6 15 */3 *"
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ["*"]

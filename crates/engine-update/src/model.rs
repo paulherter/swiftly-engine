@@ -46,6 +46,19 @@ fn sum(b: &[u8]) -> u64 {
     })
 }
 
+/// Waits until files written from now on are newer than all before. Between two things people do
+/// lies more than that, but file times move on in steps, on some kernels only every 10 ms (GitHub's
+/// arm64 machines), and a sequence here does a week's work within one of them.
+fn clock_moves_on() {
+    let probe = tempfile::NamedTempFile::new().unwrap();
+    let time = || fs::metadata(probe.path()).unwrap().modified().unwrap();
+    let before = time();
+    while time() == before {
+        std::thread::sleep(Duration::from_micros(200));
+        fs::write(probe.path(), b"x").unwrap();
+    }
+}
+
 impl Db {
     fn bytes(&self) -> Vec<u8> {
         let mut b = vec![0u8; 100];
@@ -76,6 +89,7 @@ impl Db {
     }
 
     fn write(&self, p: &Path) {
+        clock_moves_on();
         let tmp = p.with_extension("engine-tmp");
         fs::write(&tmp, self.bytes()).unwrap();
         fs::rename(&tmp, p).unwrap();

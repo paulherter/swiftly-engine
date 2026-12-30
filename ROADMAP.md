@@ -3,7 +3,7 @@
 Swiftly Engine is a self-hosted media server written in Rust. It is in beta (0.1.0-beta.1): it runs day to day, and the database layout can still change between betas.
 This page lists what is planned, what is in progress and what is done. It has no dates: we ship when it works.
 
-Last reviewed: 2026-12-28
+Last reviewed: 2026-12-30
 
 ## Planned
 
@@ -11,13 +11,12 @@ Last reviewed: 2026-12-28
 
 ## In progress
 
-- New web interface in the look of Swiftly Player and Swiftly Music on the Mac: shared colours, corners and controls, settings as a window over the page. Not in a release yet.
-- Music pages of the web interface: start page, library, albums, artists, playlists, search, the player at the bottom with lyrics and "Up next". They show your own music. Not in a release yet.
-- Getting ready for the first beta: a fresh install on an empty host (with and without internet) now also signs in, plays a film and saves its progress the way Swiftly Player does, as a repeatable check.
 - Real-app runs for the Jellyfin apps that were only checked by replaying their calls: Infuse, Swiftfin and Symfonium. Findroid, Finamp, Streamyfin, Feishin and Kodi with JellyCon (films) have been played against a real server.
 
 ## Done
 
+- New web interface in the look of Swiftly Player and Swiftly Music on the Mac: shared colours, corners and controls, settings as a window over the page.
+- Music pages of the web interface: start page, library, albums, artists, playlists, search, the player at the bottom with lyrics and "Up next". They show your own music.
 - Music requests through Lidarr: it is connected beside Radarr and Sonarr, and then artists and whole albums can be requested in Music, with approval, limits, rights and notices as for films. Nobody gets a right by it that they do not have with films, an album is found once, and a song asked for in an app ends at once with the reason. Without a Lidarr nothing of it shows. Soulseek, Usenet and music import stay off.
 - The side bar of the browser is as wide in Music as in Player, on every page. Before, Safari could keep the width of the half one had left.
 - Descriptions in the Live TV guide show their paragraphs. Some guides write a line break as the characters `\n`, or put a backslash before a quotation mark, and those stood in the text, in the browser and in the apps. Descriptions already stored are right too.

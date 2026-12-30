@@ -199,12 +199,21 @@ def ndk():
     return None if found else "version 27 not found"
 
 
+APPLE_TARGETS = ["aarch64-apple-ios-sim", "aarch64-apple-tvos-sim", "aarch64-apple-ios-macabi"]
 ANDROID_TARGETS = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
 
 
-def android_targets():
-    have = (answer("rustup", "target", "list", "--installed") or "").split()
-    return None if all(t in have for t in ANDROID_TARGETS) else "not installed"
+def targets(wanted):
+    def look():
+        have = (answer("rustup", "target", "list", "--installed") or "").split()
+        return None if all(t in have for t in wanted) else "not installed"
+    return look
+
+
+def a_mac():
+    if not MAC:
+        return "Apple's tools only run on a Mac"
+    return None if answer("sysctl", "-n", "hw.optional.arm64") == "1" else "this one has an Intel processor, the core is built for Apple's own only"
 
 
 def xcode():
@@ -235,7 +244,7 @@ PARTS = {
     "rust": ("Rust", rust, pack("$ " + RUSTUP, "$ " + RUSTUP, "$ " + RUSTUP, "$ " + RUSTUP,
                                 "$ winget install --id Rustlang.Rustup -e", "$ " + RUSTUP), False),
     "mpv": ("libmpv, to play films", mpv,
-            pack("mpv-libs", "libmpv2", "mpv", "mpv", "copy libmpv-2.dll from the portable zip on the releases page to target\\debug"), True),
+            pack("mpv-libs", "libmpv2", "mpv", "mpv", "only for films, after the first build: copy libmpv-2.dll from the newest portable zip on the releases page to target\\debug"), True),
     "node": ("Node.js", node, pack("nodejs npm", "$ " + NVM, "nodejs npm", "node", "$ winget install --id OpenJS.NodeJS.LTS -e", "$ " + NVM), False),
     "ffmpeg": ("ffmpeg", has("ffmpeg", "ffprobe"),
                pack("ffmpeg-free", "ffmpeg", "ffmpeg", "ffmpeg", "$ winget install --id Gyan.FFmpeg -e"), False),
@@ -244,9 +253,10 @@ PARTS = {
     "sdk": ("Android SDK", lambda: None if android_home() else "not found", STUDIO + " (open it once, it fetches the SDK)", False),
     "java": ("Java", lambda: None if java_home() else "not found", STUDIO + " (it is part of it)", False),
     "ndk": ("Android NDK", ndk, 'Android Studio, SDK Manager, SDK Tools, "Show Package Details", NDK (Side by side), 27', False),
-    "android-targets": ("Rust for Android", android_targets, "$ rustup target add " + " ".join(ANDROID_TARGETS), False),
+    "android-targets": ("Rust for Android", targets(ANDROID_TARGETS), "$ rustup target add " + " ".join(ANDROID_TARGETS), False),
     "cargo-ndk": ("cargo-ndk", has("cargo-ndk"), "$ cargo install cargo-ndk --locked", False),
-    "a-mac": ("a Mac", lambda: None if MAC else "Apple's tools only run on a Mac", "change the other parts here and say so in the pull request", False),
+    "apple-targets": ("Rust for Apple", targets(APPLE_TARGETS), "$ rustup target add " + " ".join(APPLE_TARGETS), False),
+    "a-mac": ("a Mac with an Apple chip", a_mac, "change the other parts here and say so in the pull request", False),
     "xcode": ("Xcode", xcode, "install Xcode from the App Store and open it once", False),
     "xcodegen": ("XcodeGen", has("xcodegen"), pack(mac="xcodegen"), False),
     "brew": ("Homebrew", has("brew"), "see https://brew.sh", False),
@@ -304,6 +314,9 @@ def report(gone):
         say("\nCopy %s into this terminal:\n" % ("this line" if len(lines) == 1 else "these lines, one after the other,"))
         for line in lines:
             say("  " + line)
+    if FAMILY == "mac" and packages and not shutil.which("brew"):
+        say("\nThe `brew` line needs Homebrew, which is not on this Mac either. Install it first: https://brew.sh. At its end it shows"
+            "\n\"Next steps\": copy those lines too.")
     if words:
         say("\nBy hand:\n")
         for line in words:
@@ -315,7 +328,7 @@ def doctor(args):
     for name in args:
         if name not in groups:
             raise Stop("There is no part \"%s\". Use one of: %s" % (name, ", ".join(groups)))
-    first = next(iter(groups))
+    first = CONFIG.get("first_on", {}).get(FAMILY) or next(iter(groups))
     asked = args or [first]
     say("%s on %s\n" % (CONFIG["name"], SYSTEM))
     gone, seen = [], []
@@ -336,8 +349,8 @@ def doctor(args):
         return 1
     say("\n%s Next: %s" % ("Everything else is there." if gone else "Everything is there.", groups[asked[-1]]["next"].replace("./dev", DEV)))
     if not args:
-        for name, group in list(groups.items())[1:]:
-            if name != "apple" or MAC:
+        for name, group in groups.items():
+            if name != first and (name != "apple" or MAC) and (name != "app" or not CONFIG.get("first_on", {}).get(FAMILY)):
                 say("For %s: %s doctor %s" % (group["say"], DEV, name))
     return 0
 
@@ -362,6 +375,8 @@ def run(command, folder=".", env=None):
     where, program = os.path.join(ROOT, folder), command[0]
     if program.startswith("./"):
         program = os.path.join(where, program[2:] + (".bat" if WINDOWS and program == "./gradlew" else ""))
+    elif program.startswith("target" + os.sep):
+        program = os.path.join(ROOT, program)
     else:
         program = shutil.which(program) or program
     child = None
@@ -408,11 +423,28 @@ def build(command, env=None):
                % (SYSTEM, CONFIG["ask"]))
 
 
+def with_room(entry):
+    """Windows gives the main thread 1 MB of stack, Linux and the Mac give 8. A build for development needs more than 1 and
+    would end at the start with "has overflowed its stack". So on Windows the program is linked with 8 MB, and started as
+    the file it is: `cargo run` would link it again without."""
+    build_line = entry.get("build")
+    if not WINDOWS or not build_line or build_line[:3] != ["cargo", "build", "-p"]:
+        return entry
+    name = CONFIG.get("program", build_line[3])
+    start_line = entry["run"][-1]
+    if start_line[:2] == ["cargo", "run"]:
+        rest = start_line[start_line.index("--") + 1:] if "--" in start_line else []
+        start_line = [os.path.join("target", "debug", name + ".exe")] + rest
+    return dict(entry, build=["cargo", "rustc", "-p", build_line[3], "--bin", name] + build_line[4:] + ["--", "-C", "link-arg=/STACK:8388608"],
+                run=entry["run"][:-1] + [start_line])
+
+
 def desktop(entry, args):
     """A command of dev.json: what it needs, what it builds, what it starts."""
     if FAMILY in entry.get("not_on", {}):
         raise Stop(entry["not_on"][FAMILY])
     need(entry.get("needs", []))
+    entry = with_room(entry)
     env = {k: v for k, v in dict(CONFIG.get("env", {}), **entry.get("env", {})).items() if k not in os.environ}
     if entry.get("build"):
         if not os.path.isdir(os.path.join(ROOT, "target", "debug", "deps")):
@@ -528,18 +560,39 @@ def android(args):
     return 0
 
 
-def apple(kind):
+def mac():
+    need(CONFIG["needs"]["apple"]["parts"])
+    say("The first time this builds the core and the whole app for the Mac. That takes a while; later only what changed."
+        "\nXcode prints many warnings on the way. Also \"failed with exit code 0\" is one: only \"BUILD FAILED\" at the end counts.")
+    sys.path.insert(0, HERE)
+    sys.dont_write_bytecode = True
+    import mac_app
+    try:
+        app = mac_app.build(ROOT, dict(CONFIG["apple"]["mac"], cores=CONFIG["apple"]["cores"]), older, run)
+    except mac_app.Failed as why:
+        raise Stop(str(why))
+    say("\nThe app is %s" % os.path.relpath(app, ROOT))
+    return run(["open", "-n", app])
+
+
+def apple(kind, args=()):
     settings = CONFIG["apple"][kind]
     need(CONFIG["needs"]["apple"]["parts"])
-    say("The shared core is built first when something changed in crates/. The first time this takes some minutes.")
-    # Only the part of the core for this one kind of device; all of them take several times as long.
-    env = {"SWIFTLY_SLICES": settings["slice"][0]}
-    for step in CONFIG["apple"]["steps"]:
-        if "made" not in step or older(os.path.join(step["made"], settings["slice"][1]), step["from"]):
-            if run(step["run"], env=env):
-                raise Stop("The core for Apple was not built. The lines above say why.")
+    say("The shared core is built first when something changed in crates/. The first time this takes some minutes."
+        "\nXcode prints many warnings on the way. Also \"failed with exit code 0\" is one: only \"BUILD FAILED\" at the end counts.")
+    sys.path.insert(0, HERE)
+    sys.dont_write_bytecode = True
+    import mac_app
+    try:
+        mac_app.cores(ROOT, CONFIG["apple"], settings["core"], settings["part"], older, run)
+    except mac_app.Failed as why:
+        raise Stop(str(why))
+    if run(CONFIG["apple"]["make_project"]):
+        raise Stop("The Xcode project was not written. The lines above say why.")
     base = ["xcodebuild", "-project", CONFIG["apple"]["project"], "-scheme", settings["scheme"], "-derivedDataPath", "build/apple", "-quiet"]
     products = os.path.join(ROOT, "build", "apple", "Build", "Products")
+    if "--build" in args:  # for ./dev test: only look whether it builds, without a simulator
+        return run(base + ["-destination", "generic/platform=%s Simulator" % ("tvOS" if kind == "appletv" else "iOS"), "ARCHS=arm64", "build"])
     listed = json.loads(answer("xcrun", "simctl", "list", "devices", "available", "--json") or '{"devices": {}}')["devices"]
     fits = [(numbers(runtime.split("SimRuntime.")[-1]), d["state"] == "Booted", -at, d) for runtime, some in listed.items()
             for at, d in enumerate(some) if d["name"].startswith(settings["device"])]
@@ -620,6 +673,10 @@ def test(args):
     red, skipped = [], []
     for step in steps:
         only = step.get("only")
+        closed = [c for c in CONFIG.get("not_built_on", {}).get(FAMILY, []) if c in step["run"]]
+        if closed:
+            skipped.append("%s (it does not build on %s)" % (shown(step["run"]), "a Mac" if MAC else "this system"))
+            continue
         gone = missing(CONFIG["needs"].get(only, {}).get("parts", [])) if only else []
         if gone:
             skipped.append("%s (%s: %s)" % (shown(step["run"]), PARTS[gone[0][0]][0], gone[0][1]))
@@ -637,6 +694,8 @@ def test(args):
         say("\nNot possible on this computer. Write that in the pull request, a maintainer runs them:")
         for line in skipped:
             say("  " + line)
+    # Where the desktop app does not build, the first simulator is the way to look.
+    look = [("./dev iphone" if FAMILY in CONFIG["commands"].get(l[6:], {}).get("not_on", {}) else l) for l in look]
     if look:
         say("\nAnd look at it: %s" % ", ".join(l.replace("./dev", DEV) for l in look))
     if "--list" not in args:
@@ -645,6 +704,9 @@ def test(args):
         say("\nRed:")
         for line in red:
             say("  " + line)
+        known = CONFIG.get("red_on", {}).get(FAMILY, [])
+        if known:
+            say("Always red on this system, also without your change. Leave these: " + ", ".join(known))
         say("Its lines above say what it expected. Red without your change too? Then name it in the pull request and leave it.")
         return 1
     if "--list" not in args:
@@ -697,8 +759,10 @@ def main():
         return android(rest)
     if entry.get("stop"):
         raise Stop(entry["stop"].replace("./dev", DEV))
+    if name == "mac":
+        return mac()
     if name in ("iphone", "ipad", "appletv"):
-        return apple(name)
+        return apple(name, rest)
     if name == "texts" and rest[:1] == ["--unchanged"]:
         rest = texts_unchanged(entry, rest[1:])
     return desktop(entry, [a for a in rest if a != "--"])

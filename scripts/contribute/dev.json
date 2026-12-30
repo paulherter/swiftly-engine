@@ -38,7 +38,7 @@
   "run": {
    "say": "start the server with its web interface and a small test film",
    "not_on": {
-    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+    "windows": "On Windows the server is built in Ubuntu inside Windows (WSL). Open PowerShell as administrator, run wsl --install and restart. Then open Ubuntu from the Start menu, choose a name and a password, and follow CONTRIBUTING.md there from the start, with the line for Ubuntu."
    },
    "needs": [
     "compiler",
@@ -57,7 +57,7 @@
   "web": {
    "say": "beside it: the web interface that shows each change at once",
    "not_on": {
-    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+    "windows": "On Windows the server is built in Ubuntu inside Windows (WSL). Open PowerShell as administrator, run wsl --install and restart. Then open Ubuntu from the Start menu, choose a name and a password, and follow CONTRIBUTING.md there from the start, with the line for Ubuntu."
    },
    "needs": [
     "node"
@@ -84,7 +84,7 @@
   "picture": {
    "say": "pictures of a page, wide and as on a phone: ./dev picture settings/libraries before",
    "not_on": {
-    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+    "windows": "On Windows the server is built in Ubuntu inside Windows (WSL). Open PowerShell as administrator, run wsl --install and restart. Then open Ubuntu from the Start menu, choose a name and a password, and follow CONTRIBUTING.md there from the start, with the line for Ubuntu."
    },
    "needs": [
     "node"
@@ -99,7 +99,7 @@
   "all": {
    "say": "everything GitHub checks for the server; takes long the first time",
    "not_on": {
-    "windows": "On Windows the server is built in WSL: run wsl --install in PowerShell, restart, and go on in the Ubuntu window with the lines for Ubuntu."
+    "windows": "On Windows the server is built in Ubuntu inside Windows (WSL). Open PowerShell as administrator, run wsl --install and restart. Then open Ubuntu from the Start menu, choose a name and a password, and follow CONTRIBUTING.md there from the start, with the line for Ubuntu."
    },
    "needs": [
     "compiler",

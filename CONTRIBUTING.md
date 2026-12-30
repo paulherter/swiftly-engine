@@ -20,7 +20,9 @@ Open a terminal. Install the two programs that everything starts with:
 | Ubuntu, Debian, Mint | `sudo apt update && sudo apt install -y git python3` |
 | Arch | `sudo pacman -S --needed git python` |
 | Mac | `xcode-select --install` |
-| Windows | `wsl --install` in PowerShell, then restart; go on in the Ubuntu window with the line for Ubuntu |
+| Windows | see below: the server runs in Ubuntu inside Windows |
+
+**Windows, once:** right-click PowerShell in the Start menu, choose "Run as administrator", type `wsl --install` and restart the computer. (If it only prints a help text, type `wsl --install -d Ubuntu` instead.) Then open **Ubuntu** from the Start menu and choose a name and a password when it asks. Everything else on this page happens in that Ubuntu window, beginning with the line for Ubuntu above; the pages of the server open in your normal browser.
 
 Then get the code and go into its folder. All commands on this page run there.
 
@@ -85,8 +87,11 @@ Save your change with one line that says what it does:
 
 ```bash
 git add -A
+git reset -q crates/engine-web/dist/index.html
 git commit -m "Menu: Films"
 ```
+
+The second line leaves out a file that `./dev run` builds; it does not belong in your change.
 
 Then send it. The easiest way is the program [GitHub CLI](https://cli.github.com): `gh auth login` once, then
 

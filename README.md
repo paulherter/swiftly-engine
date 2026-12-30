@@ -50,39 +50,83 @@ planned, in progress and done, and the [changelog](CHANGELOG.md) lists what each
 
 ## Install
 
-You need a 64-bit computer or NAS (Intel, AMD or ARM) with Docker and Docker Compose, and 1 GB of free space for the settings folder. The
-download is about 160 MB. Docker Desktop on Windows and macOS was not tried yet. On a NAS with an app for Docker, take the page for it: [Synology](docs/compose/synology.md),
-[UGREEN](docs/compose/ugreen.md), [TrueNAS](docs/compose/truenas.md), [Unraid and others](docs/compose/README.md).
+You need a computer or NAS that is always on (64-bit Intel, AMD or ARM) with [Docker](https://docs.docker.com/engine/install/), and 1 GB of free space for the settings. The download is about 160 MB.
+On a NAS with an app for Docker, take the page for it: [Synology](docs/compose/synology.md), [UGREEN](docs/compose/ugreen.md), [TrueNAS](docs/compose/truenas.md), [Unraid and others](docs/compose/README.md).
+Docker Desktop on Windows and macOS was not tried yet.
 
-1. Make a folder on a local disk and fetch the Compose file:
+**1. Make a folder.** Open a terminal on that computer and type:
 
-   ```
-   mkdir swiftly-engine && cd swiftly-engine
-   curl -fL -o docker-compose.yml https://raw.githubusercontent.com/paulherter/swiftly-engine/main/docs/compose/plain.yml
-   ```
+```
+mkdir swiftly-engine && cd swiftly-engine
+```
 
-2. Open `docker-compose.yml` in an editor and change three lines:
+**2. Make the file `docker-compose.yml` in it.** `nano docker-compose.yml` opens an empty one. Copy this text into it:
 
-   - `PUID` and `PGID`: the user that owns your media. `id -u` and `id -g` show the numbers (on many NAS systems the group is not 1000).
-   - `/path/to/media`: the folder that holds your films and series. Leave the `:/media:ro` behind it: the server only reads it.
+```yaml
+services:
+  swiftly-engine:
+    image: ghcr.io/paulherter/swiftly-engine:beta
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      - PUID=1000              # the user your films belong to: the command `id -u` shows the number
+      - PGID=1000              # their group: `id -g`
+      - TZ=Europe/Berlin       # your time zone
+    ports:
+      - "8096:8096"
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+      - /path/to/media:/media:ro   # change only /path/to/media: the folder with your films, series and music
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+```
 
-   Folders named `Movies`, `Shows` and `Music` in there are recognized by their names. Other names work too, the kind is then guessed from the content.
+Change the lines with a `#` behind them, leave the others as they are. The `:ro` stays: the server only reads your films. Save with Ctrl+O and Enter, leave with Ctrl+X.
+Is a Jellyfin or Emby still running on this computer? It uses 8096 too: write `"8097:8096"` and open port 8097 below.
 
-   Your films and series are in different places? Write one line for each folder instead of the one line, the part behind `/media/` is up to you:
+**3. Start it:**
 
-   ```
+```
+docker compose up -d
+```
+
+The first time it downloads the server. `docker compose ps` says `healthy` after about a minute. Does Docker say `permission denied`? Write `sudo` in front of the command.
+
+**4. Open it in a browser.** On the same computer that is <http://localhost:8096>. From another one, write the address of the computer the server runs on instead of `localhost`, for example `http://192.168.1.10:8096`; `hostname -I` shows it.
+
+You see the page "Your account" with a field for a setup key. This command, typed in the same folder, shows the key:
+
+```
+docker compose exec swiftly-engine cat /config/setup-token
+```
+
+Copy it into the field, choose a name and a password, and go on with [First setup](#first-setup).
+
+### Your media folder
+
+Folders named `Movies`, `Shows` and `Music` in it are recognized by their names. Other names work too, the kind is then guessed from the content.
+
+Your films and series are in different places? Write one line for each folder instead of the one line, the part behind `/media/` is up to you:
+
+```
       - /disk1/films:/media/Movies:ro
       - /disk2/series:/media/Shows:ro
-   ```
+```
 
-   `TZ` is your time zone, change it when you do not live in the one that stands there: heavy work runs at night.
-3. Start it:
+### Other ways to install
 
-   ```
-   docker compose up -d
-   ```
-
-   `docker compose ps` says `healthy` after about a minute.
+The same file with more explanations is [docs/compose/plain.yml](docs/compose/plain.yml).
 
 Without Compose (for example a host with only Podman), the same thing as one command:
 
@@ -108,18 +152,11 @@ The tag `beta` always is the newest beta. Other ready-made files (a setup withou
 
 ## First setup
 
-1. Open `http://<host>:8096` in a browser, with the address of the computer the server runs on. The page asks for a setup key.
-2. The key is the one line in the file `setup-token` in your `config` folder. Or let Docker show it, in the folder of your Compose file:
-
-   ```
-   docker compose exec swiftly-engine cat /config/setup-token
-   ```
-
-   (with `docker run`: `docker exec swiftly-engine cat /config/setup-token`). Only the user in `PUID` and root can read the file. It is never written to
-   the log and is deleted when the setup is done, so nobody else in your network can take the server over before you.
-3. Choose a name and a password. This is the administrator.
-4. "Coming from Jellyfin?" takes over libraries, people and history, from Emby and Plex too. Skip it if not; you can do it later too.
-5. Check the folders that were found and the language of titles. The titles appear while the server is still reading.
+1. **Your account.** Enter the setup key from the last step, a name and a password. This is the administrator.
+   The key is also the one line in the file `setup-token` in your `config` folder (with `docker run`: `docker exec swiftly-engine cat /config/setup-token`).
+   Only the user in `PUID` and root can read it. It is never written to the log and is deleted when the setup is done, so nobody else in your network can take the server over before you.
+2. "Coming from Jellyfin?" takes over libraries, people and history, from Emby and Plex too. Skip it if not; you can do it later too.
+3. Check the folders that were found and the language of titles. The titles appear while the server is still reading.
 
 Everything else is in the settings, behind your picture at the top. Invite others under Settings > People.
 
@@ -272,7 +309,7 @@ docker compose down
 docker image rm ghcr.io/paulherter/swiftly-engine:beta
 ```
 
-Then delete the folder you made in step 1 of the installation: `config` holds accounts, watch progress and backups, `cache` only what can be made again. Your media
+Then delete the folder `swiftly-engine` from step 1 of the installation: `config` holds accounts, watch progress and backups, `cache` only what can be made again. Your media
 is not touched.
 
 <br>
