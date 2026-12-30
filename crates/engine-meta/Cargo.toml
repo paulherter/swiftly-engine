@@ -17,7 +17,7 @@ thiserror.workspace = true
 tracing.workspace = true
 blake3.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 engine-requests = { path = "../engine-requests" }
 
 [dev-dependencies]

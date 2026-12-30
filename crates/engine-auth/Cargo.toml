@@ -13,9 +13,9 @@ argon2.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
 rand.workspace = true
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-sha2 = "0.10"
-sha1 = "0.10"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha2 = "0.11"
+sha1 = "0.11"
 tracing.workspace = true
 
 # The kind of the network cards (rtnetlink) without unsafe code.
