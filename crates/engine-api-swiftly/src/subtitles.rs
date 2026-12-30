@@ -71,8 +71,8 @@ struct ConfigBody {
 
 async fn configure(a: Authed, s: Svc, V1Json(b): V1Json<ConfigBody>) -> Out {
     let (svc, sess) = (svc(s)?, a.session);
-    let st = blk(move || {
-        svc.configure(
+    let st = svc
+        .save(
             &sess,
             ConfigPatch {
                 api_key: b.api_key,
@@ -81,8 +81,7 @@ async fn configure(a: Authed, s: Svc, V1Json(b): V1Json<ConfigBody>) -> Out {
                 location: b.location,
             },
         )
-    })
-    .await?;
+        .await?;
     Ok(Json(st.to_json()))
 }
 

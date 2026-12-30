@@ -71,6 +71,10 @@ pub const SENTENCES: &[(&str, &str)] = &[
         "Ein Dienst, den der Server braucht, antwortet nicht. Versuch es später noch mal.",
     ),
     (
+        "timed_out",
+        "Das hat dem Server zu lange gedauert. Versuch es noch mal.",
+    ),
+    (
         "disk_full",
         "Die Platte des Servers ist voll. Ein Admin muss Platz schaffen.",
     ),

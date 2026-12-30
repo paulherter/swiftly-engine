@@ -47,6 +47,13 @@ fn good(req: &Recorded, quota_left: &AtomicUsize) -> Reply {
                 "language": "de", "download_count": 3, "hearing_impaired": true,
                 "release": "Movie.de", "files": [{"file_id": 102, "file_name": "b.srt"}]}}]}),
         ),
+        // Like the real service: the key is looked at first, then the file number; neither spends a download.
+        "/api/v1/download" if req.header("api-key").is_some_and(|k| k.starts_with("eyJ")) => {
+            Reply::json(403, &json!({"message": "You cannot consume this service"}))
+        }
+        "/api/v1/download" if !req.body.contains("file_id") => {
+            Reply::json(400, &json!({"message": "file_id is missing"}))
+        }
         "/api/v1/download" => {
             if quota_left.load(Ordering::SeqCst) == 0 {
                 return Reply::json(
@@ -196,12 +203,15 @@ async fn nothing_works_before_an_api_key_and_only_administrators_search() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(text(&r).contains("OpenSubtitles is off"), "{}", text(&r));
     put(&w, &root, json!({"apiKey": KEY})).await;
+    // Saving asked whether the key is good.
+    let before = fake.requests().len();
     assert_eq!(
         w.send(get(&uri).token(&bob)).await.status,
         StatusCode::FORBIDDEN
     );
-    assert!(
-        fake.requests().is_empty(),
+    assert_eq!(
+        fake.requests().len(),
+        before,
         "no call without an administrator"
     );
     let r = w
@@ -387,4 +397,43 @@ async fn a_used_up_quota_is_said_plainly_and_nothing_is_written() {
     let st = w.send(get("/admin/subtitles").token(&root)).await.json();
     assert_eq!(st["quota"]["blocked"], true);
     assert_eq!(st["quota"]["resetsIn"], "5 hours and 10 minutes");
+}
+
+#[tokio::test]
+async fn a_key_with_dots_is_saved_and_a_login_token_in_its_place_is_not() {
+    let (w, _fake, root, _bob) = setup(5).await;
+    let key = "aB3.dE5-fG7_hI9.jK1".repeat(8);
+    let r = put(&w, &root, json!({"apiKey": key})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", text(&r));
+    assert_eq!(r.json()["configured"], true);
+    assert!(!text(&r).contains(&key));
+    let kept = SettingRepo::get(&w.repos, "subtitles.opensubtitles").unwrap();
+
+    let token = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJtYWRlLXVwIn0.bWFkZS11cA";
+    let r = put(&w, &root, json!({"apiKey": token})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        text(&r).contains("refused the API key") && text(&r).contains("API consumers"),
+        "{}",
+        text(&r)
+    );
+    assert!(!text(&r).contains(token));
+    assert_eq!(
+        SettingRepo::get(&w.repos, "subtitles.opensubtitles").unwrap(),
+        kept,
+        "the good key stays"
+    );
+}
+
+#[tokio::test]
+async fn a_key_nobody_could_ask_about_is_not_saved() {
+    let mut w = world();
+    let fake = Fake::start(|_| Reply::bytes(500, b"")).await;
+    w.app = w.app.clone().layer(Extension(service(&w, &fake)));
+    let root = w.login("root").await;
+    let r = put(&w, &root, json!({"apiKey": KEY})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(text(&r).contains("nothing was saved"), "{}", text(&r));
+    let now = w.send(get("/admin/subtitles").token(&root)).await.json();
+    assert_eq!(now["configured"], false);
 }

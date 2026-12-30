@@ -18,6 +18,41 @@ use super::Flavor;
 /// Largest single answer (a page of 500 items with paths is far below this).
 const MAX_BODY: usize = 32 * 1024 * 1024;
 
+/// A page of a very large library can take an old server more than a minute.
+const ANSWER_WITHIN: Duration = Duration::from_secs(180);
+/// The smallest page a list is asked in, after answers that were too slow or too large.
+const SMALLEST: usize = 20;
+/// How often in a row the same page is asked again.
+const AGAIN: u32 = 3;
+
+/// Why one answer did not come. A list asks again with a smaller page when that can help.
+struct Miss {
+    why: EngineError,
+    again: bool,
+}
+
+impl From<EngineError> for Miss {
+    fn from(why: EngineError) -> Miss {
+        Miss { why, again: false }
+    }
+}
+
+/// The text for a broken connection; never with the address.
+fn broke(e: reqwest::Error) -> Miss {
+    let (slow, closed) = (e.is_timeout(), e.is_connect());
+    let e = e.without_url();
+    Miss {
+        why: err(if closed {
+            format!("the server can not be reached: {e}")
+        } else if slow {
+            "the server took too long to answer".to_owned()
+        } else {
+            format!("the connection to the server broke off: {e}")
+        }),
+        again: !closed,
+    }
+}
+
 pub fn err(msg: impl Into<String>) -> EngineError {
     EngineError::invalid("import_source", msg)
 }
@@ -58,7 +93,7 @@ impl Api {
             .redirect(reqwest::redirect::Policy::none())
             .default_headers(headers)
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(60))
+            .timeout(ANSWER_WITHIN)
             .build()
             .map_err(|e| err(format!("cannot start the connection: {}", e.without_url())))?;
         Ok(Api {
@@ -98,35 +133,38 @@ impl Api {
 
     /// GET `path` (relative to the server address) and parse the JSON answer.
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        self.ask(path, query).await.map_err(|m| m.why)
+    }
+
+    async fn ask(&self, path: &str, query: &[(&str, String)]) -> std::result::Result<Value, Miss> {
         let url = self.url(path, query)?;
-        let mut res = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| err(format!("the server did not answer: {}", e.without_url())))?;
+        let too_large = || Miss {
+            why: err("the answer is too large"),
+            again: true,
+        };
+        let mut res = self.client.get(url).send().await.map_err(broke)?;
         let status = res.status().as_u16();
         if (300..400).contains(&status) {
             return Err(err(
                 "the server answered with a redirect; redirects are not followed, enter the final address",
-            ));
+            )
+            .into());
         }
         let mut body = Vec::new();
         if res.content_length().is_some_and(|n| n > MAX_BODY as u64) {
-            return Err(err("the answer is too large"));
+            return Err(too_large());
         }
-        while let Some(chunk) = res
-            .chunk()
-            .await
-            .map_err(|e| err(format!("the answer broke off: {}", e.without_url())))?
-        {
+        while let Some(chunk) = res.chunk().await.map_err(broke)? {
             if body.len() + chunk.len() > MAX_BODY {
-                return Err(err("the answer is too large"));
+                return Err(too_large());
             }
             body.extend_from_slice(&chunk);
         }
         if !(200..300).contains(&status) {
-            return Err(refusal(self.flavor, status, &body));
+            return Err(Miss {
+                why: refusal(self.flavor, status, &body),
+                again: status >= 500,
+            });
         }
         let mut v: Value = serde_json::from_slice(&body)
             .map_err(|_| err("the server did not answer with JSON"))?;
@@ -140,20 +178,32 @@ impl Api {
     }
 
     /// Pages of an `Items` style list: calls `each` for every row, `limit` rows per request.
+    /// A page that is too slow, too large or fails on the server is asked again, a quarter as long each time.
     /// `false`: the server gave fewer rows than it says there are.
     pub async fn pages(
         &self,
         path: &str,
         query: &[(&str, String)],
-        limit: usize,
+        mut limit: usize,
         mut each: impl FnMut(&Value),
     ) -> Result<bool> {
         let mut start = 0usize;
+        let mut missed = 0u32;
         loop {
             let mut q: Vec<(&str, String)> = query.to_vec();
             q.push(("StartIndex", start.to_string()));
             q.push(("Limit", limit.to_string()));
-            let page = self.get(path, &q).await?;
+            let page = match self.ask(path, &q).await {
+                Ok(page) => page,
+                Err(m) if m.again && missed < AGAIN => {
+                    missed += 1;
+                    limit = (limit / 4).max(SMALLEST);
+                    tokio::time::sleep(Duration::from_millis(500) * missed).await;
+                    continue;
+                }
+                Err(m) => return Err(m.why),
+            };
+            missed = 0;
             let rows = super::map::items_of(&page);
             rows.iter().for_each(&mut each);
             start += rows.len();

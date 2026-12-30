@@ -83,10 +83,11 @@ pub use engine_api_jellyfin::tasks::{
     TaskTrigger,
 };
 pub use ext_hooks::ExtHooks;
-pub use import::{ImportRequest, ImportService, JellyfinImport};
+pub use import::{ImportRequest, ImportService, JellyfinImport, Patience as ImportPatience};
 pub use map::{cursor_to_string, parse_cursor};
 pub use music_import::MusicImportSettings;
 pub use music_switch::{CODE as MUSIC_NOT_SET_UP, MusicOn};
+pub use mw::{plain_path, takes_long};
 pub use setup::{
     Browse, BrowseEntry, FolderInfo, ImportSource, LibraryInput, MetadataChoice, ProbeFuture,
     SavedLibraries, SeerrProbe, SetupBackend, SetupDisabled,
@@ -627,6 +628,7 @@ fn core_routes() -> Vec<Entry> {
             post(import::path_maps).layer(small),
         ),
         ("/admin/import/detect", &["GET"], get(import::detect)),
+        ("/admin/import/jobs/{id}", &["GET"], get(import::job)),
         (
             "/admin/import/seerr",
             &["POST"],

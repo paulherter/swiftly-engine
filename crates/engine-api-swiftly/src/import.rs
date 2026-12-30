@@ -1,17 +1,22 @@
 //! `POST /admin/import/jellyfin`: move from Jellyfin, given the path of a COPY of its `jellyfin.db`
 //! Admin only. `dryRun` (the default) reports without writing.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::Extension;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use engine_core::Core;
 use engine_domain::{EngineError, Id};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::ApiError;
-use crate::extract::{Authed, V1Json};
+use crate::extract::{Authed, V1Json, V1Path};
 use crate::{V1State, blocking};
 
 /// What the server provides: runs the importer over its own store and returns the report as JSON.
@@ -38,12 +43,117 @@ pub struct ImportBody {
     /// Folder with COPIES of the Jellyfin users' picture files (`<name>/profile.png` like Jellyfin's `users` folder, or `<user-id>.png`).
     #[serde(default)]
     images_dir: Option<String>,
+    /// Answers `202 {job}` when it is not through after a while; `GET /admin/import/jobs/{id}` has the rest.
+    #[serde(default)]
+    background: bool,
 }
 
 #[derive(Deserialize)]
 pub struct PathMap {
     from: String,
     to: String,
+}
+
+/// How long a caller that said `background` waits for one answer. Browsers and reverse proxies give up on a silent
+/// answer after about a minute, and reading a large old server takes many.
+#[derive(Clone, Copy)]
+pub struct Patience(pub Duration);
+
+impl Default for Patience {
+    fn default() -> Self {
+        Patience(Duration::from_secs(20))
+    }
+}
+
+/// How long the result of a finished job can still be fetched.
+const KEPT: Duration = Duration::from_secs(600);
+
+type Done = Option<(Instant, engine_domain::Result<Value>)>;
+type Jobs = Mutex<HashMap<String, tokio::sync::watch::Receiver<Done>>>;
+
+fn jobs() -> &'static Jobs {
+    static JOBS: OnceLock<Jobs> = OnceLock::new();
+    JOBS.get_or_init(Jobs::default)
+}
+
+/// The reason goes to the log too: whoever helps from afar sees only that. The readers never put a key, a token or an
+/// address with a sign-in into an error.
+fn told(what: &str, e: &EngineError) {
+    tracing::warn!(error = %e, "{what} failed");
+}
+
+/// Runs `f` off the async threads and answers with its report. With `background` the answer never takes longer than
+/// `patience`: the work goes on as a job.
+async fn answer<F>(
+    st: &V1State,
+    what: &'static str,
+    background: bool,
+    patience: Option<Extension<Patience>>,
+    f: F,
+) -> Result<Response, ApiError>
+where
+    F: FnOnce(&Core) -> engine_domain::Result<Value> + Send + 'static,
+{
+    if !background {
+        let out = blocking(&st.core, f).await;
+        return Ok(Json(out.inspect_err(|e| told(what, &e.0))?).into_response());
+    }
+    let id = engine_auth::fresh_id().to_string();
+    let (tx, rx) = tokio::sync::watch::channel::<Done>(None);
+    {
+        let mut all = jobs().lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, r| {
+            r.borrow()
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() < KEPT)
+        });
+        all.insert(id.clone(), rx.clone());
+    }
+    let core = st.core.clone();
+    tokio::spawn(async move {
+        let out = blocking(&core, f).await.map_err(|e| e.0);
+        if let Err(e) = &out {
+            told(what, e);
+        }
+        let _ = tx.send(Some((Instant::now(), out)));
+    });
+    waited(id, rx, patience).await
+}
+
+async fn waited(
+    id: String,
+    mut rx: tokio::sync::watch::Receiver<Done>,
+    patience: Option<Extension<Patience>>,
+) -> Result<Response, ApiError> {
+    let Patience(limit) = patience.map(|Extension(p)| p).unwrap_or_default();
+    let out = match tokio::time::timeout(limit, rx.wait_for(Option::is_some)).await {
+        Err(_) => {
+            return Ok(
+                (StatusCode::ACCEPTED, Json(serde_json::json!({ "job": id }))).into_response(),
+            );
+        }
+        Ok(Ok(done)) => done.as_ref().map(|(_, out)| out.clone()),
+        Ok(Err(_)) => None,
+    };
+    let out = out.unwrap_or_else(|| Err(EngineError::Io("the job stopped unexpectedly".into())));
+    Ok(Json(out.map_err(ApiError)?).into_response())
+}
+
+/// `GET /admin/import/jobs/{id}`: the answer of the call that started it, or `202 {job}` again while it still runs.
+pub async fn job(
+    a: Authed,
+    axum::extract::State(st): axum::extract::State<V1State>,
+    patience: Option<Extension<Patience>>,
+    V1Path(id): V1Path<String>,
+) -> Result<Response, ApiError> {
+    let s = a.session;
+    blocking(&st.core, move |c| c.require_admin(&s)).await?;
+    let rx = jobs()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&id)
+        .cloned();
+    waited(id, rx.ok_or(ApiError(EngineError::NotFound))?, patience).await
 }
 
 fn yes() -> bool {
@@ -54,8 +164,9 @@ pub async fn jellyfin(
     a: Authed,
     axum::extract::State(st): axum::extract::State<V1State>,
     svc: Option<Extension<Arc<dyn JellyfinImport>>>,
+    patience: Option<Extension<Patience>>,
     V1Json(b): V1Json<ImportBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let s = a.session;
     blocking(&st.core, move |c| c.require_admin(&s)).await?;
     let Some(Extension(svc)) = svc else {
@@ -80,7 +191,7 @@ pub async fn jellyfin(
     }
     let maps = b.path_maps.into_iter().map(|m| (m.from, m.to)).collect();
     let (file, dry, images) = (b.db_file, b.dry_run, b.images_dir);
-    let out = blocking(&st.core, move |_| {
+    answer(&st, "the import", b.background, patience, move |_| {
         svc.run(
             Path::new(&file),
             maps,
@@ -88,8 +199,7 @@ pub async fn jellyfin(
             images.as_deref().map(Path::new),
         )
     })
-    .await?;
-    Ok(Json(out))
+    .await
 }
 
 // ---- IMP-4: one route for every source ----
@@ -151,6 +261,9 @@ pub struct SeerrBody {
     api_key: Option<String>,
     #[serde(default = "yes")]
     dry_run: bool,
+    /// Answers `202 {job}` when it is not through after a while; `GET /admin/import/jobs/{id}` has the rest.
+    #[serde(default)]
+    background: bool,
 }
 
 /// `POST /admin/import/seerr`: `{dryRun, url?, apiKey?}`; without url and key the link saved in
@@ -159,8 +272,9 @@ pub async fn seerr(
     a: Authed,
     axum::extract::State(st): axum::extract::State<V1State>,
     svc: Option<Extension<Arc<dyn ImportService>>>,
+    patience: Option<Extension<Patience>>,
     V1Json(b): V1Json<SeerrBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let s = a.session;
     blocking(&st.core, move |c| c.require_admin(&s)).await?;
     let Some(Extension(svc)) = svc else {
@@ -182,8 +296,14 @@ pub async fn seerr(
         }
     };
     let dry = b.dry_run;
-    let out = blocking(&st.core, move |_| svc.seerr(dry, url, key)).await?;
-    Ok(Json(out))
+    answer(
+        &st,
+        "the import from Seerr",
+        b.background,
+        patience,
+        move |_| svc.seerr(dry, url, key),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -209,6 +329,9 @@ pub struct UnifiedBody {
     favourites_from_ratings: bool,
     #[serde(default)]
     leave_out: Vec<Id>,
+    /// Answers `202 {job}` when it is not through after a while; `GET /admin/import/jobs/{id}` has the rest.
+    #[serde(default)]
+    background: bool,
 }
 
 fn bad(field: &'static str, message: &'static str) -> ApiError {
@@ -292,24 +415,25 @@ async fn unified_with(
     a: Authed,
     st: V1State,
     svc: Option<Extension<Arc<dyn ImportService>>>,
+    patience: Option<Extension<Patience>>,
     body: UnifiedBody,
     suggest: bool,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let s = a.session;
     blocking(&st.core, move |c| c.require_admin(&s)).await?;
     let Some(Extension(svc)) = svc else {
         return Err(ApiError(EngineError::NotFound));
     };
+    let background = body.background;
     let req = body.into_request()?;
-    let out = blocking(&st.core, move |_| {
+    answer(&st, "the import", background, patience, move |_| {
         if suggest {
             svc.suggest(req)
         } else {
             svc.run(req)
         }
     })
-    .await?;
-    Ok(Json(out))
+    .await
 }
 
 /// `POST /admin/import`: `{source, mode, dbFile | url + token, pathMaps, dryRun, ...}`.
@@ -317,9 +441,10 @@ pub async fn unified(
     a: Authed,
     axum::extract::State(st): axum::extract::State<V1State>,
     svc: Option<Extension<Arc<dyn ImportService>>>,
+    patience: Option<Extension<Patience>>,
     V1Json(b): V1Json<UnifiedBody>,
-) -> Result<Json<Value>, ApiError> {
-    unified_with(a, st, svc, b, false).await
+) -> Result<Response, ApiError> {
+    unified_with(a, st, svc, patience, b, false).await
 }
 
 /// `POST /admin/import/libraries`: same body, takes over names, kinds, folders and language of the
@@ -329,25 +454,32 @@ pub async fn libraries(
     a: Authed,
     axum::extract::State(st): axum::extract::State<V1State>,
     svc: Option<Extension<Arc<dyn ImportService>>>,
+    patience: Option<Extension<Patience>>,
     V1Json(b): V1Json<UnifiedBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let s = a.session;
     blocking(&st.core, move |c| c.require_admin(&s)).await?;
     let Some(Extension(svc)) = svc else {
         return Err(ApiError(EngineError::NotFound));
     };
+    let background = b.background;
     let req = b.into_request()?;
     let scan = Arc::clone(&st.scan);
     // Started in here: this runs to its end even when nobody waits for the answer any more.
-    let out = blocking(&st.core, move |_| {
-        let (out, new) = svc.libraries(req)?;
-        for id in new {
-            scan.trigger(id);
-        }
-        Ok(out)
-    })
-    .await?;
-    Ok(Json(out))
+    answer(
+        &st,
+        "reading the old libraries",
+        background,
+        patience,
+        move |_| {
+            let (out, new) = svc.libraries(req)?;
+            for id in new {
+                scan.trigger(id);
+            }
+            Ok(out)
+        },
+    )
+    .await
 }
 
 /// `GET /admin/import/libraries`: `{waiting}`, true until the scan started above has the titles.
@@ -370,9 +502,10 @@ pub async fn path_maps(
     a: Authed,
     axum::extract::State(st): axum::extract::State<V1State>,
     svc: Option<Extension<Arc<dyn ImportService>>>,
+    patience: Option<Extension<Patience>>,
     V1Json(b): V1Json<UnifiedBody>,
-) -> Result<Json<Value>, ApiError> {
-    unified_with(a, st, svc, b, true).await
+) -> Result<Response, ApiError> {
+    unified_with(a, st, svc, patience, b, true).await
 }
 
 /// `GET /admin/import/detect`: `{found: [{source, mode, location, version, name, users, titles, note}]}`.

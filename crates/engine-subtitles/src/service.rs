@@ -241,14 +241,17 @@ impl Subtitles {
     }
 
     fn creds(&self) -> Result<Option<Creds>> {
-        let v = self.stored()?;
-        let Some(api_key) = self.open(&v, "apiKey", AAD_KEY)? else {
+        self.creds_in(&self.stored()?)
+    }
+
+    fn creds_in(&self, v: &Value) -> Result<Option<Creds>> {
+        let Some(api_key) = self.open(v, "apiKey", AAD_KEY)? else {
             return Ok(None);
         };
         Ok(Some(Creds {
             api_key,
-            username: self.open(&v, "username", AAD_USER)?,
-            password: self.open(&v, "password", AAD_PASS)?,
+            username: self.open(v, "username", AAD_USER)?,
+            password: self.open(v, "password", AAD_PASS)?,
         }))
     }
 
@@ -300,14 +303,52 @@ impl Subtitles {
         })
     }
 
+    /// Saves without asking OpenSubtitles.
     pub fn configure(&self, s: &Session, p: ConfigPatch) -> Result<Status> {
         forbidden_unless_admin(s)?;
+        let v = self.patched(p)?;
+        self.inner.settings.set(KEY, v, (self.inner.clock)())?;
+        self.inner.api.forget_login();
+        self.status(s)
+    }
+
+    /// Asks OpenSubtitles about a new key or login first. What it refuses, or can not be asked about, is not saved:
+    /// a login token pasted in place of the key would look saved and fail at the first search.
+    pub async fn save(&self, s: &Session, p: ConfigPatch) -> Result<Status> {
+        forbidden_unless_admin(s)?;
+        let given = |v: &Option<String>| v.as_ref().is_some_and(|v| !v.trim().is_empty());
+        let asks = given(&p.api_key) || given(&p.username) || given(&p.password);
+        let (me, s2) = (self.clone(), s.clone());
+        let v = blocking(move || me.patched(p)).await?;
+        if asks && let Some(c) = self.creds_in(&v)? {
+            self.inner.api.check(&c).await.map_err(|e| match e {
+                EngineError::Invalid { .. } => e,
+                _ => problem(
+                    "no usable answer on the connection to OpenSubtitles; nothing was saved",
+                ),
+            })?;
+        }
+        let me = self.clone();
+        blocking(move || {
+            me.inner.settings.set(KEY, v, (me.inner.clock)())?;
+            if !asks {
+                me.inner.api.forget_login();
+            }
+            me.status(&s2)
+        })
+        .await
+    }
+
+    /// The saved settings with the patch in them, not saved yet.
+    fn patched(&self, p: ConfigPatch) -> Result<Value> {
         if let Some(k) = p.api_key.as_deref().map(str::trim)
-            && !k.bytes().all(|b| b.is_ascii_alphanumeric())
+            && !k.bytes().all(|b| b.is_ascii_graphic())
         {
+            // OpenSubtitles names no form for its keys and says itself whether one is good (`test`): only what can not
+            // be sent is refused here.
             return Err(EngineError::invalid(
                 "apiKey",
-                "an API key has letters and digits only",
+                "there is a space or an unusual character in the API key",
             ));
         }
         let mut v = self.stored()?;
@@ -350,7 +391,7 @@ impl Subtitles {
             Some("apiKeyHint"),
             p.api_key.as_ref(),
             AAD_KEY,
-            128,
+            2048,
             true,
         )?;
         put(
@@ -375,9 +416,7 @@ impl Subtitles {
                 "enter the user name and the password together, or neither",
             ));
         }
-        self.inner.settings.set(KEY, v, (self.inner.clock)())?;
-        self.inner.api.forget_login();
-        self.status(s)
+        Ok(v)
     }
 
     /// Switches OpenSubtitles off and forgets every secret.

@@ -42,7 +42,7 @@ One Docker container, for a computer or NAS with Intel, AMD or ARM. In beta.
 
 ## Status
 
-Beta (0.1.0-beta.1), the first public one. The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
+Beta (0.1.0-beta.2). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
 Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md) before you move a library over. The [roadmap](ROADMAP.md) lists what is
 planned, in progress and done, and the [changelog](CHANGELOG.md) lists what each release changed.
 
@@ -316,7 +316,7 @@ is not touched.
 
 ## Problems
 
-First look at `docker compose ps` and `docker compose logs --tail 50 swiftly-engine`: the server says in one line what is wrong and what to do.
+First look at `docker compose ps` and `docker compose logs --tail 50 swiftly-engine`: the server says in one line what is wrong and what to do. On Unraid click the container and take **Logs**; **Console** is a command line inside it and shows nothing of this.
 
 | What you see | What it is |
 |---|---|

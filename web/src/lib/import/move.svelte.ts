@@ -5,7 +5,7 @@ import { ApiError } from '../api/core';
 import type { ImportReport, LibrariesReport, OldServer, PathMap, Renamed, SeerrReport } from '../api/import';
 import { canTake, mapsOf, typedMaps } from './flow';
 import { leftBehind } from './words';
-import { isThrough, readKept, readsAgain, seerrThrough, stillToTake, whyNot, whyStuck, type From, type Kept, type Phase, type Step } from './move';
+import { isThrough, readKept, readsAgain, seerrThrough, stillToTake, whyMove, whyNot, whyStuck, type From, type Kept, type Phase, type Step } from './move';
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** How often a look asks whether the server is through before the page says that it failed. */
@@ -28,6 +28,8 @@ export class Move {
   saved = $state(false);
   /** what is wrong with the address, the key or the file */
   bad = $state('');
+  /** The same in a whole sentence. */
+  why = $state('');
   message = $state('');
   plan = $state<LibrariesReport | null>(null);
   people = $state<number | null>(null);
@@ -97,7 +99,7 @@ export class Move {
     if (!this.ready || this.phase === 'search') return;
     const turn = ++this.#turn;
     this.phase = 'search';
-    this.bad = '';
+    this.bad = this.why = '';
     this.people = null;
     this.renamed = [];
     try {
@@ -117,6 +119,7 @@ export class Move {
     } catch (e) {
       if (turn !== this.#turn) return;
       this.bad = whyNot(e, this.from, !!this.file);
+      this.why = this.file || this.from === 'seerr' ? '' : whyMove(e, this.from, false);
       this.phase = 'form';
     }
   }

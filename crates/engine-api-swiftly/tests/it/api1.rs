@@ -575,6 +575,8 @@ async fn e7_error_table_equals_describe() {
     code_rows.push(("invite_gone".to_owned(), 410));
     // The music switch of the server answers by itself too (`music_switch`).
     code_rows.push((engine_api_swiftly::MUSIC_NOT_SET_UP.to_owned(), 404));
+    // The limit for one request answers by itself (`mw::base`).
+    code_rows.push(("timed_out".to_owned(), 408));
     code_rows.sort();
     code_rows.dedup();
     let spec = include_str!("../../../../docs/api-v1-errors.md");

@@ -255,13 +255,16 @@ fn sigterm_stops_the_real_binary_within_ten_seconds_with_a_clean_database() {
         l.local_addr().unwrap().port()
     };
     std::fs::create_dir_all(tmp.path().join("media")).unwrap();
+    let said = tmp.path().join("stdout");
     let mut child = Command::new(env!("CARGO_BIN_EXE_swiftly-engine"))
+        .env_remove("RUST_LOG")
         .env("SWIFTLY_CONFIG_DIR", tmp.path().join("config"))
         .env("SWIFTLY_CACHE_DIR", tmp.path().join("cache"))
         .env("SWIFTLY_MEDIA_DIR", tmp.path().join("media"))
         .env("SWIFTLY_PORT", port.to_string())
         .env("SWIFTLY_DISCOVERY", "false")
-        .stdout(Stdio::null())
+        // What a log window shows: without any setting the version, the address and that it is ready.
+        .stdout(std::fs::File::create(&said).unwrap())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -313,6 +316,19 @@ fn sigterm_stops_the_real_binary_within_ten_seconds_with_a_clean_database() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "exit status {status:?}");
+    let said = std::fs::read_to_string(&said).unwrap();
+    let ready = said
+        .lines()
+        .find(|l| l.contains("is ready"))
+        .unwrap_or_default();
+    assert!(
+        ready.contains(engine_server::VERSION) && ready.contains(&format!(":{port}")),
+        "no line with version and address on stdout:\n{said}"
+    );
+    assert!(
+        !said.contains('\u{1b}'),
+        "no colour codes in a file:\n{said}"
+    );
     let db = tmp.path().join("config/engine.db");
     assert!(db.is_file());
     // Look BEFORE the integrity check opens the file again: a clean stop leaves neither

@@ -55,8 +55,30 @@ export function whyNot(e: unknown, from: From, file: boolean): string {
   }
   return errorText(e);
 }
-export const whyStuck = (e: unknown, from: From, file: boolean): string =>
-  from === 'seerr' ? moveErrorText(e) : e instanceof ApiError && e.kind === 'server' && e.code.startsWith('invalid') ? whyNot(e, from, file) : errorText(e);
+/** The reason in a whole sentence, where there is room for it: what the old server did, or what ours says about itself. */
+export function whyMove(e: unknown, from: From, file: boolean): string {
+  if (!(e instanceof ApiError) || e.kind !== 'server') return errorText(e);
+  const m = e.message;
+  if (/^HTTP \d+$/.test(m)) return t('Der Server hat ohne Erklärung abgebrochen (Fehler {code}). Mehr steht in seinem Log.', { code: e.status });
+  if (e.code === 'internal') return `${errorText(e)} ${t('Der genaue Grund steht im Log des Servers.')}`;
+  if (e.code !== 'invalid' && e.code !== 'invalid_request') return errorText(e);
+  if (file) return t(fileError(e));
+  const name = FROM[from];
+  if (/characters that are not allowed/i.test(m)) return t('Im Schlüssel steckt ein Zeichen, das nicht geht. Kopier ihn noch mal.');
+  if (/premiere to use api keys/i.test(m)) return t('Der Schlüssel passt nicht. Emby gibt Schlüssel nur mit Emby Premiere frei.');
+  if (/premiere/i.test(m)) return t('Dafür braucht der alte Server Emby Premiere.');
+  if (/refused|api key/i.test(m)) return from === 'plex' ? t('Der Token passt nicht. Nimm den vom Besitzer des Plex-Servers.') : t('Der Schlüssel passt nicht. Es muss ein API-Schlüssel sein, den ein Admin angelegt hat.');
+  if (/redirect/i.test(m)) return t('Die Adresse leitet weiter. Trag die Zieladresse direkt ein.');
+  if (/too long to answer/i.test(m)) return t('{name} braucht zu lange für die Antwort. Versuch es noch mal, wenn dort gerade wenig läuft.', { name });
+  if (/can not be reached|did not answer:/i.test(m)) return t('{name} ist unter dieser Adresse nicht erreichbar. Läuft Swiftly in Docker, nimm die Adresse aus deinem Heimnetz, nicht localhost.', { name });
+  if (/broke off/i.test(m)) return t('Die Verbindung zu {name} ist abgebrochen. Versuch es noch mal.', { name });
+  if (/too large/i.test(m)) return t('{name} schickt eine zu große Antwort.', { name });
+  const code = /answered with status (\d+)/.exec(m)?.[1];
+  if (code) return t('{name} antwortet mit Fehler {code}.', { name, code });
+  if (/^not found|with JSON|server address/i.test(m)) return t('Unter dieser Adresse antwortet kein {name}.', { name });
+  return t('Das hat nicht geklappt. Der Server sagt: {why}', { why: m });
+}
+export const whyStuck = (e: unknown, from: From, file: boolean): string => (from === 'seerr' ? moveErrorText(e) : whyMove(e, from, file));
 
 /** The server began to read the libraries once more: nothing was moved, and it takes the people when that is through. */
 export const readsAgain = (e: unknown): boolean => e instanceof ApiError && e.status === 429 && e.code === 'rate_limited';

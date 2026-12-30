@@ -1,6 +1,6 @@
 // Import from Jellyfin (admin) and the first-run steps after the account. All routes exist in the server
 // (crates/engine-api-swiftly/src/setup.rs); scripts/mock-engine.mjs answers the same contract.
-import { call } from './core';
+import { ApiError, call, writes } from './core';
 
 export type FolderKind = 'movies' | 'shows' | 'mixed' | 'music' | 'books';
 export interface DetectedFolder { path: string; name: string; kind: FolderKind; videoCount: number; readable: boolean; leftOut?: boolean }
@@ -114,13 +114,35 @@ export interface BrowseEntry { name: string; path: string; readable: boolean }
 /** `path: null` = the list of allowed roots; `parent: null` = nothing above (at a root the client shows the root list). */
 export interface BrowseListing { path: string | null; parent: string | null; entries: BrowseEntry[] }
 
+/** How long a lost connection rests before the job is asked again (a test sets it to 0). */
+export const patience = { ms: 2000 };
+/** A call that may take many minutes: the server answers in short pieces, so no browser or proxy ends it, and the work goes on there. */
+export async function long<T>(path: string, body: object): Promise<T> {
+  let a = await call<T | { job: string }>('POST', path, { ...body, background: true });
+  let lost = 0;
+  while (a && typeof a === 'object' && 'job' in a) {
+    const at: string = `/admin/import/jobs/${encodeURIComponent(a.job)}`;
+    try {
+      a = await call<T | { job: string }>('GET', at);
+      lost = 0;
+    } catch (e) {
+      // The server was started again meanwhile: it knows the job no more.
+      if (e instanceof ApiError && e.code === 'not_found') throw new ApiError('offline', 'The job is gone.');
+      if (!(e instanceof ApiError && e.kind === 'offline') || ++lost > 3) throw e;
+      await new Promise((r) => setTimeout(r, patience.ms));
+    }
+  }
+  writes.heard();
+  return a as T;
+}
+
 export const importApi = {
   // The file must lie under <config>/import/.
-  jellyfin: (r: ImportRequest) => call<ImportReport>('POST', '/admin/import/jellyfin', r),
+  jellyfin: (r: ImportRequest) => long<ImportReport>('/admin/import/jellyfin', r),
   /** Names, kinds, folders and language of the old libraries; the server scans them after a real run. */
-  oldLibraries: (r: ImportRequest) => call<LibrariesReport>('POST', '/admin/import/libraries', { source: 'jellyfin', dbFile: r.dbFile, pathMaps: r.pathMaps, leaveOut: r.leaveOut, dryRun: r.dryRun }),
-  move: (r: OldServer) => call<ImportReport>('POST', '/admin/import', r),
-  moveLibraries: (r: OldServer) => call<LibrariesReport>('POST', '/admin/import/libraries', r),
+  oldLibraries: (r: ImportRequest) => long<LibrariesReport>('/admin/import/libraries', { source: 'jellyfin', dbFile: r.dbFile, pathMaps: r.pathMaps, leaveOut: r.leaveOut, dryRun: r.dryRun }),
+  move: (r: OldServer) => long<ImportReport>('/admin/import', r),
+  moveLibraries: (r: OldServer) => long<LibrariesReport>('/admin/import/libraries', r),
   /** True while those libraries are still being read: people can not move yet. */
   librariesWaiting: () => call<{ waiting: boolean }>('GET', '/admin/import/libraries').then((r) => r.waiting),
   browse: (path: string | null) => call<BrowseListing>('GET', path ? `/setup/browse?path=${encodeURIComponent(path)}` : '/setup/browse'),
@@ -137,6 +159,6 @@ export const importApi = {
   seerrTest: (url: string, apiKey: string) => call<SeerrTest>('POST', '/setup/seerr/test', { url, apiKey }),
   seerrRead: () => call<{ connected: boolean; url: string | null }>('GET', '/setup/seerr'),
   /** Moves from this Seerr, or from the saved one without `from`; `dryRun` only plans. */
-  seerrImport: (dryRun: boolean, from?: { url: string; apiKey: string }) => call<SeerrReport>('POST', '/admin/import/seerr', { ...from, dryRun }),
+  seerrImport: (dryRun: boolean, from?: { url: string; apiKey: string }) => long<SeerrReport>('/admin/import/seerr', { ...from, dryRun }),
   seerrSave: (url: string, apiKey: string) => call<{ saved: boolean }>('PUT', '/setup/seerr', { url, apiKey })
 };

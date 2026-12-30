@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-beta.2
+
+Fixes for the first reports. Your settings, accounts and library stay as they are.
+
+- Moving from a large Jellyfin library: the preview ended after 30 seconds without a reason. It now runs until the old server is read through, and asks for smaller pieces when that server is slow.
+- When a move from another server fails, the page says why, and the log has the reason too.
+- The log goes to the standard output, and a finished start says so with the version and the port.
+- OpenSubtitles: keys with dots and other signs are accepted. The server asks OpenSubtitles before it saves a key or a login; what is refused is not saved, and the message says which key is needed and where it is.
+- OpenSubtitles: the browser no longer fills a saved password into the fields for the key and the login.
+
 ## 0.1.0-beta.1
 
 First public beta. Some things can still change between betas; the server makes a checked copy of its database before it changes the layout.
@@ -88,4 +98,4 @@ What does not work yet and what nobody has checked is in [docs/LIMITATIONS.md](d
 ### Built, but hidden in this beta
 
 - Scrobbling, optimized 1080p and 720p copies, channel packs, request override rules and the automatic request, incoming webhooks and scheduled calls, and fixed limits for video conversion. How to bring them back is in the [FAQ](docs/FAQ.md#where-are-scrobbling-and-the-other-extras).
-- Soulseek, Usenet for music and music import are not part of this beta (`SWIFTLY_MUSIC` is off). Artists and whole albums can be requested through Lidarr, and your own music library plays in the browser and in music apps.
+- Artists and whole albums can be requested through Lidarr, and your own music library plays in the browser and in music apps.

@@ -497,6 +497,11 @@ away, so the result looks like the old server. It is not made again at a restart
 setup only an unused library the server made by itself can still become part of a library that holds all of its folder. Libraries
 named in `SWIFTLY_LIBRARIES` keep their name, kind and folders at any time, and none is added to them.
 
+Reading a large old server takes minutes. With `"background": true` in the body, `POST /admin/import`, `/admin/import/libraries`,
+`/admin/import/jellyfin` and `/admin/import/seerr` answer within 20 seconds: with the report, or with `202 {job}`. Then
+`GET /swiftly/v1/admin/import/jobs/{id}` gives the report (or the error) as the call itself would have, or `202 {job}` again after 20 seconds;
+ask until it is no 202. The answer can be fetched for ten minutes. Without `background` the call stays open until it is through.
+
 `GET /swiftly/v1/admin/import/libraries` answers `{waiting}`: `true` until the scan has read the titles of these libraries.
 Until then a real `POST /admin/import` is 429 `rate_limited` with `Retry-After: 5`; a preview is always answered.
 

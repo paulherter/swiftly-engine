@@ -1,4 +1,4 @@
-//! The log writer: every line goes to stderr (Docker logs) and into the in-memory ring that the
+//! The log writer: every line goes to stdout (some log windows of a NAS show only that) and into the in-memory ring that the
 //! support bundle reads.
 
 use std::io::Write;
@@ -28,9 +28,11 @@ impl Write for TeeWriter {
 }
 
 impl Drop for TeeWriter {
-    /// One event is one writer: write it to stderr whole and keep its lines.
+    /// One event is one writer: write it to stdout whole and keep its lines.
     fn drop(&mut self) {
-        let _ = std::io::stderr().write_all(&self.0);
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&self.0).and_then(|()| out.flush());
+        drop(out);
         for line in String::from_utf8_lossy(&self.0).lines() {
             engine_api_swiftly::logring::push(line);
         }

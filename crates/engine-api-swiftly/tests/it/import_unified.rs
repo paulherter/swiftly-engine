@@ -202,3 +202,88 @@ async fn without_the_service_the_routes_answer_404() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+/// Takes a while, then says which source it read, or why it could not.
+struct Slow;
+
+impl ImportService for Slow {
+    fn run(&self, r: ImportRequest) -> engine_domain::Result<Value> {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if r.source == "emby" {
+            return Err(engine_domain::EngineError::invalid(
+                "import_source",
+                "the server took too long to answer",
+            ));
+        }
+        Ok(json!({"source": r.source}))
+    }
+    fn detect(&self) -> engine_domain::Result<Value> {
+        Ok(json!({}))
+    }
+    fn suggest(&self, _r: ImportRequest) -> engine_domain::Result<Value> {
+        Ok(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_long_move_goes_on_as_a_job_and_the_page_fetches_its_answer() {
+    let mut w = world();
+    w.app = w
+        .app
+        .clone()
+        .layer(Extension(Arc::new(Slow) as Arc<dyn ImportService>))
+        .layer(Extension(engine_api_swiftly::ImportPatience(
+            std::time::Duration::from_millis(50),
+        )));
+    let root = w.login("root").await;
+    let alice = w.login("alice").await;
+    let body = |source: &str| json!({"source": source, "url": "http://10.0.0.3:8096", "token": "k-9", "background": true});
+    for (source, end) in [
+        ("jellyfin", StatusCode::OK),
+        ("emby", StatusCode::BAD_REQUEST),
+    ] {
+        let mut r = w
+            .send(post("/admin/import", body(source)).token(&root))
+            .await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{source}");
+        let job = r.json()["job"].as_str().unwrap().to_owned();
+        let at = format!("/admin/import/jobs/{job}");
+        assert_eq!(w.send(get(&at)).await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            w.send(get(&at).token(&alice)).await.status,
+            StatusCode::FORBIDDEN
+        );
+        let mut asked = 0;
+        while r.status == StatusCode::ACCEPTED {
+            asked += 1;
+            assert!(asked < 100, "the job never ends");
+            r = w.send(get(&at).token(&root)).await;
+        }
+        assert_eq!(r.status, end, "{source}");
+        if end == StatusCode::OK {
+            assert_eq!(r.json()["source"], source);
+        } else {
+            assert!(
+                r.json()["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("took too long")
+            );
+        }
+        // A lost answer can be fetched once more.
+        assert_eq!(w.send(get(&at).token(&root)).await.status, end);
+    }
+    let r = w.send(get("/admin/import/jobs/nope").token(&root)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Without `background` the call waits for the whole answer, as before.
+    let r = w
+        .send(
+            post(
+                "/admin/import",
+                json!({"source": "jellyfin", "url": "http://10.0.0.3:8096", "token": "k-9"}),
+            )
+            .token(&root),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+}

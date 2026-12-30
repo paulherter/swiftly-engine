@@ -31,6 +31,7 @@ update this can take a while, because the database is converted first: show "the
 | tuner_busy | 503 | An HDHomeRun has no free tuner (message "Alle Tuner belegt"); try again when someone stopped watching. | Alle Tuner belegt |
 | live_format_unsupported | 403 | A channel in a picture format this player cannot take (MPEG-2), and video conversion is off. | Läuft in Swiftly Player |
 | external_failed | 502 | An outside service (TMDB, Radarr, ...) failed. | Ein Dienst, den der Server braucht, antwortet nicht. Versuch es später noch mal. |
+| timed_out | 408 | The server took too long and ended the request. | Das hat dem Server zu lange gedauert. Versuch es noch mal. |
 | disk_full | 507 | The disk is full. | Die Platte des Servers ist voll. Ein Admin muss Platz schaffen. |
 | cursor_expired | 410 | The sync cursor is too old; start a full sync. | Der Abgleich ist zu alt. Die App lädt alles neu. |
 | capabilities_unknown | 409 | The server restarted; send the capability profile again. | Der Server wurde neu gestartet. Die App meldet sich gleich noch mal. |

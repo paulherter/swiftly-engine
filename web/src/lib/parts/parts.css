@@ -1471,6 +1471,10 @@ button.s-glass:active:not(:disabled)::before {
   -webkit-appearance: none;
 }
 
+.s-field .s-secret:not(:placeholder-shown) {
+  -webkit-text-security: disc;
+}
+
 .s-field input::placeholder,
 .s-field textarea::placeholder {
   color: var(--color-text-tertiary);

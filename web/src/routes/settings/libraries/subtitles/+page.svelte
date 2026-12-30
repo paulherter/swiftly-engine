@@ -41,7 +41,8 @@
     if (!Object.keys(patch).length) return;
     try {
       view = { kind: 'ready', data: await admin.subtitlesSave(patch) };
-      void test();
+      // The server asked OpenSubtitles before it saved.
+      probe = 'ok';
     } catch (e) {
       return subError(e);
     }
@@ -86,12 +87,13 @@
       <Form
         title={t('OpenSubtitles')}
         ok={t('Speichern')}
+        text={t('Den API-Schlüssel findest du auf opensubtitles.com in deinem Profil unter „API consumers“.')}
         save={access}
         close={() => (form = false)}
         fields={[
-          { key: 'apiKey', label: t('API-Schlüssel'), type: 'password', placeholder: s.apiKeyMasked ?? '', may: s.configured },
+          { key: 'apiKey', label: t('API-Schlüssel'), type: 'secret', placeholder: s.apiKeyMasked ?? '', may: s.configured },
           { key: 'username', label: t('Name'), placeholder: s.usernameMasked ?? '', may: true },
-          { key: 'password', label: t('Passwort'), type: 'password', placeholder: s.hasPassword ? '••••••••' : '', may: true }
+          { key: 'password', label: t('Passwort'), type: 'secret', placeholder: s.hasPassword ? '••••••••' : '', may: true }
         ]}
       />
     {/if}

@@ -57,7 +57,7 @@
     if (!key && m.saved && url !== m.url) return t('Für eine andere Adresse brauchst du auch den Schlüssel.');
     m.url = url;
     m.file = '';
-    m.bad = '';
+    m.bad = m.why = '';
     if (key) {
       m.key = key;
       m.saved = false;
@@ -117,7 +117,7 @@
   <Cells title={t('Alter Server')}>
     <Cell n="link" title={t('Adresse')} sub={m.url && isOpen(m.url) ? t('Unverschlüsselt') : undefined} value={m.url ? m.url.replace(/^https?:\/\//, '') : t('Eintragen')} verb={m.url ? t('Ändern') : t('Eintragen')} end="go" disabled={wait} onclick={() => (sheet = 'server')} />
     <Cell n="key" title={secret} sub={from === 'jellyfin' && !has ? t('Den legst du in Jellyfin an: Dashboard, API-Schlüssel.') : undefined} value={has ? HIDE : t('Eintragen')} verb={has ? t('Ändern') : t('Eintragen')} end="go" disabled={wait} onclick={() => (sheet = 'server')} />
-    <Cell n="mag" title={wait ? t('Wird gesucht …') : t('Suchen')} value={m.file ? '' : m.bad} badValue disabled={wait || !m.url || !has} onclick={() => ((m.file = ''), void m.search())} />
+    <Cell n="mag" title={wait ? t('Wird gesucht …') : t('Suchen')} sub={m.why || undefined} badSub value={m.file ? '' : m.bad} badValue disabled={wait || !m.url || !has} onclick={() => ((m.file = ''), void m.search())} />
   </Cells>
   {#if from === 'jellyfin'}
     <Cells title={t('Kopie der Datenbank')}>

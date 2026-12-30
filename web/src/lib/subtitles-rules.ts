@@ -18,12 +18,12 @@ export const subLangName = (code: string): string => SUB_LANGS.find((l) => l.cod
 
 const KNOWN: [RegExp, string][] = [
   [/download limit for today/i, 'Das Limit für heute bei OpenSubtitles ist aufgebraucht. Morgen geht es wieder.'],
-  [/refused the api key/i, 'OpenSubtitles mag den Schlüssel nicht. Prüf ihn noch mal.'],
+  [/refused the api key/i, 'OpenSubtitles mag den Schlüssel nicht. Nimm den API-Schlüssel aus deinem Profil auf opensubtitles.com unter „API consumers“, kein Anmelde-Token.'],
   [/refused the login/i, 'OpenSubtitles mag Name oder Passwort nicht. Prüf beides noch mal.'],
   [/too many requests/i, 'OpenSubtitles bittet gerade um Pause. Versuch es gleich noch mal.'],
   [/did not answer in time|could not connect|connection to opensubtitles/i, 'OpenSubtitles antwortet nicht. Versuch es gleich noch mal.'],
   [/is off: an administrator/i, 'Untertitel-Suche ist aus. Trag in den Einstellungen unter Mediatheken bei Untertitel einen Schlüssel ein.'],
-  [/letters and digits only/i, 'Ein Schlüssel besteht nur aus Buchstaben und Ziffern.'],
+  [/unusual character in the api key/i, 'Im Schlüssel steckt ein Zeichen, das nicht geht. Kopier ihn noch mal.'],
   [/user name and the password together/i, 'Trag Name und Passwort zusammen ein, oder keins von beiden.'],
   [/this value is not usable/i, 'Dieser Wert geht nicht. Prüf, ob du alles richtig kopiert hast.'],
   [/enter them again/i, 'Die gespeicherten Angaben sind nicht mehr lesbar. Trag sie noch mal ein.'],

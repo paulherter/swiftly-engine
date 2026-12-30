@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type FormField = { key: string; label: string; type?: 'text' | 'password' | 'url' | 'email'; pin?: boolean; placeholder?: string; value?: string; /** may stay empty */ may?: boolean; autocomplete?: 'current-password' | 'new-password' | 'off'; max?: number; /** one value out of a list instead of a field */ list?: [string, string][]; /** offered while typing */ suggest?: string[] };
+  export type FormField = { key: string; label: string; type?: 'text' | 'password' | 'secret' | 'url' | 'email'; pin?: boolean; placeholder?: string; value?: string; /** may stay empty */ may?: boolean; autocomplete?: 'current-password' | 'new-password' | 'off'; max?: number; /** one value out of a list instead of a field */ list?: [string, string][]; /** offered while typing */ suggest?: string[] };
 </script>
 
 <script lang="ts">

@@ -577,3 +577,50 @@ fn a_list_that_ends_early_is_in_the_report() {
         assert_eq!(r.get("short_lists"), lists.as_ref());
     }
 }
+
+/// Films of a library with one administrator.
+fn films(n: usize, most: Option<usize>) -> Data {
+    let lib = "22222222222242228222222222222222";
+    Data {
+        users: vec![json!({"Id": "11111111111141118111111111111111", "Name": "Boss", "Policy": {"IsAdministrator": true}})],
+        folders: vec![json!({"Id": lib, "Name": "Films", "CollectionType": "movies"})],
+        items: (1..=n)
+            .map(|i| json!({"Id": format!("{i:032x}"), "Name": format!("Film {i}"), "Type": "Movie", "Path": format!("/media/Film {i}.mkv"), "_lib": lib, "_ud": {}}))
+            .collect(),
+        most,
+        ..Data::default()
+    }
+}
+
+#[test]
+fn a_page_that_is_too_much_for_the_server_is_asked_again_smaller() {
+    let server = fake(films(170, Some(130)), Mode::Normal, 1000);
+    let db = HttpReader::new(Flavor::Jellyfin, &server.url, TOKEN)
+        .read()
+        .unwrap();
+    assert_eq!(db.items.len(), 170, "every film once");
+    assert_eq!(db.short_lists, 0);
+}
+
+#[test]
+fn a_server_that_fails_every_page_is_named_with_its_answer() {
+    let server = fake(films(170, Some(1)), Mode::Normal, 1000);
+    let e = HttpReader::new(Flavor::Jellyfin, &server.url, TOKEN)
+        .read()
+        .unwrap_err();
+    assert!(e.to_string().contains("status 500"), "{e}");
+}
+
+#[test]
+fn a_server_that_is_not_there_is_named_so() {
+    let gone = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let e = HttpReader::new(Flavor::Jellyfin, format!("http://{gone}"), TOKEN)
+        .read()
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("can not be reached"), "{e}");
+    assert!(!e.contains(TOKEN) && !e.contains(&gone.to_string()), "{e}");
+}

@@ -22,6 +22,8 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
+use engine_api_swiftly::{plain_path, takes_long};
+
 /// Router-wide limits (see [`guard_with`]).
 #[derive(Debug, Clone, Copy)]
 pub struct ReqLimits {
@@ -29,7 +31,7 @@ pub struct ReqLimits {
     /// devices) stays far below; the connection cap is 1,024.
     pub max_in_flight: usize,
     /// A handler that has not produced a response head after this long is cancelled (408).
-    /// Streams, downloads, images and live routes are exempt (see [`exempt_from_timeout`]).
+    /// Streams, downloads, images and live routes are exempt (see [`takes_long`]).
     pub handler_timeout: Duration,
 }
 
@@ -40,32 +42,6 @@ impl Default for ReqLimits {
             handler_timeout: Duration::from_secs(300),
         }
     }
-}
-
-/// Routes whose handler may legitimately take long before the head (a transcode waiting for its
-/// first segment, a big export, a held live connection): they keep no request timeout.
-fn exempt_from_timeout(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
-    p.starts_with("/videos/")
-        || p.starts_with("/audio/")
-        || p.starts_with("/socket")
-        || p.starts_with("/livestreams/")
-        || p.contains("/images/")
-        || p.contains("/stream")
-        || p.contains("/download")
-        || p.contains("/file")
-        || p.contains("/hls")
-        || p.contains("/play")
-        || p.contains("/live")
-        || p.contains("/subtitles")
-        || p.contains("/trickplay")
-        || p.contains("/transcode")
-        || p.contains("/backup")
-        || p.contains("/support-bundle")
-        || p.contains("/export")
-        || p.contains("/events")
-        || p.contains("/import")
-        || p.contains("/upload")
 }
 
 /// The plain browser protections every answer carries unless a handler set its own.
@@ -101,7 +77,7 @@ fn overloaded() -> Response {
     r
 }
 
-/// Logs panics as errors and keeps the process alive (the default hook prints to stderr only,
+/// Logs panics as errors and keeps the process alive (the default hook prints past the log,
 /// where the support bundle can not see it). Release builds unwind (no `panic = "abort"`).
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
@@ -151,7 +127,8 @@ pub fn guard_with(router: Router, limits: ReqLimits) -> Router {
             let Ok(permit) = permits.try_acquire_owned() else {
                 return overloaded();
             };
-            let exempt = exempt_from_timeout(req.uri().path());
+            let exempt = takes_long(req.uri().path());
+            let asked = format!("{} {}", req.method(), plain_path(req.uri().path()));
             let run = async move {
                 // The permit lives until the response head is ready, never while a body streams.
                 let res = if exempt {
@@ -159,7 +136,10 @@ pub fn guard_with(router: Router, limits: ReqLimits) -> Router {
                 } else {
                     match tokio::time::timeout(limits.handler_timeout, router.oneshot(req)).await {
                         Ok(r) => r.into_response(),
-                        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+                        Err(_) => {
+                            tracing::warn!(request = %asked, limit = ?limits.handler_timeout, "a request took too long and was ended");
+                            StatusCode::REQUEST_TIMEOUT.into_response()
+                        }
                     }
                 };
                 drop(permit);

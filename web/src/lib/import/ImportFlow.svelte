@@ -13,7 +13,7 @@
   import { t } from '#lib/i18n';
   import { IMPORT_DIR, canLeaveOut, canTake, isPartial, looksLikeImportPath, mapsOf, matchedText, missingRoots, reduce, typedMaps, unmatchedSorted, worthShowing, type Event, type ImportState } from './flow';
   import AppsSheet from './AppsSheet.svelte';
-  import { FROM, PORT, readsAgain, whyNot } from './move';
+  import { FROM, PORT, readsAgain, whyMove } from './move';
   import { cleanUrl, isOpen } from './seerr';
   import { isShelf } from '../state/shelves';
   import { access, kindName, leftBehind, libKind, limitName, notesByKind, num as n, oldLibraryLine, skippedLine } from './words';
@@ -43,7 +43,7 @@
   let gone = false;
   onDestroy(() => (gone = true));
   const send = (e: Event) => (s = reduce(s, e));
-  const fail = (error: unknown) => send({ type: 'error', error, message: way === 'server' ? whyNot(error, from, false) : undefined });
+  const fail = (error: unknown) => send({ type: 'error', error, message: whyMove(error, way === 'file' ? 'jellyfin' : from, way === 'file') });
   const pathOk = $derived(looksLikeImportPath(dbFile) && (imagesDir.trim() === '' || looksLikeImportPath(imagesDir)));
   const address = $derived(cleanUrl(url));
   const ready = $derived(way === 'file' ? pathOk : address !== null && key.trim() !== '');
@@ -259,7 +259,7 @@
       {:else}
         <div class="which"><Segs label={t('Alter Server')} list={[['jellyfin', FROM.jellyfin], ['emby', FROM.emby], ['plex', FROM.plex]]} value={from} change={(v) => (from = v)} /></div>
         <Field n="link" label={t('Adresse')} placeholder="http://192.0.2.30:{PORT[from]}" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="next" bind:value={url} />
-        <Field n="key" label={from === 'plex' ? t('Token') : t('API-Schlüssel')} type="password" autocomplete="off" enterkeyhint="go" bind:value={key} />
+        <Field n="key" label={from === 'plex' ? t('Token') : t('API-Schlüssel')} type="secret" enterkeyhint="go" bind:value={key} />
         {#if from === 'jellyfin'}<p class="gate-say">{t('Den legst du in Jellyfin an: Dashboard, API-Schlüssel.')}</p>{/if}
         {#if url.trim() && !address}<p class="s-err" role="alert">{t('Die Adresse beginnt mit http:// oder https://.')}</p>
         {:else if address && isOpen(address)}<p class="gate-say">{t('Ohne https geht der Schlüssel unverschlüsselt durchs Netz.')}</p>{/if}

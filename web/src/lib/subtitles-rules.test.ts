@@ -5,7 +5,7 @@ import { subError, subMessage, subLangName, hitMeta } from './subtitles-rules';
 
 describe('subtitle rules', () => {
   it('turns the server lines into German', () => {
-    expect(subMessage('OpenSubtitles refused the API key: check it in the settings')).toBe(t('OpenSubtitles mag den Schlüssel nicht. Prüf ihn noch mal.'));
+    expect(subMessage('OpenSubtitles refused the API key: check it in the settings')).toBe(t('OpenSubtitles mag den Schlüssel nicht. Nimm den API-Schlüssel aus deinem Profil auf opensubtitles.com unter „API consumers“, kein Anmelde-Token.'));
     expect(subMessage('The OpenSubtitles download limit for today is used up. It renews in 3 hours.')).toBe(t('Das Limit für heute bei OpenSubtitles ist aufgebraucht. Morgen geht es wieder.'));
     expect(subMessage('something unknown')).toBe(t('Das hat nicht geklappt. Versuch es noch mal.'));
   });

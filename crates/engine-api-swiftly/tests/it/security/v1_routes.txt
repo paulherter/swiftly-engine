@@ -75,6 +75,7 @@ ADMIN /admin/import
 ADMIN /admin/import/libraries
 ADMIN /admin/import/path-maps
 ADMIN /admin/import/detect
+ADMIN /admin/import/jobs/{id}
 ADMIN /admin/import/seerr
 ADMIN /admin/import/jellyfin
 USER /search

@@ -1,5 +1,5 @@
 # Generated from deploy/templates/spec.yml by scripts/gen-templates.py. Do not edit; change the spec.
-app_version: 0.1.0-beta.1
+app_version: 0.1.0-beta.2
 capabilities:
   - description: Swiftly starts as root only to apply the user and group id, then drops to that user for good.
     name: CHOWN

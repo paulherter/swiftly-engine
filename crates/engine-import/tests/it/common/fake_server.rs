@@ -40,6 +40,8 @@ pub struct Data {
     pub selectable: Option<Value>,
     /// Library id text -> rows the server counts but never gives.
     pub withheld: HashMap<String, usize>,
+    /// A page with more rows than this fails (500), as on a server that is too slow for it.
+    pub most: Option<usize>,
     /// Jellyfin 10.7: `/Items` without a person answers 500.
     pub needs_person: bool,
 }
@@ -278,6 +280,10 @@ async fn handle(State(f): State<Arc<Fake>>, uri: Uri, headers: HeaderMap) -> Res
         return (StatusCode::PAYMENT_REQUIRED, "Emby Premiere is required").into_response();
     }
     let d = &f.data;
+    let limit = q.get("Limit").and_then(|v| v.parse::<usize>().ok());
+    if d.most.is_some_and(|most| limit.is_some_and(|l| l > most)) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let seg: Vec<&str> = path.trim_matches('/').split('/').collect();
     let types: Vec<&str> = q
         .get("IncludeItemTypes")

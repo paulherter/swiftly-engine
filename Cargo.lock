@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-jellyfin"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "blake3",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-opensubsonic"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "blake3",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-seerr"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "blake3",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-swiftly"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "engine-auth"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "argon2",
  "blake3",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "engine-bench"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-core",
  "engine-db",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "engine-core"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "engine-auth",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "engine-db"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-db-shim",
  "engine-domain",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "engine-db-shim"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-db",
  "engine-testkit",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "engine-domain"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "engine-ffmpeg"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "engine-domain",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "engine-hub"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-domain",
  "futures-util",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "engine-images"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "blurhash",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "engine-import"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "blake3",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "engine-livetv"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "bytes",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "engine-media"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "engine-meta"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "engine-db",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "engine-notify"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "engine-requests"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "engine-scan"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "blake3",
  "engine-bench",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "engine-scrobble"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-domain",
  "engine-requests",
@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "engine-server"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "engine-subtitles"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-core",
  "engine-domain",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "engine-testkit"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "engine-domain",
  "serde_json",
@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "engine-update"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "ed25519-dalek",
  "rustix",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "http-body-util",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "swiftly-proto"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "serde",
  "serde_json",

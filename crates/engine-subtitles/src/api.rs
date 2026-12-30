@@ -327,7 +327,9 @@ impl Api {
         let msg = message_of(&r.body);
         match r.status {
             401 => problem("OpenSubtitles refused the login: check the user name and password"),
-            403 => problem("OpenSubtitles refused the API key: check it in the settings"),
+            403 => problem(
+                "OpenSubtitles refused the API key: it takes the key from \"API consumers\" in the profile on opensubtitles.com, not a login token",
+            ),
             404 => EngineError::NotFound,
             400 | 406 | 410 | 422 => problem(if msg.is_empty() {
                 format!("OpenSubtitles did not accept the {what}")

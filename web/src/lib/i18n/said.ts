@@ -5,6 +5,7 @@ export const serverEn: Record<string, string> = {
   'Das darfst du nicht. Frag einen Admin.': 'You may not do this. Ask an admin.',
   'Du bist nicht angemeldet. Melde dich bitte neu an.': 'You are not signed in. Please sign in again.',
   'Die Eingabe passt nicht. Prüfe sie und versuch es noch mal.': 'That input does not fit. Check it and try again.',
+  'Das hat dem Server zu lange gedauert. Versuch es noch mal.': 'That took the server too long. Try again.',
   'Die Datei oder Eingabe ist zu groß.': 'The file or input is too large.',
   'Dieses Format nimmt der Server nicht an.': 'The server does not take this format.',
   'Der Server ist gerade ausgelastet. Versuch es gleich noch mal.': 'The server is busy right now. Try again in a moment.',

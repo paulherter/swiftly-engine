@@ -1,6 +1,6 @@
 # Roadmap
 
-Swiftly Engine is a self-hosted media server written in Rust. It is in beta (0.1.0-beta.1): it runs day to day, and the database layout can still change between betas.
+Swiftly Engine is a self-hosted media server written in Rust. It is in beta (0.1.0-beta.2): it runs day to day, and the database layout can still change between betas.
 This page lists what is planned, what is in progress and what is done. It has no dates: we ship when it works.
 
 Last reviewed: 2026-12-30

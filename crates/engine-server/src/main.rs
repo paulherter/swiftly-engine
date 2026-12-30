@@ -194,7 +194,7 @@ fn run(notes: Vec<String>) -> ExitCode {
         .with_env_filter(filter)
         .with_target(false)
         // Colour codes only for a terminal: the log windows of a NAS show them as `[2m`.
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_ansi(std::io::stdout().is_terminal())
         .with_writer(logring_writer::Tee)
         .init();
     isolate::install_panic_hook();
@@ -326,7 +326,7 @@ fn run(notes: Vec<String>) -> ExitCode {
         tracing::info!(
             port,
             boot_ms = app.boot_time.as_millis() as u64,
-            "swiftly-engine {} is ready",
+            "swiftly-engine {} is ready: open http://<address of this computer>:{port} in a browser (or the port you gave the container)",
             engine_server::VERSION
         );
         if app.works() {

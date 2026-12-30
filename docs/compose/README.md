@@ -22,6 +22,9 @@ The files in this folder, and the ones under `deploy/` listed below, are written
 
 For graphics chips see [HARDWARE.md](../HARDWARE.md).
 
+On Unraid, what the server says is under **Logs** (click the container, then Logs), not under **Console**: that is a command line inside the
+container. For an update: Docker > Check for Updates, then "apply update" at the container.
+
 "Tested" means it was started and played a file on that setup. Untested files follow the same image and the same options as
 the tested one, but may need a small change. Tell us what you had to change in an issue.
 
