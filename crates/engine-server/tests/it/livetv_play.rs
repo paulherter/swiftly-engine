@@ -610,7 +610,8 @@ fn pictures(ts: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter(|l| !l.starts_with('#'))
-        .map(|l| l.rsplit(',').next().unwrap().trim().to_owned())
+        // stream, dts, pts, duration, size, hash, then the side data: its hash is the same for all.
+        .map(|l| l.split(',').nth(5).unwrap().trim().to_owned())
         .collect()
 }
 
@@ -783,6 +784,10 @@ async fn ac3_becomes_aac_and_the_picture_is_copied() {
         assert!(!list.contains("ENDLIST"), "a channel does not end");
         assert_eq!(codecs(&ts), ["aac", "h264"], "channel {i}");
         let (was, is) = (pictures(&made("libx264", "aac")), pictures(&ts));
+        let mut kinds = was.clone();
+        kinds.sort();
+        kinds.dedup();
+        assert!(kinds.len() > 250, "the pictures can be told apart");
         // The first playlist holds at least two segments of two seconds, 25 pictures a second.
         assert!(is.len() >= 100, "{} pictures", is.len());
         assert!(

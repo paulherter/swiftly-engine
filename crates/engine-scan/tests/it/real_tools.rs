@@ -42,6 +42,7 @@ fn clip(path: &Path) {
 fn scans_probes_and_thumbnails_with_real_tools_including_dash_names() {
     let tools = FfprobeProbe::from_path();
     if !tools.available() || Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("skipped: ffmpeg/ffprobe not installed");
         return;
     }
     let t = Tmp::new("real");
@@ -150,6 +151,7 @@ fn song(path: &Path, title: &str, cover: Option<&Path>) {
 fn embedded_cover_becomes_the_track_image_and_is_backfilled() {
     let tools = FfprobeProbe::from_path();
     if !tools.available() || Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("skipped: ffmpeg/ffprobe not installed");
         return;
     }
     let t = Tmp::new("cover");
@@ -242,6 +244,7 @@ fn embedded_cover_becomes_the_track_image_and_is_backfilled() {
 fn pictures_from_media_files_come_back_when_the_cache_was_emptied() {
     let tools = FfprobeProbe::from_path();
     if !tools.available() || Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("skipped: ffmpeg/ffprobe not installed");
         return;
     }
     let (t, v) = (Tmp::new("lostmusic"), Tmp::new("lostvideo"));
@@ -412,6 +415,7 @@ fn m4b_with_chapters(path: &Path, meta: &Path) {
 fn a_real_m4b_with_three_chapters_scans_to_three_chapters() {
     let tools = FfprobeProbe::from_path();
     if !tools.available() || Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("skipped: ffmpeg/ffprobe not installed");
         return;
     }
     let t = Tmp::new("m4b");

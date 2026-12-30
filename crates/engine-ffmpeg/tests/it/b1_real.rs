@@ -21,6 +21,20 @@ fn run(args: &[&str]) {
     assert!(st.success(), "ffmpeg {args:?}");
 }
 
+/// Not every distribution builds its ffmpeg with it, the image's has it: a machine that tests with
+/// that one says `ENGINE_TEST_CHROMAPRINT=required`, so these tests cannot be left out unseen.
+fn have_chromaprint() -> bool {
+    let have = have_ffmpeg() && segments::has_chromaprint(Path::new("ffmpeg"));
+    assert!(
+        have || std::env::var("ENGINE_TEST_CHROMAPRINT").as_deref() != Ok("required"),
+        "ENGINE_TEST_CHROMAPRINT=required, but this ffmpeg has no chromaprint muxer"
+    );
+    if !have {
+        eprintln!("skipped: no ffmpeg with the chromaprint muxer");
+    }
+    have
+}
+
 fn size_of(p: &Path) -> (u32, u32) {
     let o = Command::new("ffprobe")
         .args([
@@ -119,18 +133,29 @@ fn a_generated_film_gets_one_sheet_per_hundred_keyframe_thumbnails() {
 
 #[test]
 fn two_generated_episodes_share_a_found_intro() {
-    if !have_ffmpeg() || !segments::has_chromaprint(Path::new("ffmpeg")) {
+    if !have_chromaprint() {
         return;
     }
     let t = tempfile::tempdir().unwrap();
-    // episode = 12 s / 25 s of own noise, the same 30 s "theme", then own noise.
+    // episode = 12 s / 25 s of its own tune, the same 30 s "theme", then its own tune again. Tunes and
+    // not noise: two stretches of noise sound alike to chromaprint, whatever their seeds are.
+    let tune = |secs: u32, seed: u32| {
+        let voice = |k: u32| {
+            let step = format!("floor(t/0.{})", 2 + k);
+            let dice = format!("mod(abs(sin({step}*12.9898+{seed}*{k}.17)*43758.5453),1)");
+            format!("0.3*sin(2*PI*t*110*pow(2,floor(36*{dice})/12))")
+        };
+        format!("aevalsrc='{}+{}':s=44100:d={secs}", voice(1), voice(3))
+    };
     let mk = |name: &str, lead: u32, seed: u32| {
         let p = t.path().join(name);
         let f = format!(
-            "anoisesrc=d={lead}:seed={seed}:c=pink:a=0.3[a];anoisesrc=d=30:seed=4242:c=pink:a=0.3[b];anoisesrc=d=60:seed={}:c=pink:a=0.3[c];[a][b][c]concat=n=3:v=0:a=1",
-            seed + 1
+            "{}[a];{}[b];{}[c];[a][b][c]concat=n=3:v=0:a=1",
+            tune(lead, seed),
+            tune(30, 4242),
+            tune(60, seed + 1)
         );
-        run(&["-filter_complex", &f, "-ar", "44100", p.to_str().unwrap()]);
+        run(&["-filter_complex", &f, p.to_str().unwrap()]);
         p
     };
     let (a, b) = (mk("a.wav", 12, 1), mk("b.wav", 25, 7));
@@ -165,12 +190,25 @@ fn two_generated_episodes_share_a_found_intro() {
         (st - 25.0).abs() <= 2.0 && (en - 55.0).abs() <= 2.0,
         "episode b: {st}..{en}"
     );
+    // Nothing in common: no button is better than a wrong one.
+    let c = t.path().join("c.wav");
+    let f = format!(
+        "{}[a];{}[b];[a][b]concat=n=2:v=0:a=1",
+        tune(20, 77),
+        tune(80, 99)
+    );
+    run(&["-filter_complex", &f, c.to_str().unwrap()]);
+    let print = |p: &Path| {
+        let stop = AtomicBool::new(false);
+        segments::fingerprint(Path::new("ffmpeg"), false, p, 0, 100, &stop, &stop).unwrap()
+    };
+    let got = segments::detect_season(&vec![(0_u8, print(&a)), (1, print(&c))]);
+    assert!(got.is_empty(), "{got:?}");
 }
 
 #[test]
 fn acoustid_fingerprint_of_a_generated_track_is_base64_text() {
-    if !have_ffmpeg() || !segments::has_chromaprint(Path::new("ffmpeg")) {
-        eprintln!("skipped: no ffmpeg with the chromaprint muxer");
+    if !have_chromaprint() {
         return;
     }
     let t = tempfile::tempdir().unwrap();

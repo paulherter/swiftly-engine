@@ -40,7 +40,8 @@ const LEASE_MS: i64 = 2 * 3600 * 1000;
 const LEASE_RENEW: Duration = Duration::from_secs(600);
 /// Bumped when the detection rules change; items with an older run are done again.
 /// 2: chapter names are matched by word ("openCreditStart" was an outro) and by position.
-pub const RULE_VERSION: u32 = 2;
+/// 3: the right chromaprint algorithm; times found by fingerprint before were wrong.
+pub const RULE_VERSION: u32 = 3;
 /// What a part of an episode is, its start and its end in milliseconds.
 type Part = (SegmentKind, i64, i64);
 const FP_WINDOWS: [(u32, u32); 2] = [(240, 180), (600, 450)];
@@ -1266,12 +1267,13 @@ impl Worker {
     }
 
     /// A window's fingerprint from `<cache>/fp/` or computed (and kept: ~1 KB per minute). The
-    /// name carries the file's size and mtime, so a replaced file never reads an old print.
+    /// name carries the file's size and mtime, so a replaced file never reads an old print, and the
+    /// rule version, so new rules never read a print of the old ones.
     fn cached_fp(&self, path: &Path, file: Id, from: u32, len: u32) -> Option<Vec<u32>> {
         let dir = self.cache.join("fp");
         let meta = std::fs::metadata(path).ok()?;
         let name = dir.join(format!(
-            "{file}-{}-{}-{from}-{len}.bin",
+            "{file}-{}-{}-{from}-{len}-r{RULE_VERSION}.bin",
             meta.len(),
             mtime_ns(&meta)
         ));

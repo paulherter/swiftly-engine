@@ -16,6 +16,7 @@ use engine_testkit::FakeRepos;
 fn cue_album_is_twelve_tracks() {
     let tools = FfprobeProbe::from_path();
     if !tools.available() || Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("skipped: ffmpeg/ffprobe not installed");
         return;
     }
     let t = Tmp::new("cue12");

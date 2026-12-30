@@ -390,15 +390,18 @@ exec ffmpeg "$@"
     let done = w.send(get(&uri).token(&t)).await;
     assert!(done.headers.contains_key("content-length"));
     let secs = decoded_secs(&done.body, "done.m4a");
-    // To the sample: a rest of the last AAC frame would be a gap before the next song.
-    assert!(
-        (secs - 24.0).abs() < 0.002,
-        "the finished file runs {secs} s"
-    );
+    assert!((secs - 24.0).abs() < 0.1, "the finished file runs {secs} s");
     let at = |tag: &[u8]| done.body.windows(4).position(|x| x == tag);
     assert!(at(b"moov") < at(b"mdat"), "the index comes first");
     assert_eq!(at(b"moof"), None, "one plain file");
     let v = probe(&done.body, "done2.m4a");
+    // To the sample: a rest of the last AAC frame would be a gap before the next song. Read from the
+    // file, not counted after decoding: ffmpeg before 9 plays that rest although the file ends before it.
+    let secs: f64 = audio(&v)["duration"].as_str().unwrap().parse().unwrap();
+    assert!(
+        (secs - 24.0).abs() < 0.002,
+        "the finished file says {secs} s"
+    );
     assert_eq!(v["format"]["tags"]["title"], "Long", "{v}");
     let pics = v["streams"]
         .as_array()

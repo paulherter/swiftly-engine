@@ -83,9 +83,8 @@ impl App {
         (url, a)
     }
 
-    /// `(video, audio)`: the first and the end time of what segment `n` holds, in a play session of
-    /// its own (a player that jumps there).
-    async fn jump(&self, id: &str, url: &str, n: u32) -> [(f64, f64); 2] {
+    /// Segment `n` of a play session of its own (a player that jumps there), behind its init part.
+    async fn jump(&self, id: &str, url: &str, n: u32) -> Vec<u8> {
         let own = format!("PlaySessionId=jump{n}&");
         let rest = url.split_once("PlaySessionId=").unwrap().1;
         let tail = format!("{own}{}", rest.split_once('&').unwrap().1);
@@ -99,27 +98,7 @@ impl App {
         let h = [("x-emby-token", self.token.as_str())];
         let end = format!("/Videos/ActiveEncodings?deviceId=t1&playSessionId=jump{n}");
         let _ = call(&self.r, Method::DELETE, &end, &h, None).await;
-        let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(f.path(), &file).unwrap();
-        ["v:0", "a:0"].map(|s| {
-            let out = Command::new("ffprobe")
-                .args(["-v", "error", "-select_streams", s])
-                .args(["-show_entries", "packet=pts_time,duration_time"])
-                .args(["-of", "csv=p=0"])
-                .arg(f.path())
-                .output()
-                .unwrap();
-            let text = String::from_utf8(out.stdout).unwrap();
-            let times: Vec<(f64, f64)> = text
-                .lines()
-                .filter_map(|l| {
-                    let mut p = l.split(',').filter_map(|x| x.parse::<f64>().ok());
-                    Some((p.next()?, p.next()?))
-                })
-                .collect();
-            let first = times.iter().map(|t| t.0).fold(f64::MAX, f64::min);
-            (first, times.iter().map(|t| t.0 + t.1).fold(0.0, f64::max))
-        })
+        file
     }
 
     /// Every segment of the stream at `url`, joined and measured.
@@ -156,7 +135,16 @@ impl App {
             .unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         let num = |p: &Value, k: &str| p[k].as_str().unwrap().parse::<f64>().unwrap();
-        let p = v["packets"].as_array().unwrap();
+        let mut p = v["packets"].as_array().unwrap().clone();
+        // ffprobe before 9 names no length for the very first packet: it lasts until the second.
+        if p[0]["duration_time"].is_null() {
+            let lasts = num(&p[1], "pts_time") - num(&p[0], "pts_time");
+            assert!(
+                (0.0..0.1).contains(&lasts),
+                "a gap of {lasts} s at the start"
+            );
+            p[0]["duration_time"] = json!(lasts.to_string());
+        }
         for w in p.windows(2) {
             let gap = num(&w[1], "pts_time") - num(&w[0], "pts_time") - num(&w[0], "duration_time");
             assert!(gap.abs() < 0.001, "a gap of {gap} s: {w:?}");
@@ -166,8 +154,75 @@ impl App {
         let bits: f64 = p.iter().map(|x| num(x, "size") * 8.0).sum();
         let mut a = v["streams"][0].clone();
         a["measured"] = json!((bits / secs / 1000.0) as i64);
+        a["sizes"] = p.iter().map(|x| x["size"].clone()).collect();
         a
     }
+}
+
+/// The boxes of an mp4 file: name and content.
+fn boxes(mut b: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut all = Vec::new();
+    while b.len() >= 8 {
+        let n = num32(b, 0) as usize;
+        all.push((&b[4..8], &b[8..n]));
+        b = &b[n..];
+    }
+    all
+}
+
+fn inner<'a>(b: &'a [u8], name: &[u8]) -> &'a [u8] {
+    boxes(b).into_iter().find(|x| x.0 == name).unwrap().1
+}
+
+fn num32(b: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// When the first picture of an init part and one segment is to be shown, as the file says it and
+/// browsers do it: decode time plus offset minus edit list. Not from ffprobe: it adds the largest
+/// negative offset to every picture, and ffmpeg 7 writes negative ones where ffmpeg 9 writes an edit
+/// list for the same times.
+fn first_picture(file: &[u8]) -> f64 {
+    let track = inner(inner(file, b"moov"), b"trak");
+    let mdhd = inner(inner(track, b"mdia"), b"mdhd");
+    let scale = f64::from(num32(mdhd, if mdhd[0] == 1 { 20 } else { 12 }));
+    let skip = boxes(track).iter().find(|x| x.0 == b"edts").map_or(0, |e| {
+        let elst = inner(e.1, b"elst");
+        assert_eq!((elst[0], num32(elst, 4)), (0, 1), "one short edit");
+        num32(elst, 12)
+    });
+    let traf = inner(inner(file, b"moof"), b"traf");
+    assert_eq!(num32(inner(traf, b"tfhd"), 4), 1, "the picture comes first");
+    let tfdt = inner(traf, b"tfdt");
+    let start = if tfdt[0] == 1 {
+        f64::from(num32(tfdt, 4)) * 4_294_967_296.0 + f64::from(num32(tfdt, 8))
+    } else {
+        f64::from(num32(tfdt, 4))
+    };
+    let trun = inner(traf, b"trun");
+    let flags = num32(trun, 0);
+    let has = |f: u32| if flags & f == 0 { 0 } else { 4 };
+    assert_ne!(flags & 0x800, 0, "pictures with offsets");
+    let at = 8 + has(1) + has(4) + has(0x100) + has(0x200) + has(0x400);
+    (start + f64::from(num32(trun, at).cast_signed()) - f64::from(skip)) / scale
+}
+
+/// Time, length and size of every sound packet of a file.
+fn sound_packets(file: &Path) -> Vec<(f64, f64, String)> {
+    let out = Command::new("ffprobe")
+        .args("-v error -select_streams a:0 -of json -show_entries".split(' '))
+        .arg("packet=pts_time,duration_time,size")
+        .arg(file)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let sec = |p: &Value, k: &str| p[k].as_str().map_or(0.0, |x| x.parse().unwrap());
+    let all = v["packets"].as_array().unwrap().iter();
+    all.map(|p| {
+        let size = p["size"].as_str().unwrap().to_owned();
+        (sec(p, "pts_time"), sec(p, "duration_time"), size)
+    })
+    .collect()
 }
 
 async fn app(root: &Path) -> App {
@@ -371,13 +426,45 @@ async fn sound_the_app_plays_is_copied_beside_a_converted_picture() {
         assert!(url.contains("AudioCodec=copy"), "{url}");
         assert_eq!(s["codec_name"], "aac", "{s}");
         assert_eq!(s["channels"], channels, "{s}");
-        // The 448 kbit/s of the file, not the 256 of a conversion to stereo.
-        assert!(s["measured"].as_i64().unwrap() > 380, "{s}");
+        // Packet for packet the sound of the file. Its rate proves nothing with an older ffmpeg, whose
+        // encoder leaves this file far below the 448 kbit/s it was asked for.
+        let file = format!("media/Movies/{name} (2020)/{name} (2020).mkv");
+        let was = sound_packets(&tmp.path().join(file));
+        let sizes: Vec<Value> = was.iter().map(|p| json!(p.2)).collect();
+        let is = s["sizes"].as_array().unwrap();
+        assert!(is.len() > 600, "{name}: {} packets", is.len());
+        assert!(
+            sizes.windows(is.len()).any(|w| w == is),
+            "{name}: converted"
+        );
         let id = url.split('/').nth(2).unwrap();
-        let ([_, before], [v, au]) = (a.jump(id, &url, 0).await, a.jump(id, &url, 1).await);
-        assert!((v.0 - 6.0).abs() < 0.05, "the picture starts at {v:?}");
-        assert!((au.0 - v.0).abs() < 0.03, "sound {au:?}, picture {v:?}");
-        assert!((au.0 - before.1).abs() < 0.03, "{before:?} then {au:?}");
+        // Both segments: how late the picture is, and how late the very same sound of the film is.
+        let mut late = Vec::new();
+        let mut ends = 0.0;
+        for n in [0, 1] {
+            let part = a.jump(id, &url, n).await;
+            let picture = first_picture(&part) - f64::from(n) * 6.0;
+            let f = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(f.path(), &part).unwrap();
+            let is = sound_packets(f.path());
+            let at = was
+                .windows(20)
+                .position(|w| w.iter().zip(&is[1..]).all(|(x, y)| x.2 == y.2))
+                .expect("the film's own sound");
+            let sound = is[1].0 - was[at].0;
+            let both = format!("{name} {n}: sound {sound} s late, picture {picture} s late");
+            assert!((sound - picture).abs() < 0.03, "{both}");
+            assert!((0.0..0.1).contains(&picture), "{both}");
+            if n == 1 {
+                assert!((is[0].0 - ends).abs() < 0.03, "{ends} then {:?}", is[0]);
+            }
+            ends = is.last().map(|p| p.0 + p.1).unwrap();
+            late.push(picture);
+        }
+        assert!(
+            (late[1] - late[0]).abs() < 0.002,
+            "one line of time: {late:?}"
+        );
     }
     // More channels than the app takes, or no room on the line: converted as before.
     let (url, s) = a

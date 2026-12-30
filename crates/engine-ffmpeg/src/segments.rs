@@ -17,7 +17,11 @@ use crate::argv::{FORMAT_WHITELIST, file_arg, s};
 pub const MAX_NAME: usize = 256;
 /// ffmpeg output read at most (SEC-79).
 pub const MAX_FP_BYTES: usize = 1 << 20;
-/// Seconds one chromaprint (algorithm 2, 11025 Hz) sub-fingerprint covers: 1365 / 11025.
+/// ffmpeg counts chromaprint's algorithms from 0: 1 is "TEST2", chromaprint's default and the one
+/// AcoustID indexes. 2 is "TEST3", which prints about a third as often, so every time measured in
+/// [`HOP_SECS`] was wrong.
+const FP_ALGORITHM: &str = "1";
+/// Seconds one chromaprint ([`FP_ALGORITHM`], 11025 Hz) sub-fingerprint covers: 1365 / 11025.
 pub const HOP_SECS: f64 = 1365.0 / 11025.0;
 const MAX_HAMMING: u32 = 6;
 const MAX_GAP_SECS: f64 = 3.5;
@@ -154,7 +158,7 @@ pub fn build_fp_argv(input: &Path, from_secs: u32, len_secs: u32) -> Vec<OsStrin
         s("-f"),
         s("chromaprint"),
         s("-algorithm"),
-        s("2"),
+        s(FP_ALGORITHM),
         s("-fp_format"),
         s("raw"),
         s("-"),
@@ -167,7 +171,7 @@ pub const ACOUST_SECS: u32 = 120;
 const MAX_B64_BYTES: usize = 64 * 1024;
 
 /// ffmpeg argv for the AcoustID fingerprint: the first [`ACOUST_SECS`] seconds as a compressed
-/// base64 text (chromaprint algorithm 2, the one AcoustID indexes).
+/// base64 text ([`FP_ALGORITHM`], the one AcoustID indexes).
 pub fn build_acoustid_argv(input: &Path) -> Vec<OsString> {
     let mut a = build_fp_argv(input, 0, ACOUST_SECS);
     if let Some(i) = a.iter().position(|x| x == "raw") {
@@ -529,6 +533,8 @@ mod tests {
                 .any(|w| w == ["-protocol_whitelist", "file,pipe"])
         );
         assert!(a.windows(2).any(|w| w == ["-f", "chromaprint"]));
+        // Counted from 0: this is chromaprint's default, which the times and AcoustID rely on.
+        assert!(a.windows(2).any(|w| w == ["-algorithm", "1"]));
     }
 
     #[test]

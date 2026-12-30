@@ -157,11 +157,15 @@ impl Watch {
     fn codec_of(&self, segment: &str) -> String {
         let f = self.hub.file(CHANNEL, Mode::Copy, segment).unwrap();
         let out = Command::new("ffprobe")
-            .args("-v error -show_entries stream=codec_name -of csv=p=0".split(' '))
+            .args("-v error -show_streams -of json".split(' '))
             .arg(f)
             .output()
             .unwrap();
-        String::from_utf8_lossy(&out.stdout).replace(",\n", "\n")
+        // The list of streams itself: ffprobe before 9 prints each a second time under its program.
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let all = v["streams"].as_array().unwrap().iter();
+        all.map(|s| format!("{}\n", s["codec_name"].as_str().unwrap()))
+            .collect()
     }
 }
 
