@@ -13,6 +13,10 @@ use crate::arr::{
     parse_status, s, unix_of,
 };
 use crate::net::{ArrTransport, parse_base_url};
+use crate::song::{SongFile, SongWanted};
+
+mod one_song;
+pub use one_song::TakeSong;
 
 /// Values Lidarr accepts for `addOptions.monitor` of an artist.
 pub const MONITOR_OPTIONS: [&str; 7] = [
@@ -60,6 +64,8 @@ pub struct AddAlbum {
     /// We told Lidarr to add it before and heard no answer, and whether its artist was to come along: when it is there
     /// now, we brought it.
     pub begun: Option<bool>,
+    /// It is looked for at once. `false`: the song may be here already, that is looked at first.
+    pub search: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,10 +212,17 @@ pub struct AlbumStop {
 }
 
 /// A row of Lidarr's queue: what is on its way for whom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Queued {
     pub artist: i64,
     pub album: i64,
+    /// The number of the row.
+    pub row: i64,
+    pub download: String,
+    /// The name it was found under.
+    pub name: String,
+    /// It is loaded, but Lidarr did not take it and waits for somebody: why, in its words.
+    pub stuck: Option<String>,
 }
 
 /// What the music requests need from Lidarr.
@@ -268,6 +281,36 @@ pub trait LidarrApi: Send + Sync {
     fn queued(&self) -> Fut<'_, Vec<Queued>> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
+    /// The song of an album that is a single, and the places Lidarr has for it. `None`: it is no single.
+    fn song_wanted(&self, _album: i64) -> Fut<'_, Option<SongWanted>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The MusicBrainz recording of a single's song, once it has its file and is the only one that has.
+    fn song_there(&self, _album: i64) -> Fut<'_, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// The music files of a finished download.
+    fn song_files(&self, _download: &str) -> Fut<'_, Vec<SongFile>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The songs of an artist Lidarr has already.
+    fn songs_held(&self, _artist: i64) -> Fut<'_, Vec<SongFile>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The path of the file at a place for a song, and its recording (empty: nobody knows). `None`: it has none.
+    fn song_at(&self, _release: i64, _track: i64) -> Fut<'_, Option<(String, String)>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Puts one file of a finished download in the place of a song that has none, and replaces nothing. `false`: Lidarr
+    /// did not do it.
+    fn take_song(&self, _t: &TakeSong) -> Fut<'_, bool> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Takes a download nobody can use out of Lidarr and its download client, by the number of its row. `never`: Lidarr
+    /// is not to load this one again.
+    fn turn_down(&self, _row: i64, _never: bool) -> Fut<'_, ()> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
     /// Is an album without a download no reason to worry? It has files, or it is not out on
     /// `today` (`2026-12-30`).
     fn not_stuck(&self, _album: i64, _today: &str) -> Fut<'_, bool> {
@@ -285,6 +328,11 @@ pub trait LidarrApi: Send + Sync {
     /// One album by its MusicBrainz id, without its songs.
     fn album_facts(&self, _mbid: &str) -> Fut<'_, Option<MusicAlbumHit>> {
         Box::pin(async { Err(ArrError::NotFound) })
+    }
+    /// The artist with the albums Lidarr keeps of them, without asking its catalogue: quick, and only
+    /// the kinds its profile lets in. `None`: they are not in this Lidarr.
+    fn artist_kept(&self, _mbid: &str) -> Fut<'_, Option<MusicArtistDetail>> {
+        Box::pin(async { Ok(None) })
     }
     /// An artist with the albums Lidarr finds under the name: the best known, seldom all.
     fn artist_facts(&self, _mbid: &str) -> Fut<'_, Option<MusicArtistDetail>> {
@@ -644,7 +692,7 @@ impl<T: HttpTransport> LidarrClient<T> {
             if !only_ours || !running {
                 continue;
             }
-            self.end_download(id).await?;
+            self.end_download(id, false).await?;
         }
         Ok(listed)
     }
@@ -736,9 +784,13 @@ impl<T: HttpTransport> LidarrClient<T> {
                 self.artist_on(artist, false).await?;
             }
         }
-        let search = self
-            .command(json!({"name": "AlbumSearch", "albumIds": [id]}))
-            .await?;
+        let search = if a.search {
+            self.wait_for_songs(id).await;
+            self.command(json!({"name": "AlbumSearch", "albumIds": [id]}))
+                .await?
+        } else {
+            None
+        };
         Ok(AlbumSent {
             id,
             search,
@@ -893,6 +945,26 @@ impl<T: HttpTransport> LidarrClient<T> {
         Err(busy())
     }
 
+    /// Lidarr turns down whatever it finds for an album whose songs it has not read yet, and the next search is hours away.
+    /// Waits for them (at most about half a minute); without an answer the search begins all the same.
+    async fn wait_for_songs(&self, album: i64) {
+        let id = album.to_string();
+        for round in 0..30 {
+            let Ok(v) = self.h.get("/track", &[("albumId", &id)]).await else {
+                return;
+            };
+            let there = v.as_array().is_none_or(|l| !l.is_empty());
+            if there && round == 0 {
+                return;
+            }
+            // The first songs are there a moment before the last ones.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if there {
+                return;
+            }
+        }
+    }
+
     /// `PUT /album/monitor`, checked by reading the album back.
     async fn watch_for_sure(&self, id: i64) -> Result<(), ArrError> {
         for round in 0..6 {
@@ -1001,7 +1073,7 @@ impl<T: HttpTransport> LidarrClient<T> {
             let Some(id) = r.get("id").and_then(Value::as_i64).filter(|_| whole) else {
                 continue;
             };
-            self.end_download(id).await?;
+            self.end_download(id, false).await?;
             ended.push(d);
         }
         let cmds = self.h.get("/command", &[]).await?;
@@ -1018,29 +1090,14 @@ impl<T: HttpTransport> LidarrClient<T> {
         Ok(off.is_empty() && ended.is_empty() && !busy)
     }
 
-    async fn do_queued(&self) -> Result<Vec<Queued>, ArrError> {
-        let q = self
-            .h
-            .get("/queue", &[("page", "1"), ("pageSize", "1000")])
-            .await?;
-        let number = |r: &Value, k: &str| r.get(k).and_then(Value::as_i64).unwrap_or(0);
-        Ok(records(&q)?
-            .iter()
-            .map(|r| Queued {
-                artist: number(r, "artistId"),
-                album: number(r, "albumId"),
-            })
-            .collect())
-    }
-
     async fn do_not_stuck(&self, album: i64, today: String) -> Result<bool, ArrError> {
         let v = self.h.get(&format!("/album/{album}"), &[]).await?;
         let later = s(&v, "releaseDate").is_some_and(|d| d.get(..10) > Some(today.as_str()));
         Ok(stat(&v, "trackFileCount") > 0 || later)
     }
 
-    /// Takes a running download out of Lidarr and its download client.
-    async fn end_download(&self, queue_id: i64) -> Result<(), ArrError> {
+    /// Takes a download out of Lidarr and its download client. `never`: this release is not taken again.
+    async fn end_download(&self, queue_id: i64, never: bool) -> Result<(), ArrError> {
         let gone = self
             .h
             .call(
@@ -1048,7 +1105,7 @@ impl<T: HttpTransport> LidarrClient<T> {
                 &format!("/queue/{queue_id}"),
                 &[
                     ("removeFromClient", "true"),
-                    ("blocklist", "false"),
+                    ("blocklist", if never { "true" } else { "false" }),
                     ("skipRedownload", "true"),
                 ],
                 None,
@@ -1086,6 +1143,38 @@ impl<T: HttpTransport> LidarrClient<T> {
             .iter()
             .filter_map(album_hit)
             .find(|a| a.mbid.eq_ignore_ascii_case(mbid)))
+    }
+
+    async fn do_artist_kept(&self, mbid: String) -> Result<Option<MusicArtistDetail>, ArrError> {
+        Self::check(&mbid)?;
+        let v = self.h.get("/artist", &[("mbId", &mbid)]).await?;
+        let row = v.as_array().ok_or(ArrError::Parse)?.iter().find_map(|a| {
+            artist_hit(a)
+                .filter(|h| h.mbid.eq_ignore_ascii_case(&mbid))
+                .zip(a["id"].as_i64())
+        });
+        let Some((artist, id)) = row.filter(|(_, id)| *id > 0) else {
+            return Ok(None);
+        };
+        let v = self
+            .h
+            .get("/album", &[("artistId", &id.to_string())])
+            .await?;
+        let mut albums: Vec<MusicAlbumHit> = Vec::new();
+        for mut a in v
+            .as_array()
+            .ok_or(ArrError::Parse)?
+            .iter()
+            .filter_map(album_hit)
+        {
+            a.artist.get_or_insert_with(|| artist.name.clone());
+            a.artist_mbid.get_or_insert_with(|| artist.mbid.clone());
+            if !albums.iter().any(|x| x.mbid == a.mbid) {
+                albums.push(a);
+            }
+        }
+        albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+        Ok(Some(MusicArtistDetail { artist, albums }))
     }
 
     async fn do_artist_facts(&self, mbid: &str) -> Result<Option<MusicArtistDetail>, ArrError> {
@@ -1274,6 +1363,27 @@ impl<T: HttpTransport + 'static> LidarrApi for LidarrClient<T> {
     fn queued(&self) -> Fut<'_, Vec<Queued>> {
         Box::pin(self.do_queued())
     }
+    fn song_wanted(&self, album: i64) -> Fut<'_, Option<SongWanted>> {
+        Box::pin(self.do_song_wanted(album))
+    }
+    fn song_there(&self, album: i64) -> Fut<'_, Option<String>> {
+        Box::pin(self.do_song_there(album))
+    }
+    fn song_files(&self, download: &str) -> Fut<'_, Vec<SongFile>> {
+        Box::pin(self.do_song_files(download.to_owned()))
+    }
+    fn songs_held(&self, artist: i64) -> Fut<'_, Vec<SongFile>> {
+        Box::pin(self.do_songs_held(artist))
+    }
+    fn song_at(&self, release: i64, track: i64) -> Fut<'_, Option<(String, String)>> {
+        Box::pin(self.do_song_at(release, track))
+    }
+    fn take_song(&self, t: &TakeSong) -> Fut<'_, bool> {
+        Box::pin(self.do_take_song(t.clone()))
+    }
+    fn turn_down(&self, row: i64, never: bool) -> Fut<'_, ()> {
+        Box::pin(self.end_download(row, never))
+    }
     fn not_stuck(&self, album: i64, today: &str) -> Fut<'_, bool> {
         Box::pin(self.do_not_stuck(album, today.to_owned()))
     }
@@ -1304,6 +1414,10 @@ impl<T: HttpTransport + 'static> LidarrApi for LidarrClient<T> {
         let mbid = mbid.to_owned();
         Box::pin(async move { self.do_album_facts(&mbid).await })
     }
+    fn artist_kept(&self, mbid: &str) -> Fut<'_, Option<MusicArtistDetail>> {
+        Box::pin(self.do_artist_kept(mbid.to_owned()))
+    }
+
     fn artist_facts(&self, mbid: &str) -> Fut<'_, Option<MusicArtistDetail>> {
         let mbid = mbid.to_owned();
         Box::pin(async move { self.do_artist_facts(&mbid).await })

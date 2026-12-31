@@ -456,7 +456,26 @@ impl engine_requests::LidarrConnector for FakeLidarr {
         Ok(Box::new(FakeLidarr))
     }
 }
+const SONG_SINGLE: &str = "0383dadf-2a4e-4d10-a46a-e9e041da8f01";
+
 impl engine_requests::LidarrApi for FakeLidarr {
+    fn album_facts(
+        &self,
+        mbid: &str,
+    ) -> engine_requests::arr::Fut<'_, Option<engine_domain::music_requests::MusicAlbumHit>> {
+        let hit = (mbid == SONG_SINGLE).then(|| engine_domain::music_requests::MusicAlbumHit {
+            mbid: mbid.into(),
+            title: "7 rings".into(),
+            artist: None,
+            artist_mbid: None,
+            primary_type: Some("Single".into()),
+            secondary_types: vec![],
+            year: None,
+            release_date: None,
+            cover_url: String::new(),
+        });
+        Box::pin(async move { Ok(hit) })
+    }
     fn status(&self) -> engine_requests::arr::Fut<'_, engine_requests::arr::ArrStatus> {
         Box::pin(async {
             Ok(engine_requests::arr::ArrStatus {
@@ -563,6 +582,28 @@ fn lidarr_world() -> World {
         .layer(Extension(music))
         .layer(Extension(catalog));
     w
+}
+
+#[tokio::test]
+async fn a_requested_single_is_listed_as_one() {
+    let w = lidarr_world();
+    let root = w.login("root").await;
+    let connect = get("/admin/music-lidarr")
+        .method(Method::PUT)
+        .token(&root)
+        .json(json!({"url": "http://192.168.1.5:8686", "apiKey": "k1234567890", "qualityProfileId": 1, "metadataProfileId": 1, "rootFolder": "/music"}));
+    let r = w.send(connect).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json());
+    for mbid in [SONG_SINGLE, MB1] {
+        assert_eq!(w.send(post_req(&root, mbid)).await.status, StatusCode::OK);
+    }
+    let r = w.send(get("/music/requests").token(&root)).await.json();
+    let of = |mbid: &str| {
+        let all = r["requests"].as_array().unwrap();
+        all.iter().find(|x| x["mbid"] == mbid).unwrap()["primaryType"].clone()
+    };
+    assert_eq!(of(SONG_SINGLE), "Single");
+    assert!(of(MB1).is_null(), "nobody could tell");
 }
 
 #[tokio::test]

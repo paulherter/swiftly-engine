@@ -16,4 +16,4 @@ services:
               capabilities: [gpu, video, compute, utility]
     # Older compose versions: `runtime: nvidia` instead of the deploy block.
     # Unraid: add `--runtime=nvidia` under Extra Parameters.
-# Consumer cards limit the number of parallel NVENC sessions; Settings > Convert says so when it is hit.
+# Consumer cards limit the number of parallel NVENC sessions; Settings > Transcoding says so when it is hit.

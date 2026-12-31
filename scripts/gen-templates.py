@@ -197,7 +197,7 @@ volumes:
 # Start from plain.yml and add the device below. The render group is added for you when the container starts as root
 # (PUID/PGID). With the hardened variant (`user:`), add `group_add` with the group id of /dev/dri/renderD128 instead:
 #   stat -c %g /dev/dri/renderD128
-# Video conversion is off on a new server. Turn it on in Settings > Convert; the hardware test is on the same page.
+# Video conversion is off on a new server. Turn it on in Settings > Transcoding; the hardware test is on the same page.
 services:
   {s['name']}:
     devices:
@@ -221,7 +221,7 @@ services:
               capabilities: [gpu, video, compute, utility]
     # Older compose versions: `runtime: nvidia` instead of the deploy block.
     # Unraid: add `--runtime=nvidia` under Extra Parameters.
-# Consumer cards limit the number of parallel NVENC sessions; Settings > Convert says so when it is hit.
+# Consumer cards limit the number of parallel NVENC sessions; Settings > Transcoding says so when it is hit.
 """
 
     # Unraid
@@ -781,7 +781,7 @@ questions:
       attrs:
         - variable: intel_amd
           label: Use an Intel or AMD graphics chip
-          description: Passes /dev/dri to the app. Video conversion stays off until you turn it on in Settings > Convert.
+          description: Passes /dev/dri to the app. Video conversion stays off until you turn it on in Settings > Transcoding.
           schema:
             type: boolean
             default: false

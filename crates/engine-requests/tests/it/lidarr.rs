@@ -20,8 +20,9 @@ use engine_requests::arr::{ArrError, ArrStatus, Fut, Named, RootFolder};
 use engine_requests::crypto::Seal;
 use engine_requests::lidarr::{
     AddAlbum, AddArtist, AlbumSent, AlbumStop, ArtistSent, ArtistStop, BUSY_TEXT, LidarrProgress,
-    Opening, Opens, Queued,
+    Opening, Opens, Queued, TakeSong,
 };
+use engine_requests::song::{SongFile, SongWanted};
 use engine_requests::{
     Actor, LidarrApi, LidarrClient, LidarrConnector, LidarrInput, LidarrProbeInput, MusicRequests,
     MusicRequestsConfig, NewMusicRequest,
@@ -29,10 +30,10 @@ use engine_requests::{
 use serde_json::{Value, json};
 use swiftly_net::{Method, MockTransport, Url};
 
-const ALBUM: &str = "9c9f1380-2516-4fc9-a3e6-f9f61941d090";
+pub(super) const ALBUM: &str = "9c9f1380-2516-4fc9-a3e6-f9f61941d090";
 const ARTIST: &str = "5b11f4ce-a62d-471e-81fc-a69a8278c7da";
 const OTHER: &str = "0383dadf-2a4e-4d10-a46a-e9e041da8eb3";
-const NOW: i64 = 1_764_633_600_000;
+pub(super) const NOW: i64 = 1_764_633_600_000;
 const KEY: &str = "lidarr-key-1234567890";
 
 // ---- the client ----
@@ -53,6 +54,7 @@ fn album_add() -> AddAlbum {
         root_folder: "/music".into(),
         asked: vec![ALBUM.into()],
         begun: None,
+        search: true,
     }
 }
 
@@ -210,6 +212,30 @@ async fn client_waits_for_the_artist_refresh_before_it_monitors() {
     assert!(polls[1] < put, "monitor only after the refresh is done");
 }
 
+#[tokio::test(start_paused = true)]
+async fn client_searches_only_once_lidarr_has_read_the_songs() {
+    let search = |t: MockTransport| async {
+        let c = LidarrClient::new(t, base(), KEY);
+        c.add_album(&album_add()).await.unwrap();
+        let reqs = c.transport().requests();
+        let looks = |r: &&swiftly_net::HttpRequest| r.url.path().ends_with("/track");
+        let sent = |r: &swiftly_net::HttpRequest| {
+            r.method == Method::Post && r.url.path().ends_with("/command")
+        };
+        let at = reqs.iter().position(sent).expect("it searches");
+        assert_eq!(reqs[at..].iter().filter(looks).count(), 0);
+        reqs[..at].iter().filter(looks).count()
+    };
+    let read = r#"[{"id":1,"title":"Airbag"}]"#;
+    let t = || lidarr_mock(41).route_method(Method::Post, "/command", 201, r#"{"id":9}"#);
+    assert_eq!(search(t().route("/track", 200, read)).await, 1);
+    let late = t().route("/track", 200, "[]").route("/track", 200, "[]");
+    assert_eq!(search(late.route("/track", 200, read)).await, 3);
+    // It does not wait for ever, and not at all when Lidarr does not say.
+    assert_eq!(search(t().route("/track", 200, "[]")).await, 30);
+    assert_eq!(search(t().route("/track", 500, "{}")).await, 1);
+}
+
 #[tokio::test]
 async fn client_monitors_again_when_the_refresh_reset_the_album() {
     let t = MockTransport::new()
@@ -349,20 +375,22 @@ pub(super) struct Calls {
     add_error: Option<ArrError>,
     pub(super) album: Option<Option<LidarrProgress>>,
     artist: Option<Option<LidarrProgress>>,
-    progress_error: bool,
+    pub(super) progress_error: bool,
+    /// How often it was asked how far an album is.
+    progress_calls: usize,
     /// The album's files, as Lidarr sees them.
-    files: Vec<String>,
+    pub(super) files: Vec<String>,
     /// Albums Lidarr answers 503 for while everything else works.
     broken: Vec<String>,
     /// Nothing of Lidarr answers.
     away: bool,
     /// What our search brought; `None`: it still runs.
-    grabs: Option<Vec<String>>,
+    pub(super) grabs: Option<Vec<String>>,
     /// Lidarr watched the album already.
-    watched: bool,
+    pub(super) watched: bool,
     /// Lidarr lists the download only at the next look.
     unlisted: bool,
-    stops: Vec<AlbumStop>,
+    pub(super) stops: Vec<AlbumStop>,
     /// The albums an artist request switched on; `None`: the artist is new to Lidarr.
     artist_albums: Option<Vec<i64>>,
     artist_stops: Vec<ArtistStop>,
@@ -371,19 +399,38 @@ pub(super) struct Calls {
     hold: Option<Arc<tokio::sync::Notify>>,
     /// What its catalogue finds; `None`: it answers 503.
     found: Option<MusicSearchResult>,
+    /// The artist as it keeps them itself.
+    kept: Option<MusicArtistDetail>,
     searched: Vec<String>,
     /// How long its catalogue takes to answer.
     search_takes: std::time::Duration,
     /// What Lidarr's queue lists; `None`: it does not tell.
-    queue: Option<Vec<Queued>>,
+    pub(super) queue: Option<Vec<Queued>>,
     /// The album is not out yet.
     unreleased: bool,
     /// How often a search was started once more.
-    again: usize,
+    pub(super) again: usize,
     /// How such a search ends when Lidarr does not answer it.
     search_fails: Option<ArrError>,
     /// Like the real Lidarr: an add takes a moment, and an album it has got meanwhile is refused.
     slow_add: bool,
+    /// The song the album is, when it is a single.
+    pub(super) single: Option<SongWanted>,
+    /// The files of the download in its queue.
+    pub(super) loaded: Vec<SongFile>,
+    /// The songs of the artist it has already.
+    pub(super) held: Vec<SongFile>,
+    pub(super) taken: Vec<TakeSong>,
+    /// (row, never again)
+    pub(super) turned: Vec<(i64, bool)>,
+    /// It is told to take a file and does not.
+    pub(super) takes_none: bool,
+    /// The call to take it fails.
+    pub(super) take_fails: Option<ArrError>,
+    /// How often it was asked which song a single is.
+    pub(super) asked_song: usize,
+    /// The file at the place of the song, and its recording.
+    pub(super) at: Option<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -537,9 +584,15 @@ impl LidarrApi for MockLidarr {
             r
         })
     }
+    fn artist_kept(&self, _: &str) -> Fut<'_, Option<MusicArtistDetail>> {
+        let kept = self.0.lock().unwrap().kept.clone();
+        Box::pin(async move { Ok(kept) })
+    }
     fn artist_facts(&self, _: &str) -> Fut<'_, Option<MusicArtistDetail>> {
-        let found = self.0.lock().unwrap().found.clone();
+        let c = self.0.lock().unwrap();
+        let (found, takes) = (c.found.clone(), c.search_takes);
         Box::pin(async move {
+            tokio::time::sleep(takes).await;
             Ok(found.map(|f| MusicArtistDetail {
                 artist: f.artists[0].clone(),
                 albums: f.albums,
@@ -551,7 +604,8 @@ impl LidarrApi for MockLidarr {
         Box::pin(async move { Ok(found.and_then(|f| f.albums.first().cloned())) })
     }
     fn album_progress(&self, _: &str) -> Fut<'_, Option<LidarrProgress>> {
-        let c = self.0.lock().unwrap();
+        let mut c = self.0.lock().unwrap();
+        c.progress_calls += 1;
         let r = if c.progress_error {
             Err(ArrError::Network("down".into()))
         } else {
@@ -580,6 +634,43 @@ impl LidarrApi for MockLidarr {
         let r = self.0.lock().unwrap().queue.clone();
         Box::pin(async move { r.ok_or(ArrError::Unsupported) })
     }
+    fn song_wanted(&self, _: i64) -> Fut<'_, Option<SongWanted>> {
+        let mut c = self.0.lock().unwrap();
+        c.asked_song += 1;
+        let r = Ok(c.single.clone());
+        Box::pin(async move { r })
+    }
+    fn song_there(&self, _: i64) -> Fut<'_, Option<String>> {
+        let c = self.0.lock().unwrap();
+        let r = c.single.as_ref().filter(|_| !c.files.is_empty());
+        let r = Ok(r.and_then(|s| s.slots[0].recording.clone()));
+        Box::pin(async move { r })
+    }
+    fn song_files(&self, _: &str) -> Fut<'_, Vec<SongFile>> {
+        let r = Ok(self.0.lock().unwrap().loaded.clone());
+        Box::pin(async move { r })
+    }
+    fn songs_held(&self, _: i64) -> Fut<'_, Vec<SongFile>> {
+        let r = Ok(self.0.lock().unwrap().held.clone());
+        Box::pin(async move { r })
+    }
+    fn song_at(&self, release: i64, track: i64) -> Fut<'_, Option<(String, String)>> {
+        assert_eq!((release, track), (70, 700));
+        let r = Ok(self.0.lock().unwrap().at.clone());
+        Box::pin(async move { r })
+    }
+    fn take_song(&self, t: &TakeSong) -> Fut<'_, bool> {
+        let mut c = self.0.lock().unwrap();
+        c.taken.push(t.clone());
+        let r = c.take_fails.clone().map_or(Ok(!c.takes_none), Err);
+        Box::pin(async move { r })
+    }
+    fn turn_down(&self, row: i64, never: bool) -> Fut<'_, ()> {
+        let mut c = self.0.lock().unwrap();
+        c.turned.push((row, never));
+        c.queue = Some(Vec::new());
+        Box::pin(async { Ok(()) })
+    }
     fn not_stuck(&self, album: i64, today: &str) -> Fut<'_, bool> {
         assert_eq!((album, today.len()), (7, 10));
         let r = Ok(self.0.lock().unwrap().unreleased);
@@ -600,7 +691,7 @@ impl LidarrApi for MockLidarr {
 }
 
 #[derive(Default)]
-struct Sink(Mutex<Vec<Id>>);
+pub(super) struct Sink(Mutex<Vec<Id>>);
 impl EventSink for Sink {
     fn emit(&self, e: Event) {
         if let Event::MusicRequestChanged { request } = e {
@@ -609,17 +700,17 @@ impl EventSink for Sink {
     }
 }
 
-struct Rig {
-    store: Store,
-    music: MusicRequests,
-    lidarr: MockLidarr,
-    sink: Arc<Sink>,
-    clock: Arc<std::sync::atomic::AtomicI64>,
-    admin: Actor,
-    lib: Id,
+pub(super) struct Rig {
+    pub(super) store: Store,
+    pub(super) music: MusicRequests,
+    pub(super) lidarr: MockLidarr,
+    pub(super) sink: Arc<Sink>,
+    pub(super) clock: Arc<std::sync::atomic::AtomicI64>,
+    pub(super) admin: Actor,
+    pub(super) lib: Id,
 }
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let lidarr = MockLidarr::default();
     let mut r = rig_on(Arc::new(lidarr.clone()));
     r.lidarr = lidarr;
@@ -685,11 +776,11 @@ pub(super) fn input() -> LidarrInput {
     }
 }
 
-fn connect(r: &Rig) {
+pub(super) fn connect(r: &Rig) {
     r.music.lidarr_save(&r.admin, input()).unwrap();
 }
 
-fn request(r: &Rig, kind: MusicRequestKind, mbid: &str) -> Id {
+pub(super) fn request(r: &Rig, kind: MusicRequestKind, mbid: &str) -> Id {
     r.music
         .create(
             &r.admin,
@@ -704,7 +795,7 @@ fn request(r: &Rig, kind: MusicRequestKind, mbid: &str) -> Id {
         .id
 }
 
-fn state(r: &Rig, id: Id) -> RequestState {
+pub(super) fn state(r: &Rig, id: Id) -> RequestState {
     r.music.get(&r.admin, id).unwrap().state
 }
 
@@ -1411,6 +1502,31 @@ async fn a_lidarr_that_is_away_is_asked_once_for_all() {
 }
 
 #[tokio::test]
+async fn a_moment_without_lidarr_is_a_short_pause_however_many_requests_are_open() {
+    let r = rig();
+    connect(&r);
+    for n in 0..6 {
+        later(&r, 1);
+        request(&r, MusicRequestKind::Album, &nth_album(n));
+    }
+    assert_eq!(r.music.lidarr_run().await.unwrap().sent, 6);
+    let calls = || r.lidarr.0.lock().unwrap().progress_calls;
+    let was = calls();
+    r.lidarr.0.lock().unwrap().progress_error = true;
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(
+        calls() - was,
+        1,
+        "one that does not answer is not asked for the others"
+    );
+    // It is back: the next round but one asks it for all of them.
+    r.lidarr.0.lock().unwrap().progress_error = false;
+    later(&r, 31_000);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(calls() - was, 7);
+}
+
+#[tokio::test]
 async fn a_key_lidarr_does_not_take_lets_music_wait_for_the_right_one() {
     let r = rig();
     connect(&r);
@@ -1584,7 +1700,7 @@ fn stops(r: &Rig) -> Vec<AlbumStop> {
     r.lidarr.0.lock().unwrap().stops.clone()
 }
 
-fn later(r: &Rig, ms: i64) {
+pub(super) fn later(r: &Rig, ms: i64) {
     r.clock.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -1783,7 +1899,7 @@ const DAY: i64 = 86_400_000;
 const EMPTY: &str = "Die Suche hat nichts Passendes gefunden.";
 
 /// An album Lidarr looked for: `grabs` is what the search brought, `queue` what loads now.
-async fn searched(r: &Rig, grabs: &[&str], queue: &[i64]) -> Id {
+pub(super) async fn searched(r: &Rig, grabs: &[&str], queue: &[i64]) -> Id {
     connect(r);
     let id = request(r, MusicRequestKind::Album, ALBUM);
     {
@@ -1799,11 +1915,12 @@ fn queue_of(albums: &[i64]) -> Vec<Queued> {
     let row = |a: &i64| Queued {
         artist: 8,
         album: *a,
+        ..Queued::default()
     };
     albums.iter().map(row).collect()
 }
 
-fn said(r: &Rig, id: Id) -> (RequestState, Option<String>) {
+pub(super) fn said(r: &Rig, id: Id) -> (RequestState, Option<String>) {
     let q = r.music.get(&r.admin, id).unwrap();
     (q.state, q.error)
 }
@@ -2445,8 +2562,8 @@ async fn the_search_asks_lidarr_and_holds_while_music_brainz_is_overloaded() {
     assert_eq!(*down.1.lock().unwrap(), 0, "MusicBrainz is left alone");
     // The pages too, and the artist's says that these are not all albums.
     let page = r.music.artist_outside(Some(&down), ARTIST).await.unwrap();
-    let (d, partial) = page.unwrap();
-    assert_eq!((d.albums.len(), partial), (1, true));
+    let now = page.unwrap();
+    assert_eq!((now.detail.albums.len(), now.partial), (1, true));
     let album = r.music.album_outside(Some(&down), ALBUM).await.unwrap();
     assert_eq!(album.unwrap().album.title, "Sweetener");
 }
@@ -2536,16 +2653,104 @@ async fn music_brainz_stands_in_when_lidarr_does_not_answer_or_is_not_there() {
     connect(&r);
     r.music.search_outside(Some(&up), "ariana").await.unwrap();
     assert_eq!(*up.1.lock().unwrap(), 2);
-    let (_, partial) = r
+    let now = r
         .music
         .artist_outside(Some(&up), ARTIST)
         .await
         .unwrap()
         .unwrap();
-    assert!(!partial, "MusicBrainz knows all albums");
+    assert!(!now.partial, "MusicBrainz knows all albums");
     let down = Brainz(false, Mutex::default());
     assert!(r.music.search_outside(Some(&down), "ariana").await.is_err());
     assert!(r.music.search_outside(Some(&up), "a").await.is_err());
+}
+
+/// A MusicBrainz that takes the call and never answers.
+struct Hangs;
+impl MusicCatalog for Hangs {
+    fn search(&self, _: &str) -> CatalogFut<'_> {
+        Box::pin(std::future::pending())
+    }
+    fn artist_detail(&self, _: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_artist_does_not_wait_for_a_musicbrainz_that_hangs() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().found = Some(found());
+    let from = tokio::time::Instant::now();
+    let now = r
+        .music
+        .artist_outside(Some(&Hangs), ARTIST)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        from.elapsed() <= Duration::from_secs(2),
+        "{:?}",
+        from.elapsed()
+    );
+    assert_eq!((now.detail.albums.len(), now.partial), (1, true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_lidarr_keeps_of_an_artist_stands_first_and_its_catalogue_adds_the_rest() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    let f = found();
+    let mut own = f.albums[0].clone();
+    own.mbid = SECOND.into();
+    own.title = "Own".into();
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.kept = Some(MusicArtistDetail {
+            artist: f.artists[0].clone(),
+            albums: vec![own],
+        });
+        c.found = Some(f);
+        c.search_takes = Duration::from_secs(5);
+    }
+    let from = tokio::time::Instant::now();
+    let now = r
+        .music
+        .artist_outside(Some(&Hangs), ARTIST)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        from.elapsed() <= Duration::from_secs(2),
+        "{:?}",
+        from.elapsed()
+    );
+    assert_eq!((now.detail.albums.len(), now.partial), (1, true));
+    assert_eq!(
+        now.again,
+        Some(Duration::from_secs(2)),
+        "the rest is on its way"
+    );
+    // The slow answer was kept: the next look has both.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let now = r
+        .music
+        .artist_outside(Some(&Hangs), ARTIST)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((now.detail.albums.len(), now.partial), (2, true));
+    // Nobody knows anything: one patience, not one after the other.
+    let r = rig();
+    let from = tokio::time::Instant::now();
+    assert!(r.music.artist_outside(Some(&Hangs), ARTIST).await.is_err());
+    assert!(
+        from.elapsed() <= Duration::from_secs(9),
+        "{:?}",
+        from.elapsed()
+    );
 }
 
 // ---- a Lidarr that does by itself what the real one does ----
@@ -2666,6 +2871,7 @@ impl House {
             (_, "/command") if m == Method::Get => (200, self.commands()),
             (_, "/command") => (201, json!({"id": 90})),
             (_, "/queue" | "/history") => (200, json!({"records": []})),
+            (_, "/track") => (200, json!([{"id": 1}])),
             (_, "/artist/lookup") => {
                 let new = json!({"artistName": "Radiohead", "foreignArtistId": ARTIST});
                 (200, json!([self.artist.clone().unwrap_or(new)]))

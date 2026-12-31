@@ -546,7 +546,7 @@ fn transcoder(
     );
     m.spawn_reaper(std::time::Duration::from_secs(5));
     if probe {
-        m.start_hardware_test();
+        m.start_hardware_test(false);
     }
     Some(m)
 }
@@ -1030,7 +1030,7 @@ fn boot_full(
         Arc::new(now_ms),
     );
     let hub_sink = || Arc::new(core.hub().clone()) as Arc<dyn engine_domain::EventSink>;
-    let (music_catalog, music_albums) = meta::music_search().unzip();
+    let (music_catalog, music_albums) = meta::music_search(&cfg.cache_dir).unzip();
     let music_requests = requests::build_music(
         &store,
         hub_sink(),

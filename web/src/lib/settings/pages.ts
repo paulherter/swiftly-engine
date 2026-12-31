@@ -23,6 +23,8 @@ export type SettingsPage = {
   found?: boolean;
   /** the names of its rows, as they stand on the page: what the search finds */
   rows: string[];
+  /** other names people look for (the one of before): the search finds the page by them */
+  also?: string[];
   /** the page as it was, with a head of its own */
   old?: boolean;
 };
@@ -42,7 +44,8 @@ export const allPages = (): SettingsPage[] => [
   { path: 'libraries/collections', title: t('Sammlungen'), server: true, rows: [t('Neue Sammlung')] },
   { path: 'libraries/subtitles', title: t('Untertitel-Suche'), server: true, rows: [t('OpenSubtitles'), t('Speichern')] },
   { path: 'people', title: t('Personen'), n: 'people', server: true, rows: [t('Person einladen')] },
-  { path: 'convert', title: t('Umwandeln'), n: 'film2', server: true, rows: [t('Video umwandeln')] },
+  { path: 'convert', title: t('Transcoding'), n: 'film2', server: true, also: ['Umwandeln', 'Video umwandeln', 'Convert', 'Convert video', 'Optimierte Versionen', 'Optimized versions'], rows: [t('Live-Transcoding'), t('Kleinere Kopien')] },
+  { path: 'convert/copies', title: t('Fertige Kopien'), server: true, rows: [] },
   { path: 'livetv', title: t('Live TV'), n: 'livetv', server: true, rows: [t('Sender hinzufügen'), t('Programmführer hinzufügen')] },
   { path: 'livetv/hints', title: t('Hinweise zu Sendern'), server: true, rows: [] },
   { path: 'requests', title: t('Anfragen'), n: 'requests', server: true, rows: [t('Anfragen über')] },
@@ -85,6 +88,7 @@ export type Found = { title: string; sub: string; path: string; row: boolean };
 export function findRows(words: string, pages: SettingsPage[] = visiblePages()): Found[] {
   const q = words.trim().toLowerCase();
   if (!q) return [];
+  const also = new Set(pages.filter((p) => p.also?.some((w) => w.toLowerCase().includes(q))).map((p) => p.path));
   const all: Found[] = pages.filter((p) => p.found !== false).flatMap((p) => {
     const above = p.path.includes('/') ? pages.find((x) => x.path === p.path.split('/')[0]) : undefined;
     const sub = above ? `${above.title} · ${p.title}` : p.title;
@@ -92,7 +96,7 @@ export function findRows(words: string, pages: SettingsPage[] = visiblePages()):
   });
   const starts = (f: Found) => Number(f.title.toLowerCase().startsWith(q));
   return all
-    .filter((f) => f.title.toLowerCase().includes(q) || f.sub.toLowerCase().includes(q))
+    .filter((f) => f.title.toLowerCase().includes(q) || f.sub.toLowerCase().includes(q) || (!f.row && also.has(f.path)))
     .sort((a, b) => starts(b) - starts(a))
     .slice(0, 14);
 }

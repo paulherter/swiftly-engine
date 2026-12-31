@@ -101,7 +101,9 @@ impl Lookup for StoreLookup {
 
     fn request_extra(&self, id: Id) -> Option<RequestExtra> {
         let r = RequestRepo::get(&self.0, id).ok()?;
+        let now = engine_requests::not_out(&self.0, &r, crate::now_ms());
         Some(RequestExtra {
+            not_out: now.map(|n| n.on.unwrap_or_default()),
             owner: r.user_id,
             approved_by: r.approved_by,
             error: r.error,

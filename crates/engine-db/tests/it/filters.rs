@@ -635,6 +635,118 @@ fn a_title_without_a_year_or_score_comes_last_both_ways() {
     }
 }
 
+/// "Latest" puts a series where the newest episode puts it that this person may see. An episode locked
+/// by its own rating or tag moves nothing for them, and no series is lost over it.
+#[test]
+fn a_locked_newest_episode_moves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    let who = user(&db);
+    let lib = shelf(&db);
+    let names = ["Plain", "Rated", "Tagged", "Season", "Locked"];
+    let mut batch = Vec::new();
+    for name in names {
+        let at = batch.len();
+        batch.push(title(lib, ItemKind::Series, name, None));
+        for n in 1..=2 {
+            let season = batch.len();
+            batch.push(title(
+                lib,
+                ItemKind::Season,
+                &format!("{name} s{n}"),
+                Some(at),
+            ));
+            batch.push(title(
+                lib,
+                ItemKind::Episode,
+                &format!("{name} e{n}"),
+                Some(season),
+            ));
+        }
+    }
+    let ids = ItemRepo::upsert_batch(&db, batch.clone()).unwrap();
+    let id = |t: &str| {
+        let at = batch.iter().position(|i| i.title == t).unwrap();
+        ids[at].as_bytes().to_vec()
+    };
+    let mut set = vec![
+        (
+            "UPDATE item SET added_at = ?1 WHERE kind <> 'episode'",
+            1,
+            None,
+        ),
+        (
+            "UPDATE item SET official_rating = '6' WHERE kind = 'series' AND ?1",
+            1,
+            None,
+        ),
+    ];
+    // The first episodes in this order, the second ones all later and turned round.
+    for (n, name) in names.iter().enumerate() {
+        let n = n as i64;
+        let at = "UPDATE item SET added_at = ?1 WHERE id = ?2";
+        set.push((at, 100 + n, Some(id(&format!("{name} e1")))));
+        set.push((at, 200 - n, Some(id(&format!("{name} e2")))));
+    }
+    let rate = "UPDATE item SET official_rating = '18' WHERE ?1 AND id = ?2";
+    let tag = "INSERT INTO item_value(item_id, kind, value) SELECT ?2, 'tag', 'Horror' WHERE ?1";
+    for (what, on) in [
+        (rate, "Rated e2"),
+        (tag, "Tagged e2"),
+        (rate, "Season s2"),
+        (rate, "Locked e1"),
+        (rate, "Locked e2"),
+    ] {
+        set.push((what, 1, Some(id(on))));
+    }
+    db.db()
+        .write_blocking(move |tx| {
+            for (sql, n, id) in set {
+                match id {
+                    Some(id) => tx.conn().execute(sql, (n, id)),
+                    None => tx.conn().execute(sql, [n]),
+                }
+                .map_err(engine_db::sql::map_sql)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let latest = |visibility| {
+        let q = ItemQuery {
+            user: Some(who),
+            kinds: vec![ItemKind::Series],
+            hide_missing: true,
+            visibility,
+            sort: vec![(SortField::DateLastContentAdded, SortOrder::Descending)],
+            ..ItemQuery::default()
+        };
+        found(&db, &q)
+    };
+    let all = Visibility::default;
+    assert_eq!(latest(all()), names, "who may see everything");
+    let child = Visibility {
+        max_age: Some(12),
+        blocked_tags: vec!["horror".into()],
+        ..all()
+    };
+    // Plain has its second episode, the others count their first one, Locked has none to count.
+    let seen = ["Plain", "Season", "Tagged", "Rated", "Locked"];
+    assert_eq!(latest(child), seen);
+    let tag_only = Visibility {
+        blocked_tags: vec!["horror".into()],
+        ..all()
+    };
+    let seen = ["Plain", "Rated", "Season", "Locked", "Tagged"];
+    assert_eq!(latest(tag_only), seen);
+    let unrated = Visibility {
+        max_age: Some(12),
+        block_unrated: vec![ItemKind::Episode],
+        ..all()
+    };
+    let seen = ["Plain", "Tagged", "Season", "Rated", "Locked"];
+    assert_eq!(latest(unrated), seen);
+}
+
 /// The one count of a page is what asking for every title alone gives: over two libraries with missing episodes,
 /// extras, empty seasons, albums, ratings and tags, for all the rules a person can have.
 #[test]

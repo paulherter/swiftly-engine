@@ -71,6 +71,11 @@ export const serverEn: Record<string, string> = {
   'Dateien löschen ist in dieser Version noch nicht freigegeben. Es wurde nichts gelöscht.': 'Deleting files is not released in this version yet. Nothing was deleted.',
   'Unter der gemerkten Nummer steht in Radarr oder Sonarr ein anderer Titel. Es wurde nichts gelöscht.': 'Under the remembered number Radarr or Sonarr has another title. Nothing was deleted.',
   'Radarr oder Sonarr sagt nicht, welcher Titel das ist. Es wurde nichts gelöscht.': 'Radarr or Sonarr does not say which title this is. Nothing was deleted.',
+  'Lidarr hat eine andere Fassung einsortiert.': 'Lidarr took another version.',
+  'Es kam nur eine andere Fassung.': 'Only another version came.',
+  'Es kam nur eine Datei mit falscher Länge.': 'Only a file of the wrong length came.',
+  'Es kam nur ein anderer Song.': 'Only another song came.',
+  'Ob die gefundene Datei der richtige Song ist, war nicht sicher.': 'It was not certain that the file that came is the right song.',
   'Radarr oder Sonarr kennt diesen Titel nicht mehr. Es wurde nichts gelöscht.': 'Radarr or Sonarr no longer knows this title. Nothing was deleted.',
   'Die Anfrage weiß nicht, welcher Titel das in Radarr oder Sonarr ist. Es wurde nichts gelöscht.': 'The request does not know which title this is in Radarr or Sonarr. Nothing was deleted.',
   'Das Radarr oder Sonarr dieser Anfrage ist nicht mehr verbunden. Es wurde nichts gelöscht.': 'The Radarr or Sonarr of this request is no longer connected. Nothing was deleted.',
@@ -125,6 +130,8 @@ export const serverEn: Record<string, string> = {
   'Kein Download gefunden.': 'No download was found.',
   'Die Suche hat nichts Passendes gefunden.': 'The search found nothing that fits.',
   'Radarr sagt: {why}': 'Radarr says: {why}',
+  'Sonarr sagt: {why}': 'Sonarr says: {why}',
+  'Bei der Suche von Hand zeigt Sonarr aber etwas an.': 'A manual search in Sonarr does show something.',
   'Bei der Suche von Hand zeigt Radarr aber etwas an.': 'A manual search in Radarr does show something.',
   'Radarr oder Sonarr kennt diesen Titel nicht mehr.': 'Radarr or Sonarr no longer knows this title.'
 };

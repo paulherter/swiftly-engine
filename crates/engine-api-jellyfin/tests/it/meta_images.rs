@@ -124,6 +124,66 @@ async fn images_are_resized_with_cache_headers() {
     assert_eq!(image::load_from_memory(&r5.body).unwrap().width(), 400);
 }
 
+/// The disk with the original sleeps or is away: every tile that was made once still comes, from
+/// the lists down to the picture, and also after a restart.
+#[tokio::test]
+async fn a_finished_tile_does_not_need_the_original() {
+    let cache = tempfile::tempdir().unwrap();
+    let svc = || engine_images::ImageService::new(cache.path(), 2);
+    let w = world_with(|c| c.with_image_service(svc()));
+    real_poster(&w);
+    let original = w.root.join("movies").join("poster.jpg");
+    let away = w.root.join("movies").join("poster.away");
+    let ask = |query: &str, accept: Option<&str>| {
+        let uri = format!("/Items/{}/Images/Primary?{query}", w.movie);
+        let headers = accept.map(|a| ("Accept", a.to_owned()));
+        (uri, headers)
+    };
+    let tiles = [
+        ask("maxWidth=100", None),
+        ask("maxWidth=100", Some("image/webp,*/*")),
+        ask("fillHeight=90&quality=50", None),
+        ask("maxWidth=5000", None),
+        ask("maxWidth=80&format=Jpg", None),
+    ];
+    let t = w.login("alice").await;
+    let list = format!("/Items?Ids={}", w.movie);
+    let tag = |r: &Resp| r.json()["Items"][0]["ImageTags"]["Primary"].clone();
+    let mut first = Vec::new();
+    for (uri, headers) in &tiles {
+        let r = w
+            .send(Req {
+                headers: headers.clone().into_iter().collect(),
+                ..anon(uri)
+            })
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}");
+        first.push((r.headers[header::ETAG].clone(), r.body));
+    }
+    let known = tag(&w.send(get(&list).token(&t)).await);
+    assert!(known.is_string());
+
+    std::fs::rename(&original, &away).unwrap();
+    for (n, (uri, headers)) in tiles.iter().enumerate() {
+        let r = w
+            .send(Req {
+                headers: headers.clone().into_iter().collect(),
+                ..anon(uri)
+            })
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{uri} without its original");
+        assert_eq!(
+            (&r.headers[header::ETAG], &r.body),
+            (&first[n].0, &first[n].1)
+        );
+    }
+    let r = w.send(get(&list).token(&t)).await;
+    assert_eq!(tag(&r), known, "the list still names the picture");
+    // A size nobody asked for before needs the original.
+    let r = w.send(anon(&ask("maxWidth=33", None).0)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
 /// A disc on nothing, as PNG or WebP: its corners must stay see-through at every size.
 fn real_logo(w: &World, format: image::ImageFormat) {
     let img = image::RgbaImage::from_fn(400, 300, |x, y| {

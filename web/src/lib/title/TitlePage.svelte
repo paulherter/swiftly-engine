@@ -240,7 +240,7 @@
   }
 
   .below > :global(.s-ptabs) {
-    margin: 0;
+    margin-inline: calc(-1 * var(--ring));
   }
 
   @media (min-width: 760px) and (orientation: portrait) {

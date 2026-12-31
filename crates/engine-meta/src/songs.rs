@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
 
+use crate::artist_pictures::{JSON_BYTES, WIKIDATA_HOST, get_checked, host_allowed, is_qid};
 use crate::listenbrainz::LB_HOST;
 use crate::musicbrainz::{MB_HOST, MbError, MusicBrainzClient, is_uuid, non_empty, norm, year_of};
 use crate::tmdb::Limiter;
@@ -62,6 +63,10 @@ const FILES_MAX: usize = 3000;
 /// would fill it otherwise.
 const CHART: usize = 50;
 const PER_ARTIST: usize = 2;
+/// Of how many of the first songs and artists the bands are looked up.
+const TOP: usize = 100;
+const MEMBERS: &str = "members";
+const MEMBER_TTL: u64 = 28 * DAY;
 const POPULAR: usize = 10;
 const SIMILAR: usize = 30;
 const FOUND: usize = 10;
@@ -108,6 +113,9 @@ pub struct Heard {
     pub artist: String,
     pub artists: Vec<String>,
     pub count: u64,
+    /// A release with this song whose cover the Cover Art Archive has.
+    #[serde(default)]
+    pub cover: Option<String>,
 }
 
 type Lanes = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
@@ -166,6 +174,7 @@ pub fn parse_heard(v: &Value) -> Option<Vec<Heard>> {
                         .filter_map(uuid)
                         .collect(),
                     count: x["listen_count"].as_u64().unwrap_or(0),
+                    cover: uuid(&x["caa_release_mbid"]).filter(|_| !x["caa_id"].is_null()),
                 })
             })
             .collect(),
@@ -264,6 +273,9 @@ fn joined(a: &mut OutSong, b: &OutSong) {
     if way(b.on.as_ref()) < way(a.on.as_ref()) {
         a.on.clone_from(&b.on);
     }
+    if a.cover.is_none() {
+        a.cover.clone_from(&b.cover);
+    }
     for g in &b.also {
         if !a.also.contains(g) && a.also.len() < GROUPS {
             a.also.push(g.clone());
@@ -291,6 +303,7 @@ pub fn parse_song(x: &Value) -> Option<OutSong> {
         duration_ms: x["length"].as_u64().filter(|l| *l > 0),
         on: pick_release(x),
         also: groups(x),
+        cover: None,
     })
 }
 
@@ -349,6 +362,7 @@ fn in_order(list: Vec<(OutSong, u64)>, heard: &[(Heard, u64)]) -> Vec<OutSong> {
                             duration_ms: None,
                             on: None,
                             also: Vec::new(),
+                            cover: h.cover.clone(),
                         },
                         best: 0,
                         all: 0,
@@ -375,8 +389,70 @@ fn people(h: &Heard) -> Vec<OutPerson> {
     }]
 }
 
-/// The chart: one line per song, at most [`PER_ARTIST`] by the same artist.
-pub fn chart_of(heard: &[Heard]) -> Vec<OutSong> {
+/// Per recording: how often it was ever heard, and by how many people.
+type Fans = HashMap<String, (u64, u64)>;
+
+/// How often one person plays each of these recordings. A new one nobody counted yet is played like
+/// the others of its artists, one by nobody known like the usual song.
+struct PerPerson {
+    songs: HashMap<String, f64>,
+    artists: HashMap<String, f64>,
+    usual: f64,
+}
+
+impl PerPerson {
+    fn of(heard: &[Heard], fans: &Fans) -> Self {
+        let mut one = PerPerson {
+            songs: HashMap::new(),
+            artists: HashMap::new(),
+            usual: 1.0,
+        };
+        let mut all = Vec::new();
+        for h in heard {
+            let Some((id, (plays, people))) =
+                h.mbid.as_ref().and_then(|m| Some((m, *fans.get(m)?)))
+            else {
+                continue;
+            };
+            if plays == 0 || people == 0 {
+                continue;
+            }
+            let n = plays as f64 / people as f64;
+            all.push(n);
+            one.songs.insert(id.clone(), n);
+            for a in &h.artists {
+                let most = one.artists.entry(a.clone()).or_insert(n);
+                *most = most.max(n);
+            }
+        }
+        all.sort_by(f64::total_cmp);
+        if let Some(mid) = all.get(all.len() / 2) {
+            one.usual = *mid;
+        }
+        one
+    }
+
+    fn plays(&self, h: &Heard) -> f64 {
+        let known = h.mbid.as_ref().and_then(|m| self.songs.get(m)).copied();
+        let theirs = || {
+            let all = h.artists.iter().filter_map(|a| self.artists.get(a));
+            all.copied().max_by(f64::total_cmp)
+        };
+        known.or_else(theirs).unwrap_or(self.usual)
+    }
+}
+
+/// A song of the statistics: whose it is, how many people heard it about, and one of its lines.
+struct Ranked<'a> {
+    who: String,
+    people: f64,
+    heard: &'a Heard,
+}
+
+/// Each song once, by an estimate of how many people heard it. ListenBrainz counts plays only, and the fans of one
+/// band play a song a hundred times a week: the plays are divided by how often one person plays it.
+fn ranked<'a>(heard: &'a [Heard], fans: &Fans) -> Vec<Ranked<'a>> {
+    let each = PerPerson::of(heard, fans);
     let first = |h: &Heard| h.artists.first().cloned();
     // A line without ids belongs to the line of the same song that has them.
     let mut known: HashMap<(String, String), String> = HashMap::new();
@@ -387,7 +463,7 @@ pub fn chart_of(heard: &[Heard]) -> Vec<OutSong> {
                 .or_insert(a);
         }
     }
-    let mut sum: HashMap<(String, String), (u64, Option<&Heard>)> = HashMap::new();
+    let mut sum: HashMap<(String, String), (f64, Option<&Heard>)> = HashMap::new();
     let mut order = Vec::new();
     for h in heard {
         let who = first(h)
@@ -396,40 +472,91 @@ pub fn chart_of(heard: &[Heard]) -> Vec<OutSong> {
         let k = (who, song_key(&h.title));
         let e = sum.entry(k.clone()).or_insert_with(|| {
             order.push(k);
-            (0, None)
+            (0.0, None)
         });
-        e.0 += h.count;
-        if h.mbid.is_some() && e.1.is_none() {
+        e.0 += h.count as f64 / each.plays(h);
+        // The line with a cover speaks for the song, of several the one that is heard most.
+        if h.mbid.is_some() && e.1.is_none_or(|o| o.cover.is_none() && h.cover.is_some()) {
             e.1 = Some(h);
         }
     }
     let mut lines: Vec<_> = order
         .into_iter()
         .filter_map(|k| {
-            let (n, h) = sum.remove(&k)?;
-            Some((k.0, n, h?))
+            let (people, heard) = sum.remove(&k)?;
+            Some(Ranked {
+                who: k.0,
+                people,
+                heard: heard?,
+            })
         })
         .collect();
-    lines.sort_by_key(|l| std::cmp::Reverse(l.1));
-    let mut per: HashMap<String, usize> = HashMap::new();
+    lines.sort_by(|a, b| b.people.total_cmp(&a.people));
     lines
+}
+
+/// The chart: one line per song, at most [`PER_ARTIST`] by the same artist. `bands` leads from
+/// somebody to the band they play in: all of them count as one.
+pub fn chart_of(
+    heard: &[Heard],
+    fans: &HashMap<String, (u64, u64)>,
+    bands: &HashMap<String, String>,
+) -> Vec<OutSong> {
+    let mut per: HashMap<String, usize> = HashMap::new();
+    ranked(heard, fans)
         .into_iter()
-        .filter(|(who, _, _)| {
-            let n = per.entry(who.clone()).or_default();
-            *n += 1;
-            *n <= PER_ARTIST
+        .filter(|l| {
+            let mut whose = HashSet::from([bands.get(&l.who).unwrap_or(&l.who)]);
+            whose.extend(l.heard.artists.iter().filter_map(|a| bands.get(a)));
+            let free = whose
+                .iter()
+                .all(|w| per.get(*w).is_none_or(|n| *n < PER_ARTIST));
+            if free {
+                for w in whose {
+                    *per.entry(w.clone()).or_default() += 1;
+                }
+            }
+            free
         })
         .take(CHART)
-        .filter_map(|(_, _, h)| {
+        .filter_map(|l| {
             Some(OutSong {
-                mbid: h.mbid.clone()?,
-                title: h.title.clone(),
-                artists: people(h),
+                mbid: l.heard.mbid.clone()?,
+                title: l.heard.title.clone(),
+                artists: people(l.heard),
                 duration_ms: None,
                 on: None,
                 also: Vec::new(),
+                cover: l.heard.cover.clone(),
             })
         })
+        .collect()
+}
+
+/// Somebody at Wikidata: their entry there and the bands they play in now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Member {
+    until: u64,
+    entry: Option<String>,
+    of: Vec<String>,
+}
+
+/// The entry an artist's links name.
+fn entry_of(x: &Value) -> Option<String> {
+    let link = x["rels"]["wikidata"].as_str()?;
+    let q = link.trim_end_matches('/').rsplit('/').next()?;
+    is_qid(q).then(|| q.to_owned())
+}
+
+/// The groups somebody is a member of (`P463`) and has not left (`P582`).
+fn groups_of(entity: &Value) -> Vec<String> {
+    entity["claims"]["P463"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["rank"] != "deprecated" && c["qualifiers"]["P582"].is_null())
+        .filter_map(|c| c["mainsnak"]["datavalue"]["value"]["id"].as_str())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -567,6 +694,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
 
     /// How often each recording was heard; those nobody heard are left out.
     async fn counts(&self, ids: &[String]) -> Got<HashMap<String, u64>> {
+        let all = self.fans(ids).await?;
+        Ok(all.into_iter().map(|(id, (n, _))| (id, n)).collect())
+    }
+
+    /// The same with how many people heard it (0: not said).
+    async fn fans(&self, ids: &[String]) -> Got<Fans> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -581,10 +714,143 @@ impl<T: HttpTransport + 'static> Inner<T> {
             .filter_map(|x| {
                 Some((
                     uuid(&x["recording_mbid"])?,
-                    x["total_listen_count"].as_u64()?,
+                    (
+                        x["total_listen_count"].as_u64()?,
+                        x["total_user_count"].as_u64().unwrap_or(0),
+                    ),
                 ))
             })
             .collect())
+    }
+
+    /// Who of the people at the top plays in a band that is there as well, as artist to band, and
+    /// whether everybody could be looked up. ListenBrainz knows their entry at Wikidata, and that one
+    /// their band; both are kept.
+    async fn bands(&self, heard: &[Heard], fans: &Fans) -> (HashMap<String, String>, bool) {
+        let mut seen = HashSet::new();
+        let top = ranked(heard, fans);
+        let top = top.iter().take(TOP).map(|l| l.heard);
+        let who: Vec<&String> = heard
+            .iter()
+            .take(TOP / 2)
+            .chain(top)
+            .flat_map(|h| &h.artists)
+            .filter(|a| seen.insert(*a))
+            .take(TOP)
+            .collect();
+        let mut known: HashMap<String, Member> = self
+            .read(MEMBERS)
+            .await
+            .map(|k: Kept<HashMap<String, Member>>| k.data)
+            .unwrap_or_default();
+        known.retain(|_, m| m.until > now());
+        let open: Vec<&str> = who
+            .iter()
+            .filter(|a| !known.contains_key(**a))
+            .map(|a| a.as_str())
+            .collect();
+        let whole = self.look_up_members(&open, &mut known).await.is_ok();
+        if !open.is_empty() {
+            self.write(MEMBERS, now() + MEMBER_TTL, &known).await;
+        }
+        let by_entry: HashMap<&str, &String> = who
+            .iter()
+            .filter_map(|a| Some((known.get(*a)?.entry.as_deref()?, *a)))
+            .collect();
+        let bands = who
+            .iter()
+            .filter_map(|a| {
+                let of = &known.get(*a)?.of;
+                let band = of.iter().find_map(|g| by_entry.get(g.as_str()))?;
+                Some(((*a).clone(), (*band).clone()))
+            })
+            .collect();
+        (bands, whole)
+    }
+
+    async fn look_up_members(&self, open: &[&str], known: &mut HashMap<String, Member>) -> Got<()> {
+        for some in open.chunks(50) {
+            let mut url = address(LB_HOST, "/1/metadata/artist/")?;
+            url.query_pairs_mut()
+                .append_pair("artist_mbids", &some.join(","));
+            let v = self.ask(HttpRequest::new(Method::Get, url)).await?;
+            let v = v.unwrap_or_default();
+            let entries: HashMap<String, String> = v
+                .as_array()
+                .ok_or(Miss(None))?
+                .iter()
+                .filter_map(|x| Some((uuid(&x["artist_mbid"])?, entry_of(x)?)))
+                .collect();
+            let until = now() + MEMBER_TTL;
+            for a in some.iter().filter(|a| !entries.contains_key(**a)) {
+                known.insert(
+                    (*a).to_owned(),
+                    Member {
+                        until,
+                        ..Member::default()
+                    },
+                );
+            }
+            let entries: Vec<_> = entries.into_iter().collect();
+            // A star's entry is large, twenty of them are nearly all that is read in one go.
+            for few in entries.chunks(10) {
+                let ids: Vec<&str> = few.iter().map(|(_, q)| q.as_str()).collect();
+                let mut url = address(WIKIDATA_HOST, "/w/api.php")?;
+                url.query_pairs_mut()
+                    .append_pair("action", "wbgetentities")
+                    .append_pair("ids", &ids.join("|"))
+                    .append_pair("props", "claims")
+                    .append_pair("format", "json");
+                self.limiter.wait().await;
+                let body = get_checked(
+                    &self.transport,
+                    url,
+                    "application/json",
+                    JSON_BYTES,
+                    host_allowed,
+                )
+                .await
+                .map_err(|_| Miss(None))?
+                .ok_or(Miss(None))?;
+                let v: Value = serde_json::from_slice(&body).map_err(|_| Miss(None))?;
+                if !v["entities"].is_object() {
+                    return Err(Miss(None));
+                }
+                for (a, q) in few {
+                    known.insert(
+                        a.clone(),
+                        Member {
+                            until,
+                            of: groups_of(&v["entities"][q]),
+                            entry: Some(q.clone()),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn chart_now(self: Arc<Self>, range: ChartRange) -> Got<(Vec<OutSong>, bool)> {
+        let heard = Songs(Arc::clone(&self))
+            .stats(range)
+            .await
+            .map_err(|_| Miss(None))?;
+        let mut seen = HashSet::new();
+        let ids: Vec<String> = heard
+            .iter()
+            .filter_map(|h| h.mbid.clone())
+            .filter(|m| seen.insert(m.clone()))
+            .collect();
+        // Without the people the plays have to do for an hour.
+        let fans = self.fans(&ids).await;
+        let counted = fans.is_ok();
+        let fans = fans.unwrap_or_default();
+        let (bands, told) = self.bands(&heard, &fans).await;
+        let mut list = chart_of(&heard, &fans, &bands);
+        let whole = self.look_up(&mut list).await && counted && told && !list.is_empty();
+        self.agree_all(&mut list).await;
+        Ok((list, whole))
     }
 
     /// One page of a MusicBrainz search for recordings, and how many there are in all.
@@ -692,7 +958,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
             if s.on.is_none()
                 && let Some(f) = facts.remove(&s.mbid)
             {
+                let cover = s.cover.take();
                 *s = f;
+                s.cover = cover;
             }
         }
         true
@@ -1001,7 +1269,7 @@ fn address(host: &str, path: &str) -> Got<Url> {
 }
 
 /// Writes one answer and keeps the folder small, the oldest first.
-fn store(dir: &Path, key: &str, bytes: &[u8]) {
+pub(crate) fn store(dir: &Path, key: &str, bytes: &[u8]) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
@@ -1083,7 +1351,7 @@ impl<T: HttpTransport + 'static> Songs<T> {
             _ => LONG_CHART_TTL,
         };
         self.kept(
-            format!("heard-{}", range.as_str()),
+            format!("heard2-{}", range.as_str()),
             ttl,
             move |me| async move {
                 let list = me.sitewide(range).await?;
@@ -1099,20 +1367,9 @@ impl<T: HttpTransport + 'static> Songs<T> {
             ChartRange::Week | ChartRange::Month => CHART_TTL,
             _ => LONG_CHART_TTL,
         };
-        self.kept(
-            format!("chart-{}", range.as_str()),
-            ttl,
-            move |me| async move {
-                let heard = Songs(Arc::clone(&me))
-                    .stats(range)
-                    .await
-                    .map_err(|_| Miss(None))?;
-                let mut list = chart_of(&heard);
-                let whole = me.look_up(&mut list).await && !list.is_empty();
-                me.agree_all(&mut list).await;
-                Ok((list, whole))
-            },
-        )
+        self.kept(format!("chart2-{}", range.as_str()), ttl, move |me| {
+            me.chart_now(range)
+        })
         .await
     }
 }

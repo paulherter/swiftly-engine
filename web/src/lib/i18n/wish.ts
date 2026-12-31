@@ -19,6 +19,7 @@ export const wishEn: Record<string, string> = {
   "Grund: {reason}": "Reason: {reason}",
   "Gerade bietet das niemand an.": "Nobody offers this right now.",
   "Gerade bietet das niemand an. Der Server sucht weiter.": "Nobody offers this right now. The server keeps looking.",
+  "Der Server sucht weiter.": "The server keeps looking.",
   "Die Anfrage wurde schon bearbeitet. Lade die Seite neu.": "The request was already handled. Reload the page.",
   "Swiftly Wish": "Swiftly Wish",
   "Radarr und Sonarr": "Radarr and Sonarr",

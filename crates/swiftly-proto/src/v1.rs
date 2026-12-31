@@ -751,9 +751,21 @@ pub struct DiscoverItem {
     /// The request behind `status`, only for who may open it (`GET /requests/{id}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// What was asked for (`status`) is not out yet; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_out: Option<NotOut>,
     /// `true` = on the viewer's watchlist; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_watchlist: Option<bool>,
+}
+
+/// Something that is requested and not out yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct NotOut {
+    /// `yyyy-mm-dd`; `null` while nobody knows the day.
+    pub on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

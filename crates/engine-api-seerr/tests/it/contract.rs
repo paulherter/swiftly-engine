@@ -63,12 +63,15 @@ impl DiscoverSource for Tmdb {
                 facts: Default::default(),
                 page: Default::default(),
                 specials: None,
-                seasons: vec![engine_domain::requests::SeasonInfo {
-                    number: 1,
-                    episodes: 3,
-                    total: 3,
-                    air_date: None,
-                }],
+                // The show 1400 has two seasons.
+                seasons: (1..=if id == 1400 { 2 } else { 1 })
+                    .map(|number| engine_domain::requests::SeasonInfo {
+                        number,
+                        episodes: 3,
+                        total: 3,
+                        air_date: None,
+                    })
+                    .collect(),
             })
         })
     }
@@ -1506,4 +1509,37 @@ async fn every_request_of_a_show_counts_in_its_media_info() {
         .map(|s| (s["seasonNumber"].as_u64(), s["status"].as_u64()))
         .collect();
     assert_eq!(seasons, [(Some(1), Some(3)), (Some(2), Some(3))]);
+}
+
+// Apps for Seerr show the choice of seasons by this answer; the request itself follows the switch whatever they send.
+#[tokio::test]
+async fn single_seasons_follow_the_switch_of_the_server() {
+    let r = rig();
+    let c = login(&r.app, "admin", "password-1").await;
+    let admin = Actor {
+        id: store_admin(&r.core),
+        admin: true,
+    };
+    for (partial, want) in [(false, vec![1, 2]), (true, vec![2])] {
+        let o = engine_domain::requests::RequestOptions {
+            partial_seasons: partial,
+            specials: true,
+        };
+        r.svc.set_request_options(&admin, o).unwrap();
+        let (_, _, v) = call(&r.app, "GET", "/settings/public", None, None).await;
+        assert_eq!(v["partialRequestsEnabled"], partial);
+        let body = json!({"mediaType": "tv", "mediaId": 1400, "seasons": [2]});
+        let (s, _, v) = call(&r.app, "POST", "/request", Some(&c), Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let got: Vec<u64> = v["seasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["seasonNumber"].as_u64().unwrap())
+            .collect();
+        assert_eq!(got, want, "partial {partial}");
+        let id = v["id"].as_i64().unwrap();
+        let (s, ..) = call(&r.app, "DELETE", &format!("/request/{id}"), Some(&c), None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
 }

@@ -94,6 +94,33 @@ async fn a_film_that_goes_on_after_a_long_pause_starts_ffmpeg_once() {
     assert_eq!(m.job_starts(), 2, "one more start, where the film goes on");
 }
 
+/// Jellyfin Web signs the old quality off while its request for the next part is still on the way.
+/// That late request opened the stream again, started ffmpeg and held the place the new one needs.
+#[tokio::test]
+async fn a_late_part_does_not_bring_back_a_stream_its_player_signed_off() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let (w, m) = real_world_of(90);
+    let alice = w.login("alice").await;
+    let id = w.movie;
+    let q = "PlaySessionId=old&VideoCodec=copy&AudioCodec=aac";
+    let list = || get(&format!("/Videos/{id}/main.m3u8?{q}")).token(&alice);
+    let part = |n: u32| get(&format!("/Videos/{id}/hls1/main/{n}.mp4?{q}")).token(&alice);
+    assert_eq!(w.send(list()).await.status, StatusCode::OK);
+    assert_eq!(w.send(part(0)).await.status, StatusCode::OK);
+    let starts = m.job_starts();
+    let stop = get("/Videos/ActiveEncodings?deviceId=dev-1&playSessionId=old")
+        .method(axum::http::Method::DELETE)
+        .token(&alice);
+    assert_eq!(w.send(stop).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(w.send(part(12)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!((m.session_count(), m.job_starts()), (0, starts));
+    // Asked for from the start again it plays, and so do its parts.
+    assert_eq!(w.send(list()).await.status, StatusCode::OK);
+    assert_eq!(w.send(part(12)).await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn a_play_session_belongs_to_its_user() {
     if !have_ffmpeg() {

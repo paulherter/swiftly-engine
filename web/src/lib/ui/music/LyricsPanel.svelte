@@ -31,7 +31,9 @@
     ride = mine;
     mine.onfinish = () => ride === mine && (ride = undefined);
   }
-  // A hand on the list takes it over where it is at this moment.
+  /** With these the browser scrolls the list; with the space bar too, unless it presses a line. */
+  const KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
+  // A hand on the list, or a key, takes it over where it is at this moment.
   function hold() {
     paused = Date.now() + 3500;
     if (!ride || !box) return;
@@ -62,7 +64,7 @@
   <div class="s-lyrics s-wait" aria-busy="true">{#each [70, 55, 80, 40] as w (w)}<span class="s-sk s-c" style:width="{w}%"></span>{/each}</div>
 {:else if lyrics.load.kind === 'ready'}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="s-lyrics" class:s-plain={!lyrics.synced} bind:this={box} onwheel={hold} ontouchstart={hold} ontouchmove={hold} role="region" aria-label={t('Songtext')} tabindex="0">
+  <div class="s-lyrics" class:s-plain={!lyrics.synced} bind:this={box} onwheel={hold} ontouchstart={hold} ontouchmove={hold} onkeydown={(e) => (KEYS.has(e.key) || (e.key === ' ' && e.target === box)) && hold()} role="region" aria-label={t('Songtext')} tabindex="0">
     <div class="s-lines" bind:this={lines}>
       {#each lyrics.lines as line, i (i)}
         {#if lyrics.synced && line.text}

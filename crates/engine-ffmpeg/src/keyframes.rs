@@ -82,12 +82,17 @@ impl SegmentPlan {
     }
 
     pub fn uniform(duration: f64, target: f64) -> Self {
-        // A remainder under `MIN_TAIL` (a container a few ms longer than its last frame) is no
+        Self::uniform_with_tail(duration, target, MIN_TAIL)
+    }
+
+    /// [`Self::uniform`], where a remainder under `min_tail` belongs to the last segment.
+    pub fn uniform_with_tail(duration: f64, target: f64, min_tail: f64) -> Self {
+        // A remainder this small (a container a few ms longer than its last frame) is no
         // segment: ffmpeg never writes a file for it, so a player asking for it would wait for
         // a segment that cannot exist.
         let full = (duration / target).floor().max(0.0);
         let tail = duration - full * target;
-        let n = if full >= 1.0 && tail < MIN_TAIL {
+        let n = if full >= 1.0 && tail < min_tail {
             full as usize
         } else {
             (full as usize + 1).max(1)

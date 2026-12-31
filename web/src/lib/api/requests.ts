@@ -23,7 +23,7 @@ export interface ArrOption {
 /** The answer of the detail route: the built-in service puts the title under `card` and `inLibrary` beside it, a Seerr spreads the title. */
 type DetailAnswer = Omit<DiscoverDetail, 'card' | 'inLibrary' | 'seasonsHave'> & Partial<Pick<DiscoverDetail, 'inLibrary' | 'seasonsHave'> & Omit<DiscoverCard, 'request'>> & { card?: Omit<DiscoverCard, 'inLibrary'> };
 
-export interface WatchTitle { kind: 'movie' | 'tv'; tmdbId: number; title: string; year?: number; poster?: string | null; addedAt: number; itemId?: string | null; request?: { id?: string; state: string } | null }
+export interface WatchTitle { kind: 'movie' | 'tv'; tmdbId: number; title: string; year?: number; poster?: string | null; addedAt: number; itemId?: string | null; request?: DiscoverCard['request'] }
 export type AutoResult = 'off' | 'requested' | 'blocked' | 'limit' | 'busy' | 'failed';
 export interface WatchAdded { kind: 'movie' | 'tv'; tmdbId: number; title: string; added: boolean; auto: { result: AutoResult; message?: string | null; request?: RequestRow } }
 

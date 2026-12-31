@@ -136,9 +136,7 @@ pub fn wikidata_id_from_rels(v: &serde_json::Value) -> Option<String> {
         }
         let u = Url::parse(r["url"]["resource"].as_str()?).ok()?;
         let q = u.path().strip_prefix("/wiki/")?;
-        let digits = q.strip_prefix('Q')?;
-        (!digits.is_empty() && digits.len() <= 12 && digits.chars().all(|c| c.is_ascii_digit()))
-            .then(|| q.to_owned())
+        is_qid(q).then(|| q.to_owned())
     })
 }
 
@@ -154,6 +152,47 @@ pub fn p18_file(v: &serde_json::Value, qid: &str) -> Option<String> {
                 .find(|c| c["rank"].as_str() != Some("deprecated"))
         })?;
     clean_file_name(pick["mainsnak"]["datavalue"]["value"].as_str()?)
+}
+
+/// Where Wikidata says which of its entries carries this MusicBrainz id (`P434`): the way to an artist
+/// whose address at MusicBrainz does not answer.
+pub(crate) fn wikidata_search_url(mbid: &str) -> Option<Url> {
+    let mut url = Url::parse(&format!("https://{WIKIDATA_HOST}/w/api.php")).ok()?;
+    url.query_pairs_mut()
+        .append_pair("action", "query")
+        .append_pair("list", "search")
+        .append_pair("srsearch", &format!("haswbstatement:P434={mbid}"))
+        .append_pair("srlimit", "2")
+        .append_pair("format", "json")
+        .append_pair("formatversion", "2");
+    Some(url)
+}
+
+/// The one entry of a [`wikidata_search_url`] answer; two entries for one artist say nothing sure.
+pub(crate) fn wikidata_id_from_search(v: &serde_json::Value) -> Option<String> {
+    match v["query"]["search"].as_array()?.as_slice() {
+        [one] => one["title"]
+            .as_str()
+            .filter(|q| is_qid(q))
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_qid(q: &str) -> bool {
+    q.strip_prefix('Q')
+        .is_some_and(|d| !d.is_empty() && d.len() <= 12 && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Only the pictures of a Wikidata entry, in the shape [`p18_file`] reads once it is wrapped.
+pub(crate) fn wikidata_pictures_url(qid: &str) -> Option<Url> {
+    let mut url = Url::parse(&format!("https://{WIKIDATA_HOST}/w/api.php")).ok()?;
+    url.query_pairs_mut()
+        .append_pair("action", "wbgetclaims")
+        .append_pair("entity", qid)
+        .append_pair("property", "P18")
+        .append_pair("format", "json");
+    Some(url)
 }
 
 /// The file name in the address of its Commons page (`.../wiki/File:Band_live.jpg`).
@@ -343,6 +382,16 @@ impl<T: HttpTransport> ArtistPictures<T> {
         None
     }
 
+    /// The picture on disk, however old.
+    fn old(&self, key: &str) -> Option<CoverImage> {
+        let bytes = std::fs::read(self.dir.join(format!("{key}.img"))).ok()?;
+        let content_type = sniff(&bytes)?;
+        Some(CoverImage {
+            bytes,
+            content_type,
+        })
+    }
+
     /// Writes a hit or a miss marker; runs on the blocking pool (the prune scans the folder).
     fn store(dir: &Path, key: &str, bytes: Option<&[u8]>) {
         if std::fs::create_dir_all(dir).is_err() {
@@ -450,7 +499,11 @@ impl<T: HttpTransport> ArtistPictures<T> {
         if let Some(hit) = self.on_disk(&key) {
             return Ok(hit);
         }
-        let found = self.fetch(&key).await?;
+        let found = match self.fetch(&key).await {
+            Ok(f) => f,
+            // It does not answer: the old picture is better than none.
+            Err(e) => return self.old(&key).map(Some).ok_or(e),
+        };
         let dir = self.dir.clone();
         let found = tokio::task::spawn_blocking(move || {
             Self::store(&dir, &key, found.as_ref().map(|c| c.bytes.as_slice()));

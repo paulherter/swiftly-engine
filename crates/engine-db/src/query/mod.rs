@@ -163,6 +163,40 @@ fn push_has_episode(b: &mut Built, v: &engine_domain::Visibility, user: Id, open
     b.push(") ");
 }
 
+/// The rows one person may not see all of by age, missing rating or tag.
+fn is_limited(v: &engine_domain::Visibility) -> bool {
+    v.max_age.is_some()
+        || !v.block_unrated.is_empty()
+        || !v.blocked_tags.is_empty()
+        || !v.allowed_tags.is_empty()
+}
+
+/// When the newest episode of the series `i` came that this person may see. An episode is judged by
+/// the rating and the tags of its series unless it or its season has some of its own: only such a
+/// series is walked, every other one has the date in its row.
+fn push_newest_episode_seen(b: &mut Built, v: &engine_domain::Visibility) {
+    b.push("CASE WHEN ");
+    if v.block_unrated.contains(&ItemKind::Episode) {
+        b.push("1 ");
+    } else {
+        b.push(
+            "i.id IN (SELECT n.parent_id FROM item n WHERE n.kind = 'season' AND n.official_rating <> '' \
+             UNION SELECT n.parent_id FROM item e JOIN item n ON n.id = e.parent_id \
+             WHERE e.kind = 'episode' AND e.official_rating <> '' \
+             UNION SELECT n.parent_id FROM item_value t JOIN item n ON n.id = t.item_id \
+             WHERE t.kind = 'tag' AND n.kind = 'season' \
+             UNION SELECT n.parent_id FROM item_value t JOIN item e ON e.id = t.item_id \
+             JOIN item n ON n.id = e.parent_id WHERE t.kind = 'tag' AND e.kind = 'episode') ",
+        );
+    }
+    b.push(
+        "THEN (SELECT MAX(i.added_at) FROM (SELECT i.id AS id) s CROSS JOIN item n ON n.parent_id = s.id \
+         CROSS JOIN item i ON i.parent_id = n.id WHERE i.kind = 'episode' AND i.missing_since IS NULL ",
+    );
+    push_age_and_tags(b, v);
+    b.push(") ELSE i.newest_episode_at END");
+}
+
 /// Whether this person has started or played an episode of the series `i`. Starts from their own
 /// data, so the size of the library does not matter (`+` keeps SQLite off the index by kind).
 fn push_touched_episode(b: &mut Built, v: &engine_domain::Visibility, user: Id) {
@@ -894,18 +928,25 @@ fn push_page(b: &mut Built, q: &ItemQuery, join_user: bool) {
         if let SortField::Shuffle(seed) = field {
             b.bind(seed.cast_signed());
         }
-        b.push(match field {
+        let column = match field {
             SortField::SortName => "i.sort_title",
             SortField::DateCreated => "i.added_at",
             // Read from the index: nothing in this list has content of its own.
             SortField::DateLastContentAdded
                 if !q.kinds.is_empty()
-                    && !(q.kinds.iter()).any(|k| matches!(k, ItemKind::Series | ItemKind::Artist)) =>
+                    && !(q.kinds.iter())
+                        .any(|k| matches!(k, ItemKind::Series | ItemKind::Artist)) =>
             {
                 "i.added_at"
             }
             SortField::DateLastContentAdded => {
-                "CASE i.kind WHEN 'series' THEN COALESCE(i.newest_episode_at, i.added_at) \
+                b.push("CASE i.kind WHEN 'series' THEN COALESCE(");
+                if is_limited(&q.visibility) {
+                    push_newest_episode_seen(b, &q.visibility);
+                } else {
+                    b.push("i.newest_episode_at");
+                }
+                ", i.added_at) \
                  WHEN 'artist' THEN COALESCE((SELECT MAX(t.added_at) FROM item a JOIN item t ON t.parent_id = a.id \
                  WHERE a.parent_id = i.id AND t.missing_since IS NULL), i.added_at) ELSE i.added_at END"
             }
@@ -962,7 +1003,8 @@ fn push_page(b: &mut Built, q: &ItemQuery, join_user: bool) {
                 "i.kind IN ('series', 'season', 'collection', 'artist', 'album', 'photo_album', 'folder')"
             }
             SortField::Shuffle(_) => "shuffle(i.rowid, ?)",
-        });
+        };
+        b.push(column);
         let may_lack = matches!(
             field,
             SortField::Year | SortField::CommunityRating | SortField::CriticRating

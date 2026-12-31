@@ -105,6 +105,13 @@ pub(crate) async fn plan_for(
                 }
                 g
             }
+            // A new session can push out one that runs: a question must not.
+            None if req.probe => {
+                return Err(EngineError::invalid(
+                    "playSessionId",
+                    "a probe needs a session",
+                ));
+            }
             None => {
                 // A film in parts without a named file starts in the part that holds the place.
                 if req.file_id.is_none()
@@ -123,6 +130,10 @@ pub(crate) async fn plan_for(
             }
         };
         let caps_max_height = caps.max_height;
+        let limit_asked = req
+            .max_bitrate_kbps
+            .map(|k| u64::from(k) * 1000)
+            .or(caps.max_bitrate);
         let caps = match cap_bps {
             Some(cap) if caps.max_bitrate.is_none_or(|m| m > cap) => {
                 let mut capped = (*caps).clone();
@@ -141,12 +152,15 @@ pub(crate) async fn plan_for(
             req.burn_subtitle,
         )?;
         let own_audio = decision.audio_index.filter(|_| req.audio_index.is_none());
-        c.note_plan(&grant.session.id, decision.method, own_audio);
-        if req.audio_index.is_some()
-            || !matches!(
-                decision.method,
-                p::PlayMethod::DirectPlay | p::PlayMethod::NeedsPlayer
-            )
+        if !req.probe {
+            c.note_plan(&grant.session.id, decision.method, own_audio);
+        }
+        if !req.probe
+            && (req.audio_index.is_some()
+                || !matches!(
+                    decision.method,
+                    p::PlayMethod::DirectPlay | p::PlayMethod::NeedsPlayer
+                ))
         {
             c.warm_index(&source.file);
         }
@@ -207,40 +221,56 @@ pub(crate) async fn plan_for(
             .subtitle
             .as_ref()
             .is_some_and(|s| s.delivery == p::SubtitleDelivery::NeedsTranscode);
-        let off_message = if needs_transcode {
-            Some(
-                if c.transcoding_available() && !s.user.policy.enable_transcoding {
-                    engine_core::tcswitch::SUBTITLE_NO_RIGHT_TEXT
-                } else if c.transcoding_available() {
-                    engine_core::tcswitch::SUBTITLE_OFF_TEXT
-                } else {
-                    engine_core::tcswitch::SUBTITLE_NO_FFMPEG_TEXT
-                }
-                .to_owned(),
-            )
-        } else if decision.method == p::PlayMethod::NeedsPlayer
-            && decision.reasons.contains(&p::Reason::TranscodingNotAllowed)
-        {
-            Some(engine_core::tcswitch::NO_RIGHT_TEXT.to_owned())
-        } else {
-            decision
-                .reasons
-                .contains(&p::Reason::TranscodingOff)
-                .then(|| {
-                    if source.disc_parts.is_empty() {
-                        engine_core::tcswitch::OFF_TEXT
+        let wrong_colors = decision
+            .reasons
+            .contains(&p::Reason::DolbyVisionUnconvertible);
+        let off_message =
+            if wrong_colors && (needs_transcode || decision.method == p::PlayMethod::NeedsPlayer) {
+                Some(engine_core::transcode::DV5_TEXT.to_owned())
+            } else if needs_transcode {
+                Some(
+                    if c.transcoding_available() && !s.user.policy.enable_transcoding {
+                        engine_core::tcswitch::SUBTITLE_NO_RIGHT_TEXT
+                    } else if c.transcoding_available() {
+                        engine_core::tcswitch::SUBTITLE_OFF_TEXT
                     } else {
-                        engine_core::tcswitch::DISC_OFF_TEXT
+                        engine_core::tcswitch::SUBTITLE_NO_FFMPEG_TEXT
                     }
-                    .to_owned()
-                })
-        };
+                    .to_owned(),
+                )
+            } else if decision.method == p::PlayMethod::NeedsPlayer
+                && decision.reasons.contains(&p::Reason::TranscodingNotAllowed)
+            {
+                Some(engine_core::tcswitch::NO_RIGHT_TEXT.to_owned())
+            } else {
+                decision
+                    .reasons
+                    .contains(&p::Reason::TranscodingOff)
+                    .then(|| {
+                        if source.disc_parts.is_empty() {
+                            engine_core::tcswitch::OFF_TEXT
+                        } else {
+                            engine_core::tcswitch::DISC_OFF_TEXT
+                        }
+                        .to_owned()
+                    })
+            };
         // A pre-made version carries only the file's own sound: not when the person, or their
         // language, chose another track.
         let other_sound = (req.audio_index.is_some() || source.wished_audio().is_some())
             && decision.audio_index != source.native_audio();
         let premade = !burned && !other_sound;
         let optimized = premade && c.optimized_for_plan(grant.session.file, req.max_bitrate_kbps);
+        if !req.probe {
+            c.note_planned(
+                &s,
+                &grant.session,
+                (&decision, &source),
+                optimized,
+                limit_asked,
+                caps.max_bitrate,
+            );
+        }
         let levels = if !premade {
             Vec::new()
         } else {
@@ -341,6 +371,9 @@ pub(crate) async fn plan_for(
                         audio_index: decision.audio_index.and_then(|n| i32::try_from(n).ok()),
                         subtitle_index: req.subtitle_index.and_then(|n| i32::try_from(n).ok()),
                         burn: burned,
+                        start_ms: Some(
+                            u32::try_from(req.start_ms.unwrap_or(0).max(0)).unwrap_or(0),
+                        ),
                     },
                 )
             } else {

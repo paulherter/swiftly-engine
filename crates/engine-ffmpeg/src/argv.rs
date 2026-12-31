@@ -90,7 +90,7 @@ pub struct JobSpec {
     /// Index among the audio streams (`0:a:N`), not the global stream index.
     pub audio_pos: u32,
     pub start_segment: u32,
-    /// Start time in seconds of `start_segment` (a keyframe for copy, a multiple of 6 for encodes).
+    /// Start time in seconds of `start_segment` (a keyframe for copy, a multiple of `ENCODE_SEGMENT_SECS` for encodes).
     pub start_time: f64,
     /// Cut times in seconds relative to `start_time`: the starts of the following segments.
     pub cuts: Vec<f64>,
@@ -377,13 +377,20 @@ pub fn build_argv(j: &JobSpec) -> Vec<OsString> {
     let cuts = j
         .cuts
         .iter()
-        .map(|c| cut_secs(*c))
+        .map(|c| match j.is_heavy() && c.fract() == 0.0 {
+            // Whole seconds, thousands of them: Linux takes 128 KiB in one argument, and a film of
+            // ten hours has to fit.
+            true => format!("{c:.0}"),
+            false => cut_secs(*c),
+        })
         .collect::<Vec<_>>()
         .join(",");
     a.extend([s("-f"), s("segment")]);
-    if !cuts.is_empty() {
-        a.extend([s("-segment_times"), s(cuts)]);
-    }
+    // No cut left: the last piece goes to the end. Without a word ffmpeg cuts every two seconds.
+    a.extend(match cuts.is_empty() {
+        true => [s("-segment_time"), s("1000000")],
+        false => [s("-segment_times"), s(cuts)],
+    });
     a.extend([
         s("-segment_start_number"),
         s(j.start_segment.to_string()),

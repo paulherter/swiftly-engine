@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use engine_db::{DbOptions, Store};
+use engine_domain::{JobKind, JobRepo};
 use engine_server::{Config, boot_with_key, default_scanner};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -207,6 +209,31 @@ async fn the_job_makes_a_ladder_and_the_plan_serves_it_to_a_slow_line() {
         Some(json!({"capPercent": 10})),
     )
     .await;
+
+    // Nobody is chosen: nothing is prepared, not even for a person whose line was seen to be slow.
+    let core = app.core.as_ref().unwrap();
+    let store = Store::open(&cfg.config_dir.join("engine.db"), DbOptions::default()).unwrap();
+    let alice = js(&call(r, Method::GET, "/swiftly/v1/admin/users", tk, None)
+        .await
+        .1)["users"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    core.bandwidth_record(alice.parse().unwrap(), 4_000_000, 16_000_000);
+    assert!(core.seen_slow(alice.parse().unwrap()));
+    let opt = engine_server::optimize::Optimizer::new(core.clone(), store.clone(), &cfg);
+    opt.enqueue_pass();
+    let job = JobRepo::claim(&store, JobKind::Optimize, i64::MAX / 2, 1).unwrap();
+    assert!(job.is_none(), "nobody chosen, but a copy was queued");
+    let (st, _) = call(
+        r,
+        Method::PATCH,
+        "/swiftly/v1/admin/optimized",
+        tk,
+        Some(json!({"slowUsers": [alice]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     // Run now: the worker takes the file outside the night window.
     let (st, b) = call(

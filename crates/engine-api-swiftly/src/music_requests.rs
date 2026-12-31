@@ -25,6 +25,9 @@ use crate::extract::{Authed, V1Json, V1Path, V1Query};
 use crate::{Entry, V1State};
 
 pub(crate) type Svc = Option<Extension<MusicRequests>>;
+/// So long the list waits to say whether something is an album or a single.
+const LEARN: std::time::Duration = std::time::Duration::from_millis(1200);
+
 type Catalog = Option<Extension<Arc<dyn MusicCatalog>>>;
 pub(crate) type Out = Result<Json<Value>, ApiError>;
 
@@ -179,12 +182,13 @@ fn local_id(s: &str) -> Result<Id, ApiError> {
     s.parse::<Id>().map_err(|_| ApiError(EngineError::NotFound))
 }
 
-/// The requests as the caller reads them; who manages them also gets `userName`. `percent` stands only
-/// where the server knows it, `errorCode` only where there is one.
+/// The requests as the caller reads them; who manages them also gets `userName`. `percent` and `primaryType` stand only
+/// where the server knows them, `errorCode` only where there is one.
 pub fn requests_json(s: &MusicRequests, who: &Actor, rows: &[MusicRequest]) -> Vec<Value> {
     let names = s.names(who, rows);
     let percent = s.percent(rows);
     let codes = s.error_codes(rows);
+    let types = s.release_types(rows);
     rows.iter()
         .map(|r| {
             let mut v = plain_json(r);
@@ -193,6 +197,9 @@ pub fn requests_json(s: &MusicRequests, who: &Actor, rows: &[MusicRequest]) -> V
             }
             if let Some(p) = percent.get(&r.id) {
                 v["percent"] = json!(p);
+            }
+            if let Some(t) = types.get(&r.id) {
+                v["primaryType"] = json!(t);
             }
             if let Some(c) = codes.get(&r.id) {
                 v["errorCode"] = json!(c);
@@ -232,7 +239,7 @@ pub struct ListQuery {
     offset: Option<u32>,
 }
 
-async fn list(a: Authed, s: Svc, V1Query(q): V1Query<ListQuery>) -> Out {
+async fn list(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<ListQuery>) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
     let state = match q.state.as_deref() {
         None | Some("") => None,
@@ -247,7 +254,24 @@ async fn list(a: Authed, s: Svc, V1Query(q): V1Query<ListQuery>) -> Out {
         limit: q.limit.unwrap_or(50),
         offset: q.offset.unwrap_or(0),
     };
-    let rows = blk(&s, move |s| Ok(requests_json(s, &who, &s.list(&who, f)?))).await?;
+    let (rows, open) = blk(&s, move |s| {
+        let rows = s.list(&who, f)?;
+        let open = s.lacks_types(&rows);
+        Ok((rows, open))
+    })
+    .await?;
+    let rows = Arc::new(rows);
+    if open {
+        let (me, all) = (s.clone(), Arc::clone(&rows));
+        let learn = tokio::spawn(async move {
+            let cat = c.map(|Extension(c)| c);
+            me.learn_types(cat.as_deref(), &all).await;
+        });
+        // A moment is enough for most; the rest is right at the next look.
+        let _ = tokio::time::timeout(LEARN, learn).await;
+    }
+    let who = actor(&a);
+    let rows = blk(&s, move |s| Ok(requests_json(s, &who, &rows))).await?;
     Ok(Json(json!({"requests": rows})))
 }
 
@@ -526,12 +550,12 @@ async fn artist_page(
     blk(&s, move |s| s.may_search(&who)).await?;
     let id = mbid_of(&id)?;
     let cat = c.map(|Extension(c)| c);
-    let (d, partial) = s
+    let now = s
         .artist_outside(cat.as_deref(), &id)
         .await
         .map_err(ApiError)?
         .ok_or(ApiError(EngineError::NotFound))?;
-    let mut p = blk(&s, move |s| Ok(s.flag_artist_page(&who, d, partial))).await?;
+    let mut p = blk(&s, move |s| Ok(s.flag_artist_page(&who, now))).await?;
     let albums = p.albums.iter().filter_map(|f| f.library_album_id.clone());
     let here = albums.chain(p.artist.library_artist_id.clone()).collect();
     let open = openable_of(&st, &a, here).await?;

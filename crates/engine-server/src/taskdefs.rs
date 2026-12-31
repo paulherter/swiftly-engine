@@ -190,8 +190,8 @@ pub fn register(p: Parts) {
     board.register(mixes);
     board.register(night(
         "optimize",
-        "Optimierte Versionen",
-        "Rechnet große Filme in eine Stufenleiter für schwache Verbindungen um, wenn du es eingeschaltet hast.",
+        "Kleinere Kopien",
+        "Macht nachts kleinere Kopien großer Filme für die ausgewählten Personen, für schwache Verbindungen.",
     ));
 
     // Maintenance.

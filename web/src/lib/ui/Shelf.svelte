@@ -11,6 +11,7 @@
   import { count } from '../format';
   import { t } from '../i18n';
   import { hasPicture } from '../home-rules';
+  import { depthOf, laid, placeOf, shapeOf, stretch, titleAt, type GridShape } from '../long-grid';
   import { genreKey, spelled } from '../library-genre';
   import { FILTERS, SORTINGS, filterLabel, lettersFit, sortLabel, wishQuery } from '../library-rules';
   import { marks } from '../state/marks.svelte';
@@ -189,6 +190,50 @@
   });
   const railOn = $derived(!!letters?.shown && view.kind === 'ready');
   let grid: HTMLElement | undefined = $state();
+  // Which tiles are built (long-grid.ts). Measured anew whenever the grid gets another size.
+  let shape = $state.raw<GridShape | undefined>();
+  let passed = $state(0); // px of the grid above the window
+  let high = $state(innerHeight);
+  let held = $state(''); // the title that has the focus
+  const part = $derived(laid(stretch(shown.length, shape, passed, high), shown.length, shape, held ? shown.findIndex((i) => i.id === held) : -1));
+  const built = $derived(part.runs.flatMap((r, n) => [...(n ? [null] : []), ...shown.slice(r.from, r.to).map((item, i) => ({ item, at: r.from + i }))]));
+  const above = () => (grid ? scrollY - depthOf(grid) : 0);
+  const focused = (e: FocusEvent & { currentTarget: HTMLElement }) => {
+    // From tile to tile the next one says so itself; a window that goes to the back keeps its focus.
+    if (e.type === 'focusout' && (e.currentTarget.contains(e.relatedTarget as Node | null) || e.currentTarget.contains(document.activeElement))) return;
+    const on = e.type === 'focusin' ? (e.target as Element).closest('[role=listitem]') : null;
+    held = on ? (built[[...e.currentTarget.children].indexOf(on)]?.item.id ?? '') : '';
+  };
+  // The title at the upper edge, how far it is past it, and where that was: it stays there when the rows get another shape.
+  let reading: { n: number; past: number; y: number } | undefined;
+  const note = (y: number) => {
+    if (!shape || Math.abs((reading?.y ?? -9) - scrollY) < 2) return;
+    const n = titleAt(y + topbar(), shown.length, shape);
+    reading = y > 0 ? { n, past: (y + topbar() - placeOf(n, shape)) / shape.pitch, y: scrollY } : undefined;
+  };
+  $effect(() => {
+    if (!grid) return;
+    const g = grid;
+    const measure = () => {
+      const s = shapeOf(g);
+      if (s && (s.cols !== shape?.cols || s.pitch !== shape.pitch)) {
+        const was = shape && reading;
+        shape = s;
+        if (was)
+          // Once the grid is as high as it is now.
+          void tick().then(() => {
+            scrollTo({ top: depthOf(g) + placeOf(was.n, s) + was.past * s.pitch - topbar(), behavior: 'instant' });
+            reading = { ...was, y: scrollY };
+            passed = above();
+          });
+      }
+      [passed, high] = [above(), innerHeight];
+    };
+    untrack(measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(g);
+    return () => ro.disconnect();
+  });
   let top = $state<string | undefined>(); // the letter under the top edge while scrolling
   let touched = $state<string | undefined>(); // the letter jumped to, until the next scroll
   let jumping = 0;
@@ -197,17 +242,10 @@
   const topbar = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--size-topbar')) || 64;
   function onscroll() {
     if (touched && Date.now() - touchedAt > 700) touched = undefined; // the jump's own scroll keeps its letter lit for a moment
-    if (!railOn || !grid || !letters) return;
-    const tiles = grid.children;
-    const edge = topbar() + 24;
-    let lo = 0;
-    let hi = tiles.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1; // the tiles run in rows: the first one whose bottom is under the bar
-      if (tiles[mid].getBoundingClientRect().bottom > edge) hi = mid;
-      else lo = mid + 1;
-    }
-    top = letterAt(letters.entries, Math.max(0, lo));
+    if (!grid) return;
+    const y = (passed = above());
+    note(y);
+    if (railOn && letters && shape) top = letterAt(letters.entries, titleAt(y + topbar() + 24, shown.length, shape));
   }
 
   // Jump: load the pages on the way, then put the first title of the letter under the bar.
@@ -225,16 +263,16 @@
     if (mine === jumping) wanted = 0;
     if (mine !== jumping || view.kind !== 'ready' || !grid) return;
     await tick();
-    const el = grid.children[Math.min(e.first, view.data.items.length - 1)];
-    if (!el) return;
-    const where = () => Math.max(0, el.getBoundingClientRect().top + window.scrollY - topbar() - 12);
+    if (!shape) return;
+    const down = placeOf(Math.min(e.first, view.data.items.length - 1), shape);
+    const where = () => Math.max(0, down - above() + window.scrollY - topbar() - 12);
     const y = where();
     // a short hop glides, a long one lands at once (a long glide crosses the whole library)
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const glide = !scrub && !calm && Math.abs(y - window.scrollY) <= window.innerHeight * 1.5;
     window.scrollTo({ top: y, behavior: glide ? 'smooth' : 'instant' });
     if (glide) return;
-    // Rows far from the screen are painted lazily (content-visibility), so their heights settle after the first scroll: land again until the title stays put.
+    // The page may still settle: land again until the title stays put.
     for (let n = 0, still = 0; n < 20 && still < 3 && mine === jumping; n++) {
       await new Promise((r) => requestAnimationFrame(r));
       const again = where();
@@ -249,7 +287,7 @@
   const lead = $derived(view.kind === 'ready' && hasPicture(view.data.items[0]?.images, 'primary') ? view.data.items[0] : undefined);
 </script>
 
-<svelte:window {onscroll} />
+<svelte:window {onscroll} onresize={() => ([passed, high] = [above(), innerHeight])} />
 
 <!-- How many there are: beside the title, on a phone behind the chips. -->
 {#snippet many()}{#if view.kind === 'ready'}<span class="libcount">{count(view.data.total - gone)}</span>{/if}{/snippet}
@@ -270,8 +308,8 @@
       {#if !wide.current}{@render many()}{/if}
     </div>
     {#if d.items.length}
-      <div class="pgrid" bind:this={grid}>
-        {#each d.items as i (i.id)}<Tile item={i} />{/each}
+      <div class="pgrid" bind:this={grid} style:padding-top="{part.before}px" style:padding-bottom="{part.after}px" onfocusin={focused} onfocusout={focused} role="list">
+        {#each built as b (b?.item.id ?? '')}{#if b}<div class="one" role="listitem" aria-setsize={d.total - gone} aria-posinset={b.at + 1}><Tile item={b.item} /></div>{:else}<div class="between" style:height="{part.between}px" role="presentation"></div>{/if}{/each}
       </div>
       {#if d.next}
         <div bind:this={sentinel} class="end"></div>
@@ -306,6 +344,19 @@
     flex: none;
     width: var(--p-84);
     height: var(--h-chip);
+  }
+
+  .one {
+    display: contents;
+  }
+
+  /* Every row is as high as the next one: a title without a year keeps the line of it. */
+  .one > :global(.tile .tt > span) {
+    min-height: var(--p-16);
+  }
+
+  .between {
+    grid-column: 1 / -1;
   }
 
   .end {

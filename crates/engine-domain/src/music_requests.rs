@@ -318,6 +318,18 @@ pub struct AlbumHeld {
     pub at_least: u32,
 }
 
+/// A song the library has: what is needed to tell whether it is the one somebody asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SongThere {
+    pub title: String,
+    pub album: String,
+    /// The artist of the album.
+    pub artist: String,
+    /// 0: not known.
+    pub length_ms: u64,
+    pub path: std::path::PathBuf,
+}
+
 /// What the library already holds, matched by MusicBrainz id (never by name).
 pub trait MusicAvailabilityRepo: Send + Sync {
     /// An album with this release group id and at least one live track file.
@@ -353,6 +365,27 @@ pub trait MusicAvailabilityRepo: Send + Sync {
     ) -> Result<Option<Vec<std::path::PathBuf>>> {
         Ok(None)
     }
+    /// The same for the one file of a single, whose tags may name the album the song is also on: the
+    /// number of the song goes to the track, that of the single only to an album that is this single and
+    /// nothing else. Answers the recording ids the track carries then; `None` until the library has read it.
+    fn link_song(
+        &self,
+        _file: &std::path::Path,
+        _single: &str,
+        _title: &str,
+        _recording: &str,
+        _now: i64,
+    ) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
+    /// Live songs whose title begins with this word.
+    fn songs_from(&self, _word: &str) -> Result<Vec<SongThere>> {
+        Ok(Vec::new())
+    }
+    /// The album a song with one of these recording ids is on.
+    fn song_album(&self, _recordings: &[String]) -> Result<Option<crate::Id>> {
+        Ok(None)
+    }
     /// An artist with this id that has at least one album with a live track file.
     fn artist_in_library(&self, artist: &str) -> Result<bool>;
     /// The live track files of the album with this release group id (empty when it is not in
@@ -386,7 +419,7 @@ pub struct MusicArtistHit {
 }
 
 /// One album (MusicBrainz release group) found by the request search.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicAlbumHit {
     /// Release group id: what a request for the album carries.
@@ -398,7 +431,7 @@ pub struct MusicAlbumHit {
     pub primary_type: Option<String>,
     /// `Live`, `Remix`, `Compilation`, `Soundtrack`, ... (empty for a plain studio release), so a
     /// client can keep them apart from the studio albums.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary_types: Vec<String>,
     pub year: Option<i32>,
     /// `yyyy-mm-dd` of the first release when MusicBrainz knows the whole day (may lie ahead).
@@ -460,11 +493,21 @@ pub struct MusicAlbumDetail {
 }
 
 /// An artist with the albums MusicBrainz knows (albums, EPs, singles), newest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicArtistDetail {
     pub artist: MusicArtistHit,
     pub albums: Vec<MusicAlbumHit>,
+}
+
+/// What is known of an artist by now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistSoFar {
+    pub detail: MusicArtistDetail,
+    /// These are all albums, EPs and singles the catalog has.
+    pub whole: bool,
+    /// The rest is being read: ask again in a moment.
+    pub reading: bool,
 }
 
 /// What the track download needs to know about a recording.
@@ -494,6 +537,17 @@ pub trait MusicCatalog: Send + Sync {
     /// An artist by id with their albums; `None` when MusicBrainz does not know it.
     fn artist_detail(&self, _artist: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
         Box::pin(async { Ok(None) })
+    }
+    /// The same without waiting for the last page: what is kept from before, or the first albums.
+    fn artist_so_far(&self, artist: &str) -> CatalogAnswer<'_, Option<ArtistSoFar>> {
+        let all = self.artist_detail(artist);
+        Box::pin(async move {
+            Ok(all.await?.map(|detail| ArtistSoFar {
+                detail,
+                whole: true,
+                reading: false,
+            }))
+        })
     }
 }
 
@@ -614,6 +668,9 @@ pub struct OutSong {
     /// The other release groups it is on: who asks for one of them gets the song, too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// A release (not a group) whose front cover the Cover Art Archive has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
 }
 
 /// What the library knows of somebody without a MusicBrainz id, to tell who it is. It is compared

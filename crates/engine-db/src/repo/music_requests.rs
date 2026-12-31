@@ -1,7 +1,7 @@
 //! Music requests (`music_request`). Static SQL, bound values only.
 
 use engine_domain::music_requests::{
-    AlbumHeld, MusicRequest, MusicRequestFilter, MusicRequestKind, comes_back,
+    AlbumHeld, MusicRequest, MusicRequestFilter, MusicRequestKind, SongThere, comes_back,
 };
 use engine_domain::requests::RequestState;
 use engine_domain::{EngineError, Id, Provider, ProviderRef, Result};
@@ -273,6 +273,116 @@ pub fn link_imported(
         )?;
     }
     Ok(!found.is_empty())
+}
+
+/// See `MusicAvailabilityRepo::link_song`.
+pub fn link_song(
+    tx: &mut Tx<'_>,
+    file: &std::path::Path,
+    single: &str,
+    title: &str,
+    recording: &str,
+    now: i64,
+) -> Result<Option<Vec<String>>> {
+    let one = [file.to_owned()];
+    if !link_imported(tx, &one, MusicRequestKind::Track, recording, now)? {
+        return Ok(None);
+    }
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Ok(None);
+    };
+    let (track, album_title, number, songs) = tx
+        .conn()
+        .query_row(
+            "SELECT t.id, a.title, COALESCE(tr.number, 0), (SELECT COUNT(*) FROM item o WHERE o.parent_id = a.id \
+                 AND o.kind = 'track' AND o.missing_since IS NULL) \
+             FROM dir d JOIN file f ON f.dir_id = d.id JOIN item t ON t.id = f.item_id JOIN item a ON a.id = t.parent_id \
+             LEFT JOIN track tr ON tr.item_id = t.id \
+             WHERE d.path = ?1 AND f.name = ?2 AND f.missing_since IS NULL AND t.missing_since IS NULL",
+            params![dir.to_string_lossy(), name.to_string_lossy()],
+            |r| {
+                Ok((
+                    get_id(r, 0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .db()?;
+    // An album may be called like its single ("thank u, next"): its song has another number there.
+    if album_title.trim().to_lowercase() == title.trim().to_lowercase() && songs == 1 && number <= 1
+    {
+        link_imported(tx, &one, MusicRequestKind::Album, single, now)?;
+    }
+    let mut st = tx
+        .conn()
+        .prepare(
+            "SELECT DISTINCT external_id FROM provider_ref WHERE item_id = ?1 \
+             AND provider IN ('musicbrainz_track', 'musicbrainz_recording')",
+        )
+        .db()?;
+    let ids = st
+        .query_map(params![idb(&track)], |r| r.get(0))
+        .db()?
+        .collect::<std::result::Result<Vec<String>, _>>()
+        .db()?;
+    Ok(Some(ids))
+}
+
+/// See `MusicAvailabilityRepo::songs_from`.
+pub fn songs_from(c: &Connection, word: &str) -> Result<Vec<SongThere>> {
+    let start: String = word
+        .chars()
+        .flat_map(|x| {
+            matches!(x, '%' | '_' | '\\')
+                .then_some('\\')
+                .into_iter()
+                .chain([x])
+        })
+        .collect();
+    let mut st = c
+        .prepare(
+            "SELECT t.title, a.title, COALESCE(ar.title, ''), COALESCE(m.duration_ms, 0), d.path, f.name \
+             FROM item t JOIN item a ON a.id = t.parent_id LEFT JOIN item ar ON ar.id = a.parent_id \
+             JOIN file f ON f.item_id = t.id JOIN dir d ON d.id = f.dir_id LEFT JOIN media_info m ON m.file_id = f.id \
+             WHERE t.kind = 'track' AND t.missing_since IS NULL AND f.missing_since IS NULL AND t.title LIKE ?1 ESCAPE '\\'",
+        )
+        .db()?;
+    let rows = st
+        .query_map(params![format!("{start}%")], |r| {
+            Ok(SongThere {
+                title: r.get(0)?,
+                album: r.get(1)?,
+                artist: r.get(2)?,
+                length_ms: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                path: std::path::Path::new(&r.get::<_, String>(4)?).join(r.get::<_, String>(5)?),
+            })
+        })
+        .db()?;
+    rows.collect::<std::result::Result<_, _>>().db()
+}
+
+/// See `MusicAvailabilityRepo::song_album`.
+pub fn song_album(c: &Connection, recordings: &[String]) -> Result<Option<Id>> {
+    use rusqlite::OptionalExtension;
+    for r in recordings {
+        let found = c
+            .query_row(
+                "SELECT t.parent_id FROM provider_ref p JOIN item t ON t.id = p.item_id \
+                 WHERE p.provider IN ('musicbrainz_track', 'musicbrainz_recording') AND p.external_id = ?1 \
+                 AND t.kind = 'track' AND t.missing_since IS NULL AND t.parent_id IS NOT NULL \
+                 AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = t.id AND f.missing_since IS NULL) LIMIT 1",
+                params![r],
+                |r| get_id(r, 0),
+            )
+            .optional()
+            .db()?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 /// The live files of live tracks whose path ends in each of `tails` (folder and name at least).

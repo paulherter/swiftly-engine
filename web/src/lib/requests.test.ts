@@ -141,6 +141,17 @@ describe('markOf', () => {
     expect(markOf({ state: 'processing', error: null })).toEqual({ text: t('wird gesucht'), tone: 'run' });
   });
 });
+describe('what is not out yet', () => {
+  it('has its day instead of a search, on the tile and in full', () => {
+    const r = { state: 'processing' as const, notOut: { on: '2099-03-04' } };
+    expect(markOf(r)).toEqual({ text: 'from Mar 4, 2099', tone: 'wait' });
+    expect(stateLabel(r).text).toBe('Out on March 4, 2099');
+    expect(stateLabel({ state: 'approved', notOut: { on: null } }).text).toBe('Not out yet');
+    expect(markOf({ ...r, progress: 12 }).text).toContain('12');
+    expect(markOf({ ...r, state: 'pending' }).text).toBe(t('wartet'));
+    expect(markOf({ ...r, state: 'approved', error: 'Radarr ist nicht erreichbar.' }).text).toBe(t('wartet'));
+  });
+});
 describe('a search that found nothing', () => {
   const error = 'Die Suche hat nichts Passendes gefunden.'; // the words of the server (engine-requests, `stuck.rs`)
   it('is said, and only while the request is still open', () => {
@@ -157,6 +168,8 @@ describe('a search that found nothing', () => {
     expect(foundNothing({ state: 'processing', error: refused })).toBe(true);
     expect(sendNote(refused)).toBe('The search found nothing that fits. Radarr says: Release is blocklisted');
     expect(sendNote(`${error} Bei der Suche von Hand zeigt Radarr aber etwas an.`)).toBe('The search found nothing that fits. A manual search in Radarr does show something.');
+    expect(sendNote(`${error} Sonarr sagt: German is wanted`)).toBe('The search found nothing that fits. Sonarr says: German is wanted');
+    expect(sendNote(`${error} Bei der Suche von Hand zeigt Sonarr aber etwas an.`)).toBe('The search found nothing that fits. A manual search in Sonarr does show something.');
   });
 });
 describe('sendNote', () => {
@@ -328,6 +341,17 @@ describe('the seasons of a series that is here in part', () => {
     expect(stateLabel(seasonStanding('processing', two, true)).text).toContain('100');
     // Nothing is on its way: then it is searched for, each of them.
     expect(seasonMark(d, { ...two, progress: null }, 4)).toBe(t('wird gesucht'));
+  });
+  it('keeps the day a season comes out when it was asked for', () => {
+    const now = Date.parse('2026-12-30');
+    const day = seasonMark(d, null, 5, now);
+    expect(seasonMark(d, req('pending', [[5, 'pending']]), 5, now)).toBe(`${t('wartet')} · ${day}`);
+    expect(seasonMark(d, req('processing', [[5, 'processing']]), 5, now)).toBe(`${t('angefragt')} · ${day}`);
+    // It loads already: that says more.
+    expect(seasonMark(d, req('processing', [[5, 'processing']], { progress: 62 }), 5, now)).toContain('62');
+    const r = req('processing', [[4, 'processing']]);
+    r.seasons[0]!.notOut = { on: null };
+    expect(seasonMark(d, r, 4, now)).toBe('not out yet');
   });
   it('knows which seasons came since', () => {
     const was = req('partially_available', [[1, 'available'], [2, 'processing'], [3, 'processing']]);

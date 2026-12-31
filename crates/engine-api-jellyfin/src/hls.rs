@@ -161,6 +161,7 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
             max_sample_rate,
             subtitle_index,
             start_ms,
+            level: None,
             burn_text: first_token(a.query.get("subtitlemethod")).as_deref() == Some("encode"),
         },
         suffix,
@@ -262,18 +263,13 @@ pub async fn serve_transcode_segment(
     req: TranscodeReq,
     n: i64,
 ) -> Result<Response, ApiError> {
-    let play = req.play_session.clone();
+    let (play, level) = (req.play_session.clone(), req.level);
     let mut waiter = blocking(core, move |c| {
-        match c.transcode_begin(&s, item, &play, n) {
+        match c.transcode_begin(&s, item, &play, n, level) {
             // The session may be gone (idle expiry, restart): open it again from the query.
             Err(EngineError::NotFound) if n < 1_000_000 => {
-                // The init part is the same everywhere: only for it the player's first place is good enough.
-                if n < 0 {
-                    c.transcode_open(&s, item, &req)?;
-                } else {
-                    c.transcode_reopen(&s, item, &req)?;
-                }
-                c.transcode_begin(&s, item, &play, n)
+                c.transcode_reopen(&s, item, &req)?;
+                c.transcode_begin(&s, item, &play, n, level)
             }
             other => other,
         }
@@ -317,7 +313,7 @@ pub async fn active_encodings(
         && valid_session_id(p)
     {
         let (s, p) = (a.session.clone(), p.to_owned());
-        let _ = blocking(&st.core, move |c| Ok(c.transcode_stop(&s, &p))).await?;
+        let _ = blocking(&st.core, move |c| Ok(c.transcode_sign_off(&s, &p))).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

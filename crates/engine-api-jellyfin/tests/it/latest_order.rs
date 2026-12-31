@@ -216,6 +216,61 @@ async fn latest_groups_per_series_ordered_by_newest_file_date() {
     assert_eq!(names(&v), ["X", "M", "Y"]);
 }
 
+/// The newest episode is locked by its own rating: the rows show the newest one the person may see,
+/// and the series stays.
+#[tokio::test]
+async fn latest_shows_the_newest_episode_a_person_may_see() {
+    let w = world();
+    let l = lib(&w, "Serien", LibraryKind::Shows);
+    let x = show(
+        &w,
+        &l,
+        "X",
+        "7001",
+        &[(1, T0 + DAY), (2, T0 + 8 * DAY), (3, T0 + 9 * DAY)],
+    );
+    let y = show(&w, &l, "Y", "7002", &[(1, T0 + 5 * DAY)]);
+    let z = show(&w, &l, "Z", "7003", &[(1, T0 + 7 * DAY)]);
+    for id in [x[0], y[0], z[0]] {
+        w.repos.set_official_rating(id, Some("PG")).unwrap();
+    }
+    for id in [x[3], x[4], z[2]] {
+        w.repos.set_official_rating(id, Some("R")).unwrap();
+    }
+    UserRepo::create(
+        &w.repos,
+        NewUser {
+            name: "carol".into(),
+            password_hash: Some(engine_auth::hash_password("secret-pass").unwrap()),
+            policy: Policy {
+                parental_rating: Some("PG".into()),
+                ..Policy::default()
+            },
+            now: 1,
+        },
+    )
+    .unwrap();
+    let ask = |name: &'static str, group: bool| {
+        let (w, l) = (&w, l.id);
+        async move {
+            let t = w.login(name).await;
+            let uri = format!("/Items/Latest?ParentId={l}&GroupItems={group}&Limit=10");
+            names(&w.send(get(&uri).token(&t)).await.json())
+        }
+    };
+    let all = ["X E3", "X E2", "Z E1", "Y E1", "X E1"];
+    assert_eq!(ask("alice", false).await, all);
+    assert_eq!(ask("carol", false).await, ["Y E1", "X E1"]);
+    assert_eq!(ask("alice", true).await, ["X", "Z", "Y"]);
+    // X has one episode left for her, Z none.
+    let grouped = ask("carol", true).await;
+    assert_eq!(grouped.len(), 2, "{grouped:?}");
+    assert!(
+        grouped[0].starts_with('Y') && grouped[1].starts_with('X'),
+        "{grouped:?}"
+    );
+}
+
 #[tokio::test]
 async fn latest_lists_a_series_that_lives_in_two_libraries_once() {
     let w = world();

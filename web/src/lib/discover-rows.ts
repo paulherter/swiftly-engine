@@ -10,7 +10,7 @@ const STATES = { pending: 'pending', requested: 'approved', partial: 'partially_
 export function cardOf(i: DiscoverItem): DiscoverCard | null {
   if ((i.kind !== 'movie' && i.kind !== 'tv') || !i.tmdbId) return null;
   const state = i.status in STATES ? STATES[i.status as keyof typeof STATES] : null;
-  return { kind: i.kind, tmdbId: i.tmdbId, title: i.title, year: i.year, poster: i.poster, inLibrary: i.status === 'available', onWatchlist: i.onWatchlist, request: state ? { id: i.requestId, state } : null };
+  return { kind: i.kind, tmdbId: i.tmdbId, title: i.title, year: i.year, poster: i.poster, inLibrary: i.status === 'available', onWatchlist: i.onWatchlist, request: state ? { id: i.requestId, state, notOut: i.notOut } : null };
 }
 
 /** The next page behind what is there; a title that moved in between does not stand there twice. */

@@ -291,6 +291,77 @@ pub fn on_network_mount(mountinfo: &str, path: &std::path::Path) -> bool {
     })
 }
 
+/// True when `root` and every mount below it is a share whose folders are looked at by their dates
+/// (`net_roots`, [`FolderLook`]), and is mounted right now.
+fn all_on_shares(mountinfo: &str, net_roots: &[PathBuf], root: &Path) -> bool {
+    let share = |p: &Path| on_network_mount(mountinfo, p) && net_roots.iter().any(|n| n == p);
+    let points = mountinfo
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(4))
+        .map(|p| PathBuf::from(p.replace("\\040", " ")));
+    share(root)
+        && points
+            .filter(|p| p.starts_with(root))
+            .all(|p| p == root || share(&p))
+}
+
+/// The libraries the full rescan has read in this night window. Once a night is enough on a share, where
+/// the dates of the folders say what is new, and where nobody wants the folders watched: every further run
+/// would only keep the disks awake. A watched folder on a disk of this machine is read again and again: a
+/// watch that ended without a word would be noticed by nobody else.
+#[derive(Default)]
+struct NightRead {
+    /// When, and whether the library was watched then.
+    read: HashMap<engine_domain::Id, (Instant, bool)>,
+    /// What went wrong in the last full run: a file that is broken for good is no reason for another.
+    errors: HashMap<engine_domain::Id, Vec<String>>,
+}
+
+impl NightRead {
+    /// A window without an end still means once a day.
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    fn has(&self, lib: &engine_domain::Library) -> bool {
+        let read = self.read.get(&lib.id);
+        read.is_some_and(|(at, watch)| at.elapsed() < Self::DAY && *watch == lib.options.watch)
+    }
+
+    fn forget(&mut self, lib: engine_domain::Id) {
+        self.read.remove(&lib);
+    }
+
+    /// After a full run of `lib`.
+    fn full(&mut self, lib: &engine_domain::Library, r: &crate::ScanReport) {
+        let mut errors = r.errors.clone();
+        errors.sort();
+        let known = errors.is_empty() || self.errors.get(&lib.id) == Some(&errors);
+        self.errors.insert(lib.id, errors);
+        if known && Self::complete(r) {
+            self.read
+                .insert(lib.id, (Instant::now(), lib.options.watch));
+        } else {
+            self.forget(lib.id);
+        }
+    }
+
+    /// After a small run: something was left for the next full one.
+    fn small(&mut self, r: &crate::ScanReport) {
+        if let Some(lib) = r.library
+            && !(Self::complete(r) && r.errors.is_empty())
+        {
+            self.forget(lib);
+        }
+    }
+
+    fn complete(r: &crate::ScanReport) -> bool {
+        !r.offline
+            && r.stats.offline_roots == 0
+            && !r.cancelled
+            && r.growing.is_empty()
+            && r.missed.is_empty()
+    }
+}
+
 /// The file system type of the mount `path` lies on.
 pub(crate) fn mount_type<'a>(mountinfo: &'a str, path: &std::path::Path) -> Option<&'a str> {
     let mut best: Option<(usize, &str)> = None;
@@ -517,8 +588,10 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
     let mut refused: HashMap<PathBuf, Instant> = HashMap::new();
     let mut look_at = FolderLook::default();
     let mut day_look = DayLook::new(Instant::now(), crate::now_ms());
+    let mut night_look = day_look;
     // A full rescan that is due but waits for the gate (the night window).
     let mut full_due = false;
+    let mut night = NightRead::default();
     let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
     let tick = Duration::from_millis(100).min(scanner.cfg.debounce);
     let mut roots_checked = Instant::now() - Duration::from_secs(3600);
@@ -549,6 +622,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     let at = root.clone();
                     let now = scanner.reach.ask(root, move || folder_id(&at)).flatten();
                     if seen.came_back(root, now) {
+                        night.forget(lib.id);
                         eyes.close(root);
                         watched.retain(|r| r != root);
                         net_roots.retain(|r| r != root);
@@ -563,10 +637,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     if now.is_none() || eyes.has(root) || refused_lately {
                         continue;
                     }
-                    if let Ok(mi) = std::fs::read_to_string("/proc/self/mountinfo")
-                        && on_network_mount(&mi, root)
-                        && !net_roots.contains(root)
-                    {
+                    if on_network_mount(&scanner.mountinfo(), root) && !net_roots.contains(root) {
                         // inotify registers on a network mount but never fires for files
                         // other clients write: trust only the rescans for this root.
                         net_roots.push(root.clone());
@@ -575,7 +646,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                 }
                 // Drives inside a library folder: the watch of the folder around them ended with
                 // the drive, and a share among them sends no events.
-                let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                let mountinfo = scanner.mountinfo();
                 for m in scanner.mounts.list() {
                     let around = |l: &&engine_domain::Library| {
                         l.roots.iter().any(|r| m.starts_with(r) && *r != m)
@@ -586,6 +657,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     let at = m.clone();
                     let now = scanner.reach.ask(&m, move || folder_id(&at)).flatten();
                     if seen.came_back(&m, now) {
+                        night.forget(lib.id);
                         eyes.close(&m);
                         eyes.open(&m, open_watch(&m, tx.clone()));
                         if lib.options.watch && !back.contains(&lib.id) {
@@ -643,12 +715,14 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     }
                 }
             }
-            Ok(Told::Event(Err(e))) => set(
-                health,
-                WatchHealth::Polling {
-                    reason: format!("watch error: {e}"),
-                },
-            ),
+            Ok(Told::Event(Err(e))) => {
+                set(
+                    health,
+                    WatchHealth::Polling {
+                        reason: format!("watch error: {e}"),
+                    },
+                );
+            }
             Ok(Told::Closed(no)) => {
                 if eyes.is_open(no) {
                     set(
@@ -675,7 +749,11 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             for p in &quiet {
                 pending.remove(p);
             }
-            let reports = scanner.scan_paths(&quiet).unwrap_or_default();
+            let reports = scanner.scan_paths(&quiet).unwrap_or_else(|_| {
+                night = NightRead::default();
+                Vec::new()
+            });
+            reports.iter().for_each(|r| night.small(r));
             // No event comes a second time. A folder that is away as a whole is read when it is back.
             for p in reports
                 .into_iter()
@@ -686,12 +764,24 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                 pending.entry(p).or_insert(later);
             }
         }
-        // Where no events arrive, the folders themselves say by day what is new; at night the full
-        // rescans do.
+        // Where no events arrive, the folders themselves say by day what is new; at night the full rescans do,
+        // and on a share, which they read only once, its folders again.
         let by_day = scanner.full_scan_gate.as_ref().is_some_and(|g| !g());
-        if by_day && day_look.due(Instant::now(), &scanner.cfg, scanner.used_since.as_ref()) {
+        if by_day {
+            night = NightRead::default();
+        }
+        let look = if by_day {
+            &mut day_look
+        } else {
+            &mut night_look
+        };
+        if (by_day || (scanner.full_scan_gate.is_some() && !net_roots.is_empty()))
+            && look.due(Instant::now(), &scanner.cfg, scanner.used_since.as_ref())
+        {
             let (started, started_ms) = (Instant::now(), crate::now_ms());
-            let blind: Vec<PathBuf> = if events {
+            let blind: Vec<PathBuf> = if !by_day {
+                net_roots.clone()
+            } else if events {
                 net_roots.iter().chain(refused.keys()).cloned().collect()
             } else {
                 // No event comes from anywhere.
@@ -702,7 +792,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             if !changed.is_empty() {
                 look_at.scan(scanner, &changed);
             }
-            day_look.mark(started, started_ms, Instant::now());
+            look.mark(started, started_ms, Instant::now());
         }
         let expecting = scanner.expecting.as_ref().is_some_and(|f| f());
         let has_net = !net_roots.is_empty();
@@ -731,7 +821,10 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             let started = Instant::now();
             if let Ok(libs) = scanner.repos.libraries.list() {
                 for lib in libs.iter().filter(|l| l.options.watch) {
-                    let _ = scanner.scan_library(lib.id);
+                    match scanner.scan_library(lib.id) {
+                        Ok(r) => night.small(&r),
+                        Err(_) => night.forget(lib.id),
+                    }
                 }
             }
             sched.mark_run(started, Instant::now());
@@ -739,8 +832,32 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
         if full_due && scanner.full_scan_gate.as_ref().is_none_or(|g| g()) {
             full_due = false;
             let started = Instant::now();
-            for r in scanner.scan_all() {
-                let _ = r;
+            let libs = scanner.repos.libraries.list().unwrap_or_default();
+            let mountinfo = scanner.mountinfo();
+            // Whoever switched the watching off wants the disks left alone; it waits for the night anyway.
+            let enough = |l: &engine_domain::Library| {
+                !l.options.watch
+                    || l.roots
+                        .iter()
+                        .all(|r| all_on_shares(&mountinfo, &net_roots, r))
+            };
+            // Without a night window the rescan stays what it was.
+            let once = scanner.full_scan_gate.is_some();
+            let due: Vec<&engine_domain::Library> = libs
+                .iter()
+                .filter(|l| !(once && enough(l) && night.has(l)))
+                .collect();
+            let reports = if due.is_empty() {
+                Vec::new()
+            } else {
+                scanner.scan_these(&due.iter().map(|l| l.id).collect::<Vec<_>>())
+            };
+            for lib in due {
+                let of = |r: &&crate::ScanReport| r.library == Some(lib.id);
+                match reports.iter().flatten().find(of) {
+                    Some(r) => night.full(lib, r),
+                    None => night.forget(lib.id),
+                }
             }
             sched.mark_run(started, Instant::now());
         }
@@ -808,6 +925,36 @@ mod tests {
         eyes.open(dead, |_| Err(notify::Error::generic("too many")));
         assert!(until(&mut eyes)[0].1.is_err());
         assert!(!eyes.has(dead));
+    }
+
+    #[test]
+    fn once_a_night_is_enough_only_where_everything_is_a_share() {
+        let info = "1 0 0:1 / / rw - overlay o rw\n\
+                    2 1 0:2 / /disk rw - ext4 /dev/a rw\n\
+                    3 1 0:3 / /nfs rw - nfs4 nas:/m rw\n\
+                    4 1 0:4 / /pool rw - fuse.mergerfs m rw\n\
+                    5 2 0:5 / /disk/films/nfs rw - nfs nas:/f rw\n\
+                    6 1 0:6 / /two rw - cifs //nas/t rw\n\
+                    7 6 0:7 / /two/usb rw - ext4 /dev/b rw\n\
+                    8 1 0:8 / /three rw - nfs nas:/t rw\n\
+                    9 8 0:9 / /three/new rw - nfs nas:/n rw\n";
+        let known = ["/nfs", "/disk/films/nfs", "/two", "/three", "/away"].map(PathBuf::from);
+        let at = |p: &str| all_on_shares(info, &known, Path::new(p));
+        assert!(at("/nfs"), "a share");
+        assert!(!at("/disk/films"), "a share in a disk of this machine");
+        assert!(!at("/disk"), "a disk of this machine");
+        assert!(!at("/pool"), "a pool");
+        assert!(!at("/two"), "a disk in a share");
+        assert!(!at("/three"), "a share in a share that nobody looks at yet");
+        assert!(!at("/away"), "it was a share, now nothing is mounted there");
+        assert!(
+            !all_on_shares(info, &[], Path::new("/nfs")),
+            "nobody looks there"
+        );
+        assert!(
+            !all_on_shares("", &known, Path::new("/nfs")),
+            "nobody knows"
+        );
     }
 
     #[test]

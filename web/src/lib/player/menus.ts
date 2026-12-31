@@ -51,7 +51,9 @@ export type MenuInput = {
   /** The levels of a running stream ladder (empty = original only). */
   levels: Pick[];
   autoLevel: Pick | null;
-  /** What the quality row says while it is not a ladder ("Direct Play" or the stream way). */
+  /** Without a ladder: the original and the steps the server can convert to. */
+  steps: Pick[];
+  /** What the quality row says. */
   qualityValue: string;
   decimal: string;
 };
@@ -121,7 +123,7 @@ export function buildPage(level: Level, m: MenuInput, tr: Tr): Page {
     case 'subpos':
       return { level, title: tr('Position'), back: 'look', rows: SUB_POSITIONS.map((v) => ({ kind: 'check' as const, id: `subpos:${v}`, label: subPositionLabel(v, tr), on: v === m.subLook.position })) };
     case 'quality': {
-      const rows: Row[] = m.levels.length > 1 && m.autoLevel ? [check(m.autoLevel), ...m.levels.map(check)] : [{ kind: 'check', id: 'q:-1', label: m.qualityValue, on: true }];
+      const rows: Row[] = m.levels.length > 1 && m.autoLevel ? [check(m.autoLevel), ...m.levels.map(check)] : m.steps.map(check);
       return { level, title: tr('Qualität'), back: 'options', rows };
     }
     case 'version':

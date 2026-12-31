@@ -1,7 +1,7 @@
 //! Session manager: one long-lived ffmpeg per play session and stream, seek restart, limits,
 //! cleanup, idle kill, disk guards (ARCHITECTURE.md 2.6, SECURITY.md 2.6, 03 2.4).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use engine_domain::EngineError;
 
-use crate::SEGMENT_SECS;
 use crate::argv::{AudioMode, Hw, JobSpec, VideoMode, build_argv};
 use crate::chain::{ASS_FONTS, ASS_SRC, AssBurn};
 use crate::hw::HwInfo;
@@ -18,6 +17,7 @@ use crate::keyframes::{KeyframeIndex, SegmentPlan, cached_index};
 use crate::proc::{free_bytes, kill_group, signal_group, tail_text};
 use crate::report::{HwReport, ProbeEnv};
 use crate::tonemap::ToneMap;
+use crate::{ENCODE_SEGMENT_SECS, SEGMENT_SECS};
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -36,7 +36,8 @@ pub struct Limits {
     /// frees its slot at once (Jellyfin: 30 s for HLS, kept alive by progress pings).
     pub idle_kill: Duration,
     pub session_ttl: Duration,
-    /// Segments kept behind the last requested one.
+    /// Segments kept behind the last requested one. This and the next two are for a converted picture
+    /// (two seconds each); a copy gets two thirds of them.
     pub keep_segments: u32,
     /// Segments the job may run ahead of the last request before it is paused.
     pub ahead_segments: u32,
@@ -83,13 +84,13 @@ impl Limits {
             min_free_bytes: 2 << 30,
             idle_kill: Duration::from_secs(30),
             session_ttl: Duration::from_secs(600),
-            keep_segments: 100,
-            ahead_segments: 15,
+            keep_segments: 150,
+            ahead_segments: 23,
             // A cold remux of a large file on a NAS disk (spin-up, keyframe scan) can need more than
             // 20 s for its first segment; the client's retry would then miss it again. Jellyfin waits
             // as long as ffmpeg runs.
             wait_timeout: Duration::from_secs(60),
-            far_seek: 4,
+            far_seek: 6,
             busy_retry: Duration::from_secs(10),
             device_replace_idle: Duration::from_secs(5),
             probe_slots: 2,
@@ -152,6 +153,9 @@ pub struct OpenRequest {
     pub ass: Option<AssSource>,
     /// The source is interlaced: the encode deinterlaces it on the CPU (no GPU decode).
     pub deinterlace: bool,
+    /// Which quality of a master with several this is (`None`: there is only this one). All of them share the play
+    /// session; asking for the playlist of another one ends nothing, asking for a part of it switches.
+    pub level: Option<u32>,
 }
 
 /// A styled subtitle to burn in: position among the subtitle streams and the MKV's font files
@@ -182,6 +186,8 @@ struct Job {
     start: u32,
     started: Instant,
     stopped: bool,
+    /// Beats of a bar it may run, see [`share`].
+    share: u32,
 }
 
 impl Drop for Job {
@@ -197,6 +203,8 @@ struct Session {
     heavy: bool,
     dir: PathBuf,
     base: JobSpec,
+    /// See [`OpenRequest::level`].
+    level: Option<u32>,
     /// The VOBs of a DVD folder (empty: `base.input` is the one input file).
     disc_parts: Vec<PathBuf>,
     plan: Arc<SegmentPlan>,
@@ -268,6 +276,14 @@ fn snapshot_sessions(inner: &Inner) -> Vec<Arc<Session>> {
     lock(&inner.sessions).values().cloned().collect()
 }
 
+impl Session {
+    /// A limit counted in converted parts of two seconds, for this session: the parts of a copy are
+    /// longer, so it gets fewer of them.
+    fn parts(&self, n: u32) -> u32 {
+        if self.heavy { n } else { (n * 2 / 3).max(1) }
+    }
+}
+
 /// `(user, play session id)`: ids are private to the user that opened them.
 type Key = (String, String);
 
@@ -283,6 +299,10 @@ impl Drop for Reservation {
         lock(&self.inner.pending).retain(|p| p.key != self.key);
     }
 }
+
+/// How long a late request for a part opens nothing after its player signed off. Short: a player that
+/// only paused may go on under the same id.
+const SIGNED_OFF: Duration = Duration::from_secs(3);
 
 struct Pending {
     key: u64,
@@ -436,7 +456,24 @@ impl Drop for Waiter {
     }
 }
 
+/// One session is being opened, until this is dropped.
+struct Opening<'a> {
+    inner: &'a Inner,
+    key: Key,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        lock(&self.inner.opening).remove(&self.key);
+        self.inner.opened.notify_all();
+    }
+}
+
 struct Inner {
+    /// The sessions being opened right now: two requests for the same one must not take turns in
+    /// removing each other's folder. Nobody waits for the session of somebody else.
+    opening: Mutex<HashSet<Key>>,
+    opened: Condvar,
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
     cache: PathBuf,
@@ -452,6 +489,9 @@ struct Inner {
     /// CPU filters of this ffmpeg build, looked up on first use.
     cpu_filters: std::sync::OnceLock<crate::tonemap::CpuFilters>,
     sessions: Mutex<HashMap<Key, Arc<Session>>>,
+    /// Sessions their player signed off a moment ago, and the film each of them played
+    /// ([`TranscodeManager::end_session_of_player`]).
+    signed_off: Mutex<HashMap<Key, (Instant, PathBuf)>>,
     user_starts: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Start times per `(user, id)`; outlives the session so stop/open cycles still count.
     session_starts: Mutex<HashMap<Key, VecDeque<Instant>>>,
@@ -502,6 +542,8 @@ impl TranscodeManager {
         sweep(&root);
         TranscodeManager {
             inner: Arc::new(Inner {
+                opening: Mutex::default(),
+                opened: Condvar::new(),
                 ffmpeg,
                 ffprobe,
                 cache,
@@ -513,6 +555,7 @@ impl TranscodeManager {
                 hw_failed_until: Mutex::new(None),
                 cpu_filters: std::sync::OnceLock::new(),
                 sessions: Mutex::new(HashMap::new()),
+                signed_off: Mutex::new(HashMap::new()),
                 user_starts: Mutex::new(HashMap::new()),
                 session_starts: Mutex::new(HashMap::new()),
                 starts: std::sync::atomic::AtomicU64::new(0),
@@ -583,17 +626,23 @@ impl TranscodeManager {
         self.inner.testing.load(Ordering::Acquire)
     }
 
-    /// Starts the full hardware test in the background (at the first start and "Test again").
+    /// Starts the hardware test in the background: of every card with `all` ("Test again"), else
+    /// only of those without a valid result (the start of the server).
     /// False when one already runs. The result shows in [`Self::hardware_report`] and becomes
     /// the active choice for the next job; running jobs keep theirs.
-    pub fn start_hardware_test(&self) -> bool {
+    pub fn start_hardware_test(&self, all: bool) -> bool {
         if self.inner.testing.swap(true, Ordering::AcqRel) {
             return false;
         }
         let me = self.clone();
         std::thread::spawn(move || {
             let env = ProbeEnv::system(&me.inner.ffmpeg, &me.inner.cache);
-            let info = crate::hw::retest(&env, &me.inner.cache);
+            let test = if all {
+                crate::hw::retest
+            } else {
+                crate::hw::test_new
+            };
+            let info = test(&env, &me.inner.cache);
             *lock(&me.inner.report) = info.report.clone();
             tracing::info!(hwaccel = %info.kind, "hardware test done");
             *lock(&me.inner.hw) = info;
@@ -639,6 +688,13 @@ impl TranscodeManager {
         }
     }
 
+    /// Does this session count for the limits? One that failed or that nobody asks for does not.
+    fn holds_place(&self, s: &Session) -> bool {
+        !s.failed.load(Ordering::Relaxed)
+            && !s.hung.load(Ordering::Relaxed)
+            && self.idle_of(s) < self.inner.limits.idle_kill
+    }
+
     /// Checks the limits; with `reserve` the slot is taken under the same locks, so parallel
     /// callers cannot all pass the check before any of them is counted.
     fn check_limits(
@@ -665,11 +721,7 @@ impl TranscodeManager {
         let mut pending = lock(&self.inner.pending);
         let (mut total, mut of_user) = (0, 0);
         for (id, s) in map.iter() {
-            if excluding == Some(id)
-                || s.failed.load(Ordering::Relaxed)
-                || s.hung.load(Ordering::Relaxed)
-                || self.idle_of(s) >= l.idle_kill
-            {
+            if excluding == Some(id) || !self.holds_place(s) {
                 continue;
             }
             if Class::of(&s.base.video) == class {
@@ -727,7 +779,7 @@ impl TranscodeManager {
     /// is asked for first and starts ffmpeg at the beginning of the film, for nothing.
     pub fn open_at(&self, r: OpenRequest, at: f64) -> Result<SessionInfo, EngineError> {
         let (id, user) = (r.session_id.clone(), r.user.clone());
-        let info = self.open_cut(r, Some(at))?;
+        let info = self.open_cut(r, Some(at), true)?;
         let s = self.session(&id, &user)?;
         let index = info.plan.index_at(at);
         // An open session that was fetched from already goes on where it is.
@@ -750,17 +802,86 @@ impl TranscodeManager {
     }
 
     /// A session that was cleaned away is opened again for one of its parts: cut as [`Self::open_at`]
-    /// cut it, but only the request for that part starts ffmpeg, and there.
-    pub fn reopen_at(&self, r: OpenRequest, at: f64) -> Result<SessionInfo, EngineError> {
-        self.open_cut(r, Some(at))
+    /// cut it, but only the request for that part starts ffmpeg, and there. It ends no
+    /// other session that is in use: a late request of the choice before must not take the place of the new one.
+    pub fn reopen(&self, r: OpenRequest, at: Option<f64>) -> Result<SessionInfo, EngineError> {
+        let key = (r.user.clone(), r.session_id.clone());
+        if lock(&self.inner.signed_off)
+            .get(&key)
+            .is_some_and(|(t, film)| t.elapsed() < SIGNED_OFF && *film == r.input)
+        {
+            return Err(EngineError::NotFound);
+        }
+        self.open_cut(r, at, false)
     }
 
     /// Opens (or reuses) the session and returns its segment plan.
     pub fn open(&self, r: OpenRequest) -> Result<SessionInfo, EngineError> {
-        self.open_cut(r, None)
+        self.open_cut(r, None, true)
     }
 
-    fn open_cut(&self, r: OpenRequest, at: Option<f64>) -> Result<SessionInfo, EngineError> {
+    /// Ends what this device still holds of the same film when the person's places, or all of them, are taken:
+    /// another quality was chosen, and the player did not sign the one before off. Any other film,
+    /// device or person keeps its session.
+    fn replace_same_film(&self, r: &OpenRequest) {
+        let class = Class::of(&r.video);
+        let l = &self.inner.limits;
+        let (max, max_all) = match class {
+            Class::Heavy => (l.heavy_per_user, l.heavy_global),
+            Class::Light => (l.light_per_user, l.light_global),
+            Class::Sound => return,
+        };
+        let all = snapshot_sessions(&self.inner);
+        let held: Vec<_> = all
+            .iter()
+            .filter(|s| Class::of(&s.base.video) == class && self.holds_place(s))
+            .collect();
+        let mine: Vec<_> = held.iter().filter(|s| s.user == r.user).collect();
+        if mine.len() < max && held.len() < max_all {
+            return;
+        }
+        let same: Vec<_> = mine
+            .iter()
+            .filter(|s| s.device == r.device && s.base.input == r.input && s.key.1 != r.session_id)
+            .collect();
+        // With places of their own left, only a device that plays the film once has surely left that
+        // one: two at a time are two players under one name, and neither may lose its picture.
+        if mine.len() < max && same.len() > 1 {
+            return;
+        }
+        // The one asked for longest ago is the one that was left.
+        if let Some(s) = same.into_iter().min_by_key(|s| *lock(&s.last_req)) {
+            tracing::info!(session = %s.key.1, "conversion ended: the same device asked for the same film again");
+            self.kill_session(&s.key.1, &s.key.0);
+        }
+    }
+
+    /// Waits until nobody else opens this session, at most as long as for a keyframe scan (which is
+    /// what the other one is busy with then).
+    fn opening(&self, key: &Key) -> Result<Opening<'_>, EngineError> {
+        let l = &self.inner.limits;
+        let (mut keys, _) = self
+            .inner
+            .opened
+            .wait_timeout_while(lock(&self.inner.opening), l.index_wait, |k| k.contains(key))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !keys.insert(key.clone()) {
+            return Err(EngineError::Busy {
+                retry_after: l.busy_retry,
+            });
+        }
+        Ok(Opening {
+            inner: &self.inner,
+            key: key.clone(),
+        })
+    }
+
+    fn open_cut(
+        &self,
+        r: OpenRequest,
+        at: Option<f64>,
+        replace: bool,
+    ) -> Result<SessionInfo, EngineError> {
         if !valid_session_id(&r.session_id) {
             return Err(EngineError::invalid(
                 "PlaySessionId",
@@ -773,10 +894,13 @@ impl TranscodeManager {
         let ass_pos = r.ass.as_ref().map(|a| a.sub_pos);
         let skey: Key = (r.user.clone(), r.session_id.clone());
         let dir = session_dir(&self.inner.root, &r.user, &r.session_id);
+        let _opening = self.opening(&skey)?;
+        let mut was = None;
         {
             let mut map = lock(&self.inner.sessions);
             if let Some(s) = map.get(&skey) {
-                let same = s.base.video == r.video
+                let same = s.level == r.level
+                    && s.base.video == r.video
                     && s.base.audio == r.audio
                     && s.base.audio_pos == r.audio_pos
                     && s.base.burn_sub == r.burn_sub
@@ -789,11 +913,34 @@ impl TranscodeManager {
                         heavy: s.heavy,
                     });
                 }
+                // The playlist of another quality of the film that plays: the player only looks at it.
+                if replace
+                    && r.level.is_some()
+                    && r.level != s.level
+                    && s.level.is_some()
+                    && s.base.audio_pos == r.audio_pos
+                    && s.base.burn_sub == r.burn_sub
+                    && s.base.ass.map(|a| a.sub_pos) == ass_pos
+                    && s.base.input == r.input
+                {
+                    let s = Arc::clone(s);
+                    drop(map);
+                    *lock(&s.last_req) = self.now();
+                    let plan = if heavy && s.heavy {
+                        Arc::clone(&s.plan)
+                    } else {
+                        let idx = self.index_for_open(&r, heavy)?;
+                        Arc::new(plan_for(&idx, Class::of(&r.video), at))
+                    };
+                    return Ok(SessionInfo { plan, heavy });
+                }
                 // Another stream under the same id (audio track or burned-in subtitle change):
                 // start over. The old ffmpeg dies now: the new job writes into the same folder.
                 let old = map.remove(&skey);
                 drop(map);
                 if let Some(old) = old {
+                    let i = *lock(&old.last_index);
+                    was = old.plan.segments.get(i as usize).map(|p| p.start);
                     end_session(&self.inner.root, &old);
                 }
             }
@@ -806,12 +953,15 @@ impl TranscodeManager {
                 self.kill_session(&id, &r.user);
             }
         }
+        if replace {
+            self.replace_same_film(&r);
+        }
         let reservation = self.check_limits(None, &r.user, Class::of(&r.video), true)?;
         let idx = match r.disc.as_ref() {
             Some(d) => self.disc_index(d)?,
             None => self.index_for_open(&r, heavy || audio_only)?,
         };
-        let plan = Arc::new(plan_for(&idx, heavy || audio_only, at));
+        let plan = Arc::new(plan_for(&idx, Class::of(&r.video), at));
         let keyframes = if !heavy && !audio_only && crate::keyframes::seeks_by_index(&r.input) {
             idx.keyframes
         } else {
@@ -854,6 +1004,9 @@ impl TranscodeManager {
             link_ass_sources(&dir, &base.input, &a.fonts)
                 .map_err(|e| EngineError::Io(format!("subtitle fonts: {e}")))?;
         }
+        // The init part carries no place of its own. The quality before knows where the player is by
+        // now; `at` is only where it began.
+        let place = was.or(at).filter(|_| !replace);
         let s = Arc::new(Session {
             key: skey.clone(),
             disc_parts: r.disc.map(|d| d.parts).unwrap_or_default(),
@@ -862,10 +1015,11 @@ impl TranscodeManager {
             heavy,
             dir,
             base,
+            level: r.level,
             plan: Arc::clone(&plan),
             keyframes,
             last_req: Mutex::new(self.now()),
-            last_index: Mutex::new(0),
+            last_index: Mutex::new(place.map_or(0, |t| plan.index_at(t))),
             begun: std::sync::atomic::AtomicBool::new(false),
             job: Mutex::new(None),
             quick_failures: Mutex::new(0),
@@ -1085,11 +1239,30 @@ impl TranscodeManager {
         }
     }
 
+    /// [`Self::begin`] for a part of one quality of several: not found while another one runs, so that the caller opens
+    /// this one ([`Self::reopen`]).
+    pub fn begin_level(
+        &self,
+        id: &str,
+        user: &str,
+        index: i64,
+        level: Option<u32>,
+    ) -> Result<Waiter, EngineError> {
+        let s = self.session(id, user)?;
+        if level.is_some() && s.level != level {
+            return Err(EngineError::NotFound);
+        }
+        self.begin_in(s, index)
+    }
+
     /// Starts waiting for segment `index` (`-1` is the init segment). Busy when the session
     /// or the server already has too many waiting requests.
     pub fn begin(&self, id: &str, user: &str, index: i64) -> Result<Waiter, EngineError> {
+        self.begin_in(self.session(id, user)?, index)
+    }
+
+    fn begin_in(&self, s: Arc<Session>, index: i64) -> Result<Waiter, EngineError> {
         let l = &self.inner.limits;
-        let s = self.session(id, user)?;
         *lock(&s.last_req) = self.now();
         let want_init = index == crate::INIT_INDEX;
         let idx = if want_init {
@@ -1116,7 +1289,7 @@ impl TranscodeManager {
         s.begun.store(true, Ordering::Release);
         if !want_init {
             *lock(&s.last_index) = idx;
-            cleanup_behind(&s.dir, idx, l.keep_segments);
+            cleanup_behind(&s.dir, idx, s.parts(l.keep_segments));
         }
         // The disk budget holds on the segment path too, not only when a job starts.
         let over = free_bytes(&self.inner.root).is_some_and(|f| f < l.min_free_bytes)
@@ -1238,7 +1411,8 @@ impl TranscodeManager {
             // While this one waited out the gap the player jumped on: its newer request gets the job.
             // A player asks for neighbours in any order, so near means near on either side.
             let newest = *lock(&s.last_index);
-            if w.held && !w.want_init && idx.abs_diff(newest) > self.inner.limits.far_seek {
+            if w.held && !w.want_init && idx.abs_diff(newest) > s.parts(self.inner.limits.far_seek)
+            {
                 return Err(EngineError::Busy {
                     retry_after: Duration::from_secs(1),
                 });
@@ -1350,7 +1524,16 @@ impl TranscodeManager {
         let mut restart = true;
         let mut was_alive = false;
         if let Some(j) = g.as_mut() {
-            let alive = matches!(j.child.try_wait(), Ok(None));
+            let ended = j.child.try_wait();
+            let alive = matches!(ended, Ok(None));
+            // It ended well between the look of `poll` and this one: the part is there, whole. Another run
+            // would write it again, a picture or two away from what this one wrote.
+            if index >= j.start
+                && matches!(ended, Ok(Some(st)) if st.success())
+                && s.dir.join(format!("{index}.m4s")).is_file()
+            {
+                return Ok(true);
+            }
             let highest = highest_segment(&s.dir);
             let produced = highest.map_or(j.start.saturating_sub(1), |h| {
                 h.max(j.start.saturating_sub(1))
@@ -1360,8 +1543,10 @@ impl TranscodeManager {
             // goes back to write it again. Before its first part nothing is written, so nothing was deleted.
             let deleted = highest.is_some_and(|h| (j.start..h).contains(&index))
                 && !s.dir.join(format!("{index}.m4s")).is_file();
-            restart =
-                !alive || deleted || index < j.start || index > produced.saturating_add(l.far_seek);
+            restart = !alive
+                || deleted
+                || index < j.start
+                || index > produced.saturating_add(s.parts(l.far_seek));
             if !restart && j.stopped {
                 signal_group(&j.child, false);
                 j.stopped = false;
@@ -1486,6 +1671,7 @@ impl TranscodeManager {
             start: index,
             started: Instant::now(),
             stopped: false,
+            share: BEATS,
         });
         Ok(true)
     }
@@ -1522,6 +1708,22 @@ impl TranscodeManager {
         uq.push_back(now);
         mine.push_back(now);
         Ok(())
+    }
+
+    /// [`Self::kill_session`] for a player that signs its stream off. A request for a part that was
+    /// still on its way opens nothing again ([`Self::reopen`]): that started ffmpeg for nobody and
+    /// held the place the next quality needs. Another film under the same id is no late request.
+    pub fn end_session_of_player(&self, id: &str, user: &str) -> bool {
+        let key = (user.to_owned(), id.to_owned());
+        let film = lock(&self.inner.sessions)
+            .get(&key)
+            .map(|s| s.base.input.clone());
+        if let Some(film) = film {
+            let mut off = lock(&self.inner.signed_off);
+            off.retain(|_, (t, _)| t.elapsed() < SIGNED_OFF);
+            off.insert(key, (Instant::now(), film));
+        }
+        self.kill_session(id, user)
     }
 
     /// Kills the job and removes the session. Returns false when the id or owner is unknown.
@@ -1654,12 +1856,7 @@ impl TranscodeManager {
             }
             if let Some(j) = g.as_mut() {
                 let last = *lock(&s.last_index);
-                let produced = highest_segment(&s.dir).unwrap_or(0);
-                let ahead = produced.saturating_sub(last) > l.ahead_segments;
-                if ahead != j.stopped {
-                    signal_group(&j.child, ahead);
-                    j.stopped = ahead;
-                }
+                hold(j, lead(s) > s.parts(l.ahead_segments));
                 if dir_bytes(&s.dir) > l.max_job_bytes {
                     cleanup_behind(&s.dir, last, 2);
                     if dir_bytes(&s.dir) > l.max_job_bytes {
@@ -1679,8 +1876,45 @@ impl TranscodeManager {
         }
     }
 
-    /// Runs [`tick`](Self::tick) every `every` until the manager is dropped.
+    /// Slows an encode down to the speed the film is watched at once it is well ahead. Without it the chip works at
+    /// full load for some seconds and then rests, over and over. `beat` counts up from call to call; the answer says whether an encode runs at all.
+    pub fn pace(&self, beat: u32) -> bool {
+        let n = self.inner.limits.ahead_segments;
+        let mut any = false;
+        let all = snapshot_sessions(&self.inner);
+        let begins = all
+            .iter()
+            .find(|s| s.heavy && waits_for_its_first_part(s))
+            .map(|s| s.key.clone());
+        for s in all.iter().filter(|s| s.heavy) {
+            let mut g = lock(&s.job);
+            if let Some(j) = g.as_mut() {
+                any = true;
+                if beat.is_multiple_of(BEATS) {
+                    j.share = share(lead(s), n);
+                }
+                // One that fills its store takes nearly the whole card: a film that begins or jumps
+                // beside it waited 5 s instead of 1. Who has enough lets it go first.
+                let lets_go_first =
+                    begins.as_ref().is_some_and(|b| *b != s.key) && lead(s) >= ENOUGH_AHEAD;
+                hold(j, lets_go_first || beat % BEATS >= j.share);
+            }
+        }
+        any
+    }
+
+    /// Runs [`tick`](Self::tick) every `every`, and [`pace`](Self::pace) in between, until the manager is dropped.
     pub fn spawn_reaper(&self, every: Duration) {
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            let mut any = false;
+            for beat in (0..BEATS).cycle() {
+                // Nothing to slow down: no reason to wake a resting server twenty times a second.
+                std::thread::sleep(if any { BEAT } else { BEAT * BEATS });
+                let Some(inner) = weak.upgrade() else { return };
+                any = TranscodeManager { inner }.pace(beat);
+            }
+        });
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         std::thread::spawn(move || {
             loop {
@@ -1689,6 +1923,50 @@ impl TranscodeManager {
                 TranscodeManager { inner }.tick();
             }
         });
+    }
+}
+
+/// One beat of [`TranscodeManager::pace`], and how many make a bar: an encode runs for the first beats of each bar.
+const BEAT: Duration = Duration::from_millis(50);
+const BEATS: u32 = 10;
+
+/// Parts an encode has to be ahead to rest for another one that begins (12 s of film), and for how long at most.
+const ENOUGH_AHEAD: u32 = 6;
+const FIRST_PART: Duration = Duration::from_secs(4);
+
+/// Its ffmpeg has just started and the part the player asked for is not complete.
+fn waits_for_its_first_part(s: &Session) -> bool {
+    let new = lock(&s.job)
+        .as_ref()
+        .is_some_and(|j| j.started.elapsed() < FIRST_PART);
+    let next = *lock(&s.last_index) + 1;
+    new && !s.dir.join(format!("{next}.m4s")).is_file()
+}
+
+/// How many parts the encode is ahead of the one asked for last.
+fn lead(s: &Session) -> u32 {
+    highest_segment(&s.dir)
+        .unwrap_or(0)
+        .saturating_sub(*lock(&s.last_index))
+}
+
+/// How many beats of a bar an encode runs that is `lead` parts ahead, with `most` as the end: all of them up to two
+/// thirds of the way, fewer and fewer after that. It settles where it is as fast as the film is watched, at double
+/// speed too.
+fn share(lead: u32, most: u32) -> u32 {
+    let free = most * 2 / 3;
+    if lead > most {
+        return 0;
+    }
+    let left = most + 1 - lead.max(free);
+    (BEATS * left).div_ceil(most + 1 - free)
+}
+
+/// Stops an ffmpeg or lets it go on.
+fn hold(j: &mut Job, stop: bool) {
+    if stop != j.stopped {
+        signal_group(&j.child, stop);
+        j.stopped = stop;
     }
 }
 
@@ -1722,9 +2000,15 @@ fn stop_job(s: &Session, g: &mut Option<Job>) {
     }
 }
 
-fn plan_for(idx: &KeyframeIndex, heavy: bool, at: Option<f64>) -> SegmentPlan {
+fn plan_for(idx: &KeyframeIndex, class: Class, at: Option<f64>) -> SegmentPlan {
     match at {
-        _ if heavy => SegmentPlan::uniform(idx.duration, f64::from(SEGMENT_SECS)),
+        _ if class == Class::Heavy => {
+            // The length a file names is often some tenths longer than its picture (a DVD: 0.6 s). In
+            // pieces this short that would be one more, which ffmpeg never writes.
+            let piece = f64::from(ENCODE_SEGMENT_SECS);
+            SegmentPlan::uniform_with_tail(idx.duration, piece, piece / 2.0)
+        }
+        _ if class == Class::Sound => SegmentPlan::uniform(idx.duration, f64::from(SEGMENT_SECS)),
         Some(at) => SegmentPlan::for_start(idx, at),
         None => SegmentPlan::from_keyframes(idx, f64::from(SEGMENT_SECS)),
     }
@@ -1941,6 +2225,19 @@ mod link_tests {
     use super::*;
 
     #[test]
+    fn an_encode_slows_down_the_further_it_is_ahead() {
+        let of = |lead| share(lead, 15);
+        assert_eq!((of(0), of(10)), (BEATS, BEATS), "free up to two thirds");
+        assert!(
+            (11..15).all(|n| of(n) > of(n + 1)),
+            "then slower and slower"
+        );
+        assert!(of(15) > 0, "it never rests before the end");
+        assert_eq!((of(16), of(99)), (0, 0));
+        assert_eq!((share(0, 0), share(1, 0)), (BEATS, 0));
+    }
+
+    #[test]
     fn ass_sources_are_links_under_fixed_names() {
         let d = tempfile::tempdir().unwrap();
         let (dir, lib) = (d.path().join("job"), d.path().join("lib"));
@@ -1960,5 +2257,88 @@ mod link_tests {
         // Removing the job folder removes the links, never what they point at.
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(input.exists() && font.exists());
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::*;
+
+    /// A script written by another process: this one never holds it open ("Text file busy").
+    fn script(path: &Path, body: &str) {
+        let ok = Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .arg(path)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "can not write {}", path.display());
+    }
+
+    /// ffmpeg writes its last part and ends after `poll` saw it running and before the start is decided.
+    /// Starting it again there gave the same part other times (0.04 to 0.08 s) than the first run had given it.
+    #[test]
+    fn an_ffmpeg_that_just_ended_well_is_not_started_again_for_a_part_it_wrote() {
+        for (code, index, starts) in [(0, 1, 1), (0, 3, 2), (1, 1, 2)] {
+            let d = tempfile::tempdir().unwrap();
+            let (ffmpeg, ffprobe) = (d.path().join("ffmpeg.sh"), d.path().join("ffprobe.sh"));
+            script(
+                &ffmpeg,
+                &format!("for i in 0 1 2; do echo x > $i.m4s; done; exit {code}"),
+            );
+            script(&ffprobe, "echo format,30.0");
+            let film = d.path().join("a.mp4");
+            std::fs::write(&film, b"x").unwrap();
+            let mut l = Limits::auto(false);
+            l.min_free_bytes = 0;
+            let m = TranscodeManager::new(
+                ffmpeg,
+                ffprobe,
+                d.path().join("cache"),
+                HwInfo::none("test"),
+                l,
+            );
+            m.open(OpenRequest {
+                disc: None,
+                session_id: "end".into(),
+                user: "u".into(),
+                device: "d".into(),
+                input: film,
+                size: 1,
+                mtime_ns: 1,
+                video: VideoMode::H264 {
+                    max_bitrate: 2_000_000,
+                    max_height: None,
+                },
+                audio: AudioMode::Copy,
+                audio_pos: 0,
+                burn_sub: None,
+                burn_size: None,
+                src_codec: None,
+                src_ten_bit: false,
+                src_hdr: false,
+                ass: None,
+                deinterlace: false,
+                level: None,
+            })
+            .unwrap();
+            let s = m.session("end", "u").unwrap();
+            assert!(m.ensure_job(&s, 0).unwrap());
+            let until = Instant::now() + Duration::from_secs(20);
+            while matches!(
+                lock(&s.job).as_mut().map(|j| j.child.try_wait()),
+                Some(Ok(None))
+            ) {
+                assert!(Instant::now() < until, "the script never ends");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Nobody asked `job_state` yet, as in the gap between the two looks.
+            assert!(m.ensure_job(&s, index).unwrap());
+            assert_eq!(m.job_starts(), starts, "exit {code}, part {index}");
+        }
     }
 }

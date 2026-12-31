@@ -46,7 +46,7 @@ export function planNeedsPlayer(p: Pick<PlanResponse, 'method' | 'streams' | 'ur
 
 /** Every cause that stops this browser, without the switch: `transcoding_off` and `transcoding_not_allowed` say why the server does not help. */
 export function unsupportedCauses(reasons: string[]): UnsupportedReason[] {
-  const map: Record<string, UnsupportedReason> = { video_codec_unsupported: 'video', hdr_unsupported: 'hdr', resolution_too_high: 'resolution', audio_codec_unsupported: 'audio', container_unsupported: 'container' };
+  const map: Record<string, UnsupportedReason> = { video_codec_unsupported: 'video', hdr_unsupported: 'hdr', dolby_vision_unconvertible: 'hdr', resolution_too_high: 'resolution', audio_codec_unsupported: 'audio', container_unsupported: 'container' };
   return [...new Set(reasons.map((r) => map[r]).filter((x): x is UnsupportedReason => !!x))];
 }
 
@@ -57,6 +57,7 @@ export function unsupportedReason(reasons: string[]): UnsupportedReason {
     ['transcoding_not_allowed', 'transcoding_not_allowed'],
     ['video_codec_unsupported', 'video'],
     ['hdr_unsupported', 'hdr'],
+    ['dolby_vision_unconvertible', 'hdr'],
     ['resolution_too_high', 'resolution'],
     ['audio_codec_unsupported', 'audio'],
     ['container_unsupported', 'container']
@@ -233,8 +234,9 @@ export function planLimit(url: string): number | undefined {
 
 /** What the engine gives a converted picture when nobody names a limit (its DEFAULT_VIDEO_BITRATE). */
 const PICTURE_BPS = 8_000_000;
+const SOUND_BPS = 192_000;
 /** The picture's part of a line, in bit/s: a fifth stays free for the peaks, and the sound has its own. */
-const pictureBps = (kbps: number): number => Math.min(PICTURE_BPS, Math.max(500_000, Math.round(kbps * 800) - 192_000));
+const pictureBps = (kbps: number): number => Math.min(PICTURE_BPS, Math.max(500_000, Math.round(kbps * 800) - SOUND_BPS));
 
 /**
  * The HLS address for a plan. With the plan's method the streams the browser takes are copied; without it the
@@ -242,8 +244,9 @@ const pictureBps = (kbps: number): number => Math.min(PICTURE_BPS, Math.max(500_
  * Segments cannot send a header; the session cookie (same origin, GET only) authorizes them, so no token is in the address.
  * `startMs`: where the film begins; the engine starts reading there at once.
  * `maxKbps`: what the line carries (`planLimit`). A converted film keeps to it; the engine would copy an H.264 picture as it is.
+ * `chosen`: a person named that limit, so picture and sound take all of it.
  */
-export function hlsPath(itemId: string, playSessionId: string, fileId: string, audioIndex?: number, method?: string, startMs?: number, maxKbps?: number): string {
+export function hlsPath(itemId: string, playSessionId: string, fileId: string, audioIndex?: number, method?: string, startMs?: number, maxKbps?: number, chosen = false): string {
   const q = new URLSearchParams({ MediaSourceId: fileId, PlaySessionId: playSessionId });
   if (audioIndex !== undefined) q.set('AudioStreamIndex', String(audioIndex));
   const c = hlsCodecs(method);
@@ -251,7 +254,7 @@ export function hlsPath(itemId: string, playSessionId: string, fileId: string, a
   if (c.audio) q.set('AudioCodec', c.audio);
   if (method === 'transcode' && maxKbps) {
     q.set('VideoCodec', 'h264');
-    q.set('VideoBitrate', String(pictureBps(maxKbps)));
+    q.set('VideoBitrate', String(chosen ? maxKbps * 1000 - SOUND_BPS : pictureBps(maxKbps)));
   }
   if (startMs !== undefined) q.set('StartMs', String(Math.max(0, Math.round(startMs))));
   return `videos/${itemId}/master.m3u8?${q}`;

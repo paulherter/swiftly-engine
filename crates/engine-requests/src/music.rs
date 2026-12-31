@@ -23,15 +23,18 @@ mod flags;
 mod handover;
 mod lidarr;
 mod looks;
+mod one_song;
 mod outside;
 mod shelf;
 mod slskd;
 mod songs;
 mod stuck;
+mod types;
 mod usenet;
 mod verify;
 pub use flags::{AlbumPage, ArtistPage, Flagged, FlaggedSearch, RequestRef};
 pub use lidarr::{LidarrInput, LidarrProbe, LidarrProbeInput, LidarrRun, LidarrView};
+pub use outside::ArtistNow;
 pub use slskd::{
     ImportTrigger, QuarantineView, SlskdInput, SlskdProbe, SlskdProbeInput, SlskdRun, SlskdView,
     WantedView,
@@ -86,8 +89,14 @@ pub struct MusicRequests {
     looks_lock: Arc<Mutex<()>>,
     /// Tracks of the usual edition by release group, as MusicBrainz told since the start (`shelf`).
     sizes: Arc<Mutex<HashMap<String, u32>>>,
+    /// Releases whose type was asked for, and who writes the answers down.
+    typed: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    typing: Arc<tokio::sync::Mutex<()>>,
     /// What Lidarr found lately (`outside`).
     found: outside::Found,
+    heard: outside::Heard,
+    /// The songs that came for singles, as saved (`one_song`).
+    songs: Arc<Mutex<Option<one_song::Songs>>>,
 }
 
 /// What a caller asks for.
@@ -160,8 +169,12 @@ impl MusicRequests {
             usenet: None,
             rounds: Arc::default(),
             looks_lock: Arc::default(),
+            songs: Arc::default(),
             sizes: Arc::default(),
+            typed: Arc::default(),
+            typing: Arc::default(),
             found: Arc::default(),
+            heard: Arc::default(),
         }
     }
 

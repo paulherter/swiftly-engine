@@ -367,10 +367,14 @@ async fn songs_for(
                 }
                 flags.library_album_id = flags.library_album_id.filter(|i| open.contains(i));
                 Song {
-                    cover_url: song
-                        .on
-                        .as_ref()
-                        .map(|r| format!("/swiftly/v1/music/cover/release-group/{}", r.mbid)),
+                    // The cover that is known to be there before the one that may be.
+                    cover_url: match (&song.cover, &song.on) {
+                        (Some(r), _) => Some(format!("/swiftly/v1/music/cover/release/{r}")),
+                        (None, Some(on)) => {
+                            Some(format!("/swiftly/v1/music/cover/release-group/{}", on.mbid))
+                        }
+                        (None, None) => None,
+                    },
                     artists: song
                         .artists
                         .into_iter()

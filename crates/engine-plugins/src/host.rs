@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use engine_domain::{Id, NotifyEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use wasmtime::{
     Caller, Config, Engine, ExternType, Linker, Memory, Module, OptLevel, ResourceLimiter, Store,
     Trap, UpdateDeadline, bail,
@@ -171,6 +172,29 @@ pub struct Job {
     pub on: Arc<AtomicBool>,
 }
 
+/// The place of a running plugin among those that compute. While it waits for an answer from the net
+/// it lends the place to the next one.
+pub struct Turn {
+    pub computing: Arc<Semaphore>,
+    /// How many may wait like that at a time; each keeps its memory meanwhile.
+    pub waiting: Arc<Semaphore>,
+    pub place: Option<OwnedSemaphorePermit>,
+}
+
+impl Turn {
+    /// `None`: too many wait already, the place stays taken.
+    fn lend(&mut self) -> Option<OwnedSemaphorePermit> {
+        let waits = Arc::clone(&self.waiting).try_acquire_owned().ok()?;
+        self.place = None;
+        Some(waits)
+    }
+
+    fn take_back(&mut self, rt: &tokio::runtime::Handle) {
+        let place = rt.block_on(Arc::clone(&self.computing).acquire_owned());
+        self.place = place.ok();
+    }
+}
+
 #[derive(Debug)]
 pub struct Report {
     /// Own computing, without the waits.
@@ -235,6 +259,7 @@ struct State {
     compute_until: Instant,
     until: Instant,
     waited: Duration,
+    turn: Option<Turn>,
     answer: Vec<u8>,
     calls: u32,
     requests: u32,
@@ -347,6 +372,19 @@ impl Runtime {
         doer: Arc<dyn Doer>,
         rt: tokio::runtime::Handle,
     ) -> Report {
+        self.run_in_turn(module, job, limits, doer, rt, None)
+    }
+
+    /// [`Runtime::run`] for one of several plugins.
+    pub fn run_in_turn(
+        &self,
+        module: &Module,
+        job: Job,
+        limits: Limits,
+        doer: Arc<dyn Doer>,
+        rt: tokio::runtime::Handle,
+        turn: Option<Turn>,
+    ) -> Report {
         let now = Instant::now();
         let body = job.happened.body.to_string();
         let fuel = limits.fuel;
@@ -360,6 +398,7 @@ impl Runtime {
                 compute_until: now + limits.compute,
                 until: now + limits.total,
                 waited: Duration::ZERO,
+                turn,
                 limits,
                 job,
                 doer,
@@ -531,9 +570,16 @@ impl State {
                 }
                 let from = Instant::now();
                 let left = self.until.saturating_duration_since(from);
+                let lent = self.turn.as_mut().and_then(Turn::lend);
                 let sent = self
                     .rt
                     .block_on(self.net.send(&self.job.allowed, request, left));
+                if let (Some(_), Some(turn)) = (&lent, &mut self.turn) {
+                    let answered = Instant::now();
+                    turn.take_back(&self.rt);
+                    // Standing in line is not its own time.
+                    self.until += answered.elapsed();
+                }
                 self.compute_until += from.elapsed();
                 self.waited += from.elapsed();
                 sent.map(|a| json!(a))

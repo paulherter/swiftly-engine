@@ -5,6 +5,7 @@
   import { engineUrl } from '#lib/api/client';
   import { t } from '#lib/i18n';
   import { known } from '#lib/outside-music';
+  import { loading } from '#lib/state/load';
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { OutArtist } from '#lib/state/out-artist.svelte';
@@ -39,9 +40,9 @@
   <ArtistDetail title={name} {url} {wide} facts={[out.artist?.disambiguation, t('Nicht auf deinem Server')].filter(Boolean).join(' · ')}>
     {#snippet ask()}{#if out.open || out.stand}<Ask kind="artist" mbid={id} title={name} request={out.stand} row={out.row} count={out.open} partial={out.partial} changed={out.took} look={out.look} />{/if}{/snippet}
     <ArtistRows {out} mbid={id} />
-    {#if out.view.kind === 'ready'}
+    {#if out.view.kind === 'ready' && (out.albums.length || !out.partial)}
       {#if !out.albums.length}<p class="wquiet">{t('Zu diesem Künstler sind keine Alben bekannt.')}</p>{/if}
-    {:else}<StateView state={out.view} retry={out.load}>{#snippet skeleton()}<div class="wait">{#each Array(6) as _, i (i)}<span class="s-sk s-c"></span>{/each}</div>{/snippet}</StateView>{/if}
+    {:else}<StateView state={out.view.kind === 'ready' ? loading : out.view} retry={out.load}>{#snippet skeleton()}<div class="wait">{#each Array(6) as _, i (i)}<span class="s-sk s-c"></span>{/each}</div>{/snippet}</StateView>{/if}
   </ArtistDetail>
 {/if}
 

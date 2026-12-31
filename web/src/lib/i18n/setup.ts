@@ -66,7 +66,7 @@ export const setupEn: Record<string, string> = {
   'Unter dieser Adresse läuft kein Seerr.': 'No Seerr runs at this address.',
   Verbunden: 'Connected',
   'Verlauf und Favoriten': 'History and favorites',
-  'Video umwandeln': 'Convert video',
+  'Live-Transcoding': 'Live transcoding',
   'Deine Mediatheken': 'Your libraries',
   'Mediatheken übernehmen': 'Take over libraries',
   'Ohne Mediatheken weiter': 'Go on without libraries',

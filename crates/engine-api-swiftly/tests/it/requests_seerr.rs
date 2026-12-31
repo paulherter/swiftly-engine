@@ -33,10 +33,15 @@ fn movie(us: &str) -> Value {
 }
 
 async fn fake(State(seen): State<Seen>, req: AxReq) -> Response {
-    let (parts, _) = req.into_parts();
+    let (parts, body) = req.into_parts();
     let (m, p) = (parts.method.to_string(), parts.uri.path().to_owned());
     let wide = parts.uri.query().is_some_and(|q| q.contains("take=100"));
     seen.lock().unwrap().push((m.clone(), p.clone()));
+    if m == "POST" && p == "/api/v1/request" {
+        let b = body.collect().await.unwrap().to_bytes();
+        let b = String::from_utf8(b.to_vec()).unwrap();
+        seen.lock().unwrap().push(("BODY".into(), b));
+    }
     let j = |s: StatusCode, v: Value| (s, axum::Json(v)).into_response();
     let request = json!({"id": 7, "status": 1, "type": "movie", "is4k": false,
         "createdAt": "2026-12-02T10:00:00.000Z", "updatedAt": "2026-12-02T10:00:00.000Z",
@@ -54,6 +59,14 @@ async fn fake(State(seen): State<Seen>, req: AxReq) -> Response {
             m["mediaInfo"] = json!({"status": 3});
             j(StatusCode::OK, m)
         }
+        // Its own switch: only whole shows.
+        ("GET", "/api/v1/settings/public") => {
+            j(StatusCode::OK, json!({"partialRequestsEnabled": false}))
+        }
+        ("GET", "/api/v1/tv/1396") => j(
+            StatusCode::OK,
+            json!({"name": "Some Show", "seasons": [{"seasonNumber": 1, "episodeCount": 3}, {"seasonNumber": 2, "episodeCount": 3}]}),
+        ),
         ("GET", "/api/v1/movie/680") => j(StatusCode::OK, movie("R")),
         ("POST", "/api/v1/request") => j(StatusCode::CREATED, request),
         ("GET", "/api/v1/request") if wide => {
@@ -244,6 +257,24 @@ async fn a_state_filter_fills_the_page_and_every_request_route_goes_to_seerr() {
         (StatusCode::OK, json!("Some Film"))
     );
     assert_eq!(v["request"]["state"], "processing");
+}
+
+#[tokio::test]
+async fn a_seerr_that_takes_whole_shows_only_gets_whole_shows() {
+    let (w, app, seen) = rig().await;
+    let alice = w.login("alice").await;
+    let (s, v) = send(&app, Method::GET, "/discover/tv/1396", &alice, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["options"]["partialSeasons"], false, "{v}");
+    for seasons in [json!([2]), Value::Null] {
+        let body = json!({"kind": "tv", "tmdbId": 1396, "seasons": seasons});
+        let (s, v) = send(&app, Method::POST, "/requests", &alice, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let sent = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(sent.0, "BODY");
+        let sent: Value = serde_json::from_str(&sent.1).unwrap();
+        assert_eq!(sent["seasons"], "all");
+    }
 }
 
 /// The library is this server's, whoever holds the requests.

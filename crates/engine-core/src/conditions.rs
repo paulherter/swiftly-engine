@@ -4,9 +4,107 @@
 //! documented behaviour: an unknown value passes unless the condition `IsRequired`; a failed
 //! condition maps to a `TranscodeReason`.
 
+use engine_domain::{FileKind, StreamKind};
 use serde_json::Value;
 
+use crate::library::SourceView;
 use crate::transcode::key;
+
+// ---- What a source weighs, for a limit in bit/s ----
+
+/// The rate of a file and how the server knows it. One rule for every decider: the probe's number;
+/// where that is missing or cannot be true, size over duration; else unknown, with what such a file
+/// usually weighs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rate {
+    Known(u64),
+    Estimated(u64),
+    Unknown { typical: u64 },
+}
+
+impl Rate {
+    /// The number to go by; `None` when it is only a guess.
+    pub fn bps(self) -> Option<u64> {
+        match self {
+            Rate::Known(b) | Rate::Estimated(b) => Some(b),
+            Rate::Unknown { .. } => None,
+        }
+    }
+
+    /// Does the file count as too heavy for `max`? A limit of 0 is none.
+    pub fn over(self, max: u64) -> bool {
+        let (Rate::Known(b) | Rate::Estimated(b) | Rate::Unknown { typical: b }) = self;
+        max > 0 && b > max
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Rate::Known(_) => "known",
+            Rate::Estimated(_) => "estimated",
+            Rate::Unknown { .. } => "unknown",
+        }
+    }
+}
+
+/// What a picture of this size usually weighs at most. Films are wider than high, so the width
+/// counts too; no size at all counts as 2160p.
+fn typical_picture(width: Option<u32>, height: Option<u32>) -> u64 {
+    let lines = height
+        .into_iter()
+        .chain(width.map(|w| w / 16 * 9))
+        .max()
+        .filter(|l| *l > 0);
+    match lines {
+        // Coded sizes are a little over the name (1088, 736).
+        Some(..=600) => 4_000_000,
+        Some(..=740) => 8_000_000,
+        Some(..=1100) => 20_000_000,
+        _ => 60_000_000,
+    }
+}
+
+/// What sound usually weighs at most, by codec.
+fn typical_sound(codec: Option<&str>) -> u64 {
+    match codec {
+        Some("mp3" | "aac" | "opus" | "vorbis" | "wmav1" | "wmav2") => 320_000,
+        _ => 1_500_000,
+    }
+}
+
+/// The rate of a source; `None` for what is neither film nor sound (a book has no rate).
+pub fn rate_of(src: &SourceView) -> Option<Rate> {
+    let sound = match src.file.kind {
+        FileKind::Video => false,
+        FileKind::Audio => true,
+        _ => return None,
+    };
+    let info = src.info.as_ref();
+    // A cue sheet track has the length of its slice and the size of the whole album.
+    let estimate = info
+        .filter(|_| src.cue.is_none())
+        .and_then(|i| u64::try_from(i.duration_ms?).ok())
+        .filter(|ms| *ms >= 1000)
+        .and_then(|ms| u64::try_from(u128::from(src.file.size) * 8000 / u128::from(ms)).ok())
+        // Less than any film or song has: the size or the duration is wrong.
+        .filter(|b| *b >= if sound { 6_000 } else { 32_000 });
+    let stored = info
+        .and_then(|i| u64::try_from(i.bitrate?).ok())
+        .filter(|b| *b > 0 && estimate.is_none_or(|e| *b >= e / 2));
+    let first = |k| info.and_then(|i| i.streams.iter().find(|s| s.kind == Some(k)));
+    Some(match (stored, estimate) {
+        (Some(b), _) => Rate::Known(b),
+        (None, Some(b)) => Rate::Estimated(b),
+        (None, None) if sound => Rate::Unknown {
+            typical: typical_sound(first(StreamKind::Audio).and_then(|s| s.codec.as_deref())),
+        },
+        (None, None) => {
+            let v = first(StreamKind::Video);
+            Rate::Unknown {
+                typical: typical_picture(v.and_then(|v| v.width), v.and_then(|v| v.height)),
+            }
+        }
+    })
+}
 
 // ---- TranscodeReason bits (names as Jellyfin sends them in `TranscodeReasons=`) ----
 

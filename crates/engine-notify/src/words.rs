@@ -29,6 +29,45 @@ pub struct Words {
     pub sub: String,
 }
 
+/// `2027-03-04` → `4. März 2027`, `March 4, 2027`: as the web interface writes a day.
+fn long_day(iso: &str, lang: Lang) -> Option<String> {
+    const DE: [&str; 12] = [
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    ];
+    const EN: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let mut parts = iso.splitn(3, '-').map(|p| p.parse::<usize>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let of = |names: [&'static str; 12]| names.get(m.checked_sub(1)?).copied();
+    Some(match lang {
+        Lang::De => format!("{d}. {} {y}", of(DE)?),
+        Lang::En => format!("{} {d}, {y}", of(EN)?),
+    })
+}
+
 /// The words of an event with the arguments of its row (`Notice::args`).
 pub fn words(event: NotifyEvent, args: &Value, lang: Lang) -> Words {
     use NotifyEvent as E;
@@ -49,7 +88,12 @@ pub fn words(event: NotifyEvent, args: &Value, lang: Lang) -> Words {
                 format!("„{t}“ ist freigegeben"),
                 format!("“{t}” is approved"),
             ),
-            artist,
+            args["notOut"].as_str().map_or(artist, |d| {
+                long_day(d, lang).map_or_else(
+                    || say("Noch nicht erschienen".into(), "Not out yet".into()),
+                    |day| say(format!("Erscheint am {day}"), format!("Out on {day}")),
+                )
+            }),
         ),
         E::RequestAvailable | E::MusicRequestAvailable => (
             say(format!("„{t}“ ist jetzt da"), format!("“{t}” is here now")),

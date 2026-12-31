@@ -8,8 +8,8 @@ const quoted = (s: string) => /"((?:\\.|[^"\\])*)"/.exec(s)?.[1]?.replace(/\\(.)
 /** What an administrator changed, by the word the server files it under. */
 const AREAS: Record<string, () => string> = {
   requests: () => t('Anfragen'),
-  transcoding: () => t('Umwandeln'),
-  optimized: () => t('Umwandeln'),
+  transcoding: () => t('Transcoding'),
+  optimized: () => t('Kleinere Kopien'),
   stats: () => t('Verlauf'),
   backup: () => t('Sicherungen'),
   'notice-relay': () => t('Mitteilungen aufs Handy'),

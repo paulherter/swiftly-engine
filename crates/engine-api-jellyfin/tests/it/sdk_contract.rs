@@ -60,6 +60,8 @@ async fn answers_carry_every_field_the_kotlin_sdk_requires() {
     require(&public, "System/Info/Public", &[]);
     let info = ok(&w, &t, "/System/Info").await;
     require(&info, "System/Info", sdk::SYSTEM_INFO);
+    // Jellyfin Web walks through it and leaves its playback settings half filled without it.
+    assert!(info["CastReceiverApplications"].is_array());
 
     // Items: a movie, an episode, a page of both, with the fields apps ask for.
     let fields = "Fields=MediaSources,MediaStreams,Chapters,People,Overview,Genres,Studios,Path";

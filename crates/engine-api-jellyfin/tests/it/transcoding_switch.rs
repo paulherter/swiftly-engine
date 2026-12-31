@@ -371,3 +371,73 @@ async fn the_persons_language_is_converted_but_never_costs_the_film() {
     let v = playback_info(&w, &token, ask(None)).await;
     assert!(direct(&v) && sound(&v) == 1, "{v}");
 }
+
+/// Every answer leaves a line for the admin: how the film plays, what was asked and why.
+#[tokio::test]
+async fn the_admin_sees_how_each_film_was_decided_and_why() {
+    let w = world_with(|c| c.with_transcoder(manager("why")));
+    let token = w.login("alice").await;
+    let uid = w.alice.to_string();
+    crate::rights::set(&w, w.bob, |p| p.is_administrator = true);
+    let bob = w.login("bob").await;
+    let admin = w.core.authenticate(&bob, None).unwrap();
+    let list = || w.core.transcoding_view(&admin).unwrap().decisions;
+    // The film is H.264 with 8 Mbit/s; this app takes it as it is.
+    let ask = |limit: Option<i64>, convert: bool| {
+        let mut p = profile(&uid, "h264", "eac3");
+        p["DeviceProfile"]["DirectPlayProfiles"][0]["Container"] = json!("matroska");
+        p["MaxStreamingBitrate"] = json!(limit);
+        p["EnableTranscoding"] = json!(convert);
+        p
+    };
+    let table = [
+        (Some(20_000_000), true, "original", vec!["fits_limit"]),
+        (None, true, "original", vec!["no_limit"]),
+        (
+            Some(4_000_000),
+            true,
+            "picture_converted",
+            vec!["bitrate_too_high"],
+        ),
+        (
+            Some(4_000_000),
+            false,
+            "refused",
+            vec!["bitrate_too_high", "app_refuses_transcoding"],
+        ),
+    ];
+    for (n, (limit, convert, method, why)) in table.into_iter().enumerate() {
+        playback_info(&w, &token, ask(limit, convert)).await;
+        // The same question again is the same line.
+        playback_info(&w, &token, ask(limit, convert)).await;
+        let all = list();
+        assert_eq!(all.len(), n + 1);
+        let d = &all[0];
+        assert_eq!((d.method, &d.reasons), (method, &why), "{limit:?}");
+        assert_eq!(d.limit_asked, limit.map(|l| l as u64));
+        assert_eq!((d.bitrate, d.bitrate_source), (Some(8_000_000), "known"));
+        assert_eq!((d.user.as_str(), d.api), ("alice", "jellyfin"));
+        assert!(d.title.is_some() && !d.app.is_empty());
+        assert!(d.conversion_on && d.may_convert && !d.original_taken);
+    }
+    // Told that nothing works, it fetches the file all the same: noted, not blocked.
+    let alice = w.core.authenticate(&token, None).unwrap();
+    let uri = format!("/Videos/{}/stream?static=true", w.movie);
+    let r = w.send(get(&uri).token(&token)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(list()[0].original_taken);
+
+    set_switch(&w, false);
+    playback_info(&w, &token, ask(Some(4_000_000), true)).await;
+    let d = list().remove(0);
+    assert_eq!(d.reasons, ["bitrate_too_high", "transcoding_off"]);
+    assert!(!d.conversion_on);
+    // A client that says nothing about itself keeps the file, and the list says that.
+    let body = json!({"UserId": uid, "MaxStreamingBitrate": 4_000_000});
+    playback_info(&w, &token, body).await;
+    let d = list().remove(0);
+    assert_eq!(d.method, "original");
+    assert!(d.reasons.contains(&"no_device_profile"), "{:?}", d.reasons);
+    // Only an administrator reads it.
+    assert!(w.core.transcoding_view(&alice).is_err());
+}

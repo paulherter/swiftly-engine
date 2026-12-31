@@ -243,10 +243,12 @@ fn finish(n: &mut Nfo, path: &[String], v: &str, uid: Option<&str>, actor: &mut 
         "outline" if n.outline.is_none() => n.outline = some(&v),
         "tagline" => n.tagline = some(&v),
         "runtime" => n.runtime_min = v.parse().ok().filter(|m| *m > 0 && *m < 10_000),
-        "mpaa" | "certification" => n.mpaa = some(&v),
+        // Many programs write both tags and leave one empty.
+        "mpaa" | "certification" if !v.is_empty() => n.mpaa = some(&v),
         "rating" | "ratings/rating/value" => {
             if n.rating.is_none() {
                 n.rating = v
+                    .replace(',', ".")
                     .parse::<f64>()
                     .ok()
                     .filter(|r| (0.0..=10.0).contains(r) && *r > 0.0)

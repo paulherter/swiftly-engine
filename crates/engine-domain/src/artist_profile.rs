@@ -36,19 +36,30 @@ pub struct OverviewCredit {
     pub text: String,
 }
 
+fn is_never(at: &i64) -> bool {
+    *at == 0
+}
+
 /// One artist's state in the profile pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistProfileState {
     /// Unix ms of the last look; a look without a find is repeated after a day.
     #[serde(default)]
     pub at: i64,
-    /// A picture was filled once: never again, so a picture the owner removed stays removed.
+    /// A picture was filled once: an empty place is never filled again, so a picture the owner removed
+    /// stays removed. The one that was filled is looked at again, see `picture_at`.
     #[serde(default)]
     pub picture_done: bool,
     #[serde(default)]
     pub overview_done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<PictureCredit>,
+    /// Unix ms somebody last looked whether there is a newer picture than the filled one; 0 is never.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub picture_at: i64,
+    /// The artist's Wikidata id, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wikidata: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<OverviewCredit>,
 }

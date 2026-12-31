@@ -10,7 +10,7 @@ describe('hidden features', () => {
     features.set(['livetv', 'scrobbling', 'books']);
     expect(features.on('scrobbling')).toBe(true);
     expect(features.on('books')).toBe(true);
-    expect(features.on('optimized-versions')).toBe(false);
+    expect(features.on('hooks')).toBe(false);
     features.set([]);
   });
 });

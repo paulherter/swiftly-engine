@@ -44,7 +44,8 @@ impl DiscoverSource for Tmdb {
                     poster: Some("/p.jpg".into()),
                     overview: None,
                     rating: None,
-                    release_date: None,
+                    // The titles 777 are not out yet: the film, and season 2 of the show.
+                    release_date: (id == 777).then(|| "2026-03-04".into()),
                 },
                 tvdb_id: (kind == RequestKind::Tv).then_some(77),
                 anime: false,
@@ -55,9 +56,9 @@ impl DiscoverSource for Tmdb {
                     .into_iter()
                     .map(|number| SeasonInfo {
                         number,
-                        episodes: 4,
+                        episodes: if id == 777 && number == 2 { 0 } else { 4 },
                         total: 4,
-                        air_date: None,
+                        air_date: (id == 777 && number == 2).then(|| "2026-04-05".into()),
                     })
                     .collect(),
             })
@@ -457,6 +458,56 @@ async fn the_show_switches_are_admin_only_and_the_server_enforces_them() {
         .map(|s| s["season"].as_u64().unwrap())
         .collect();
     assert_eq!(n, [0, 1, 2]);
+    // What the watchlist asks for follows it as well.
+    let bob = w.login("bob").await;
+    let v = w
+        .send(call(Method::PUT, "/requests/watchlist/tv/556", &bob, None))
+        .await
+        .json();
+    assert_eq!(
+        v["auto"]["request"]["seasons"].as_array().unwrap().len(),
+        3,
+        "{v}"
+    );
+}
+
+/// What is not out yet says so with its day, wherever the request is shown.
+#[tokio::test]
+async fn a_request_says_that_its_title_is_not_out_yet() {
+    let (w, _svc) = rig();
+    let alice = w.login("alice").await;
+    let ask = |body: Value| call(Method::POST, "/requests", &alice, Some(body));
+    let film = w
+        .send(ask(json!({"kind": "movie", "tmdbId": 777})))
+        .await
+        .json();
+    assert_eq!(film["notOut"], json!({"on": "2026-03-04"}), "{film}");
+    let show = w
+        .send(ask(json!({"kind": "tv", "tmdbId": 777, "seasons": [2]})))
+        .await
+        .json();
+    assert_eq!(show["notOut"], json!({"on": "2026-04-05"}), "{show}");
+    assert_eq!(show["seasons"][0]["notOut"], json!({"on": "2026-04-05"}));
+    // In the list, and beside the title.
+    let mine = w.send(get("/requests?mine=true").token(&alice)).await;
+    let mine = mine.json();
+    for r in mine["requests"].as_array().unwrap() {
+        assert!(r["notOut"]["on"].is_string(), "{r}");
+    }
+    let d = w.send(get("/discover/tv/777").token(&alice)).await.json();
+    assert_eq!(d["request"]["notOut"], json!({"on": "2026-04-05"}));
+    // With a season that is out only that other one says it.
+    let more = w
+        .send(ask(json!({"kind": "tv", "tmdbId": 777, "seasons": [1]})))
+        .await
+        .json();
+    assert!(more["notOut"].is_null(), "{more}");
+    assert!(more["seasons"][0]["notOut"].is_null(), "{more}");
+    let old = w
+        .send(ask(json!({"kind": "movie", "tmdbId": 603})))
+        .await
+        .json();
+    assert!(old["notOut"].is_null(), "{old}");
 }
 
 /// A library somebody may not open says nothing of what is in it: the title reads as one that is not here. Asking for it ends

@@ -84,6 +84,8 @@ pub struct RequestExtra {
     pub error: Option<String>,
     /// The watchlist made this request (an auto-request, Seerr `MEDIA_AUTO_REQUESTED`).
     pub from_watchlist: bool,
+    /// It is not out yet; the day (`yyyy-mm-dd`), empty while nobody knows it.
+    pub not_out: Option<String>,
 }
 
 /// The facts of an issue event.

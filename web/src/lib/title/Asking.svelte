@@ -14,7 +14,7 @@
   import type { Known } from './outside';
   import Sign from '../parts/Sign.svelte';
   import { toast } from '../parts/toast';
-  import { askError, askNow, canWithdraw, foundNothing, isOpen, keepNote, keptText, mayAsk, removeNote, requestWords, saysItself, seasonPicks, seasonStanding, seasonState, stateLabel, withdrawNote } from '../requests';
+  import { aheadOf, askError, askNow, canWithdraw, foundNothing, isAhead, isOpen, keepNote, keptText, mayAsk, outWord, removeNote, requestWords, saysItself, seasonPicks, seasonStanding, seasonState, stateLabel, wholeOnly, withdrawNote } from '../requests';
   import { features } from '../state/features.svelte';
   import { session } from '../state/session.svelte';
   import AskedBy from './AskedBy.svelte';
@@ -66,15 +66,17 @@
   );
   const dead = $derived(stage === 'declined' || stage === 'failed');
   const kept = $derived(d.onWatchlist ?? c.onWatchlist ?? false);
-  const extra = $derived(!!r && !!stage && (manage || (mine && r.state === 'pending')));
+  const extra = $derived(!!r && !!stage && (manage || (mine && r.state === 'pending' && !(tv && wholeOnly(d)))));
   /** One's own request goes with one press; for who manages requests it stands in the menu. */
   const back = $derived(!!r && !!stage && mine && canWithdraw(r) && !manage);
   /** Kept for later, as long as nobody asked for it. */
   const keeps = $derived(head && !bare && (kept || (!stage && !there)) && !no);
   const menu = $derived((extra && !!r) || beside.length > 0);
   const deeds = $derived((stage === 'pending' && !!r && manage) || keeps || back || menu);
-  const standing = $derived(stage ? seasonStanding(stage, r, head || season === undefined) : null);
-  const waits = $derived(standing ? stateLabel(standing).text : '');
+  /** Not out yet: the day stands above or below, whoever asked for it or not. */
+  const ahead = $derived(aheadOf(d, r, season));
+  const standing = $derived(stage ? seasonStanding(stage, r, head || season === undefined, ahead) : null);
+  const waits = $derived(standing ? (isAhead(standing) ? t('Angefragt') : stateLabel(standing).text) : '');
 
   async function again() {
     busy = true;
@@ -208,6 +210,7 @@
     {#if menu}<button type="button" class="s-col-btn s-press" aria-haspopup="menu" onclick={(e) => more(e.currentTarget, extra ? r : null)}><Sign n="dots" /><span>{t('Mehr')}</span></button>{/if}
   </div>
 {/if}
+{#if !head && ahead}<p class="by">{outWord(ahead)}</p>{/if}
 {#if !head && r && stage && requestWords(r, session.user).length}<p class="by"><AskedBy request={r} /></p>{/if}
 
 {#if sheet === 'ask'}<RequestSheet card={c} detail={d} first={season === undefined ? [] : [season]} done={(x) => void took(x, t('Angefragt'))} late={() => void reload()} close={() => (sheet = '')} />{/if}

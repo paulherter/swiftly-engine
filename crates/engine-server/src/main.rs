@@ -241,6 +241,7 @@ fn run(notes: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let hw_cache = cfg.cache_dir.clone();
     let code = rt.block_on(async move {
         // One listener for the whole life of the server, so that no stop falls between two.
         let mut stop = match serve::StopSignal::listen() {
@@ -277,6 +278,7 @@ fn run(notes: Vec<String>) -> ExitCode {
         });
         let max_connections = cfg.max_connections;
         let port = cfg.port;
+        let cache_dir = cfg.cache_dir.clone();
         let boot_task = tokio::task::spawn_blocking(move || {
             let app = boot(&cfg, default_scanner());
             let _ = ready.set(app.router.clone());
@@ -305,6 +307,9 @@ fn run(notes: Vec<String>) -> ExitCode {
         let Some(app) = app else {
             // Stopped while still starting: nothing is half-written (migrations are transactions).
             tracing::info!("shutting down before start-up finished");
+            // The start goes on for a moment: it must not begin the test of the graphics card now, or
+            // the next start takes the cut-off test for a crash.
+            engine_ffmpeg::hw::ending(&cache_dir);
             let _ = stop_tx.send(());
             let _ = server.await;
             return ExitCode::SUCCESS;
@@ -334,6 +339,7 @@ fn run(notes: Vec<String>) -> ExitCode {
         }
         stop.asked().await;
         tracing::info!("shutting down");
+        engine_ffmpeg::hw::ending(&cache_dir);
         let _ = stop_tx.send(());
         // An open socket or stream must not hold the drain forever: `docker stop` kills after 10 s,
         // and a killed engine never checkpoints or closes its database.
@@ -347,6 +353,8 @@ fn run(notes: Vec<String>) -> ExitCode {
         app.hand_over();
         ExitCode::SUCCESS
     });
+    // Every other way out of here, too, before the threads of a running card test are cut off.
+    engine_ffmpeg::hw::ending(&hw_cache);
     rt.shutdown_timeout(Duration::from_secs(5));
     code
 }

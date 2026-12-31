@@ -56,7 +56,7 @@ list, no texts). Use it for the "server reachable" check only.
 
 ```json
 {"name":"Swiftly","serverId":"6f2a…","version":"0.9.1","product":"swiftly-engine","apiVersion":"1.0",
- "features":["play-plan","play-plan-segments","play-plan-trickplay","play-plan-chapters","ladder","bandwidth-test",
+ "features":["play-plan","play-plan-segments","play-plan-trickplay","play-plan-chapters","ladder","transcode-levels","bandwidth-test",
   "quick-connect","invites","notifications","requests","playlists","import","events-socket","sync","livetv",
   "remote-control","unknown-enum-fallback","music-import","music-api","music-pages","openapi"],
  "setupRequired":false,"setupPending":false,"requestsEnabled":true,"requestsSource":"builtin",
@@ -465,6 +465,10 @@ writes; the web's `player/caps.ts` is the reference list).
   subtitle track; 400 when it belongs to another item). `audioIndex`/`subtitleIndex` are the `index` values of
   the detail `streams[]` / the plan's `streams[]`. `maxBitrateKbps`: the measured line; a REMOTE client is
   additionally capped by the user's or server's remote limit.
+- `probe` (optional, default `false`): only asked, for example whether a smaller quality would work. The answer is the
+  same, but the session stays as its last real plan left it and the admin's list does not show it. Needs
+  `playSessionId` (400 without), so it never opens a session. Leave it out of a plan that will be played. A server that
+  does not know it takes it for an ordinary plan.
 - Without `audioIndex` the server picks the sound for the person: the language remembered for the series or
   film (`rememberAudioSelections`), then `audioLanguagePreference` (first main track in it; no commentary, no
   audio description), then the file's default. Leave it out unless the person tapped a track, and play the
@@ -492,7 +496,10 @@ Answer:
 - `method`: `direct_play | direct_stream | remux_audio | transcode | needs_player | unknown`. `reasons[]`:
   `container_unsupported, video_codec_unsupported, audio_codec_unsupported, resolution_too_high,
   bitrate_too_high, hdr_unsupported, no_transcoder, transcoding_off, transcoding_not_allowed, audio_track_selected,
-  subtitle_extraction, subtitle_burn_in, not_probed, unknown`.
+  subtitle_extraction, subtitle_burn_in, not_probed, bitrate_unknown, dolby_vision_unconvertible, unknown`.
+  With a limit (`maxBitrateKbps`) an answer that is not converted although the file is too heavy, or its weight is
+  unknown (`bitrate_unknown`), always names why: `transcoding_off`, `transcoding_not_allowed`, `no_transcoder` or
+  `dolby_vision_unconvertible`.
 - `parts[]` (`{fileId, partNo, durationMs, offsetMs}`): a film in several files (cd1, cd2) in play order; empty
   for every other item. The parts are no versions. `startMs`, `durationMs`, `segments[]`, `chapters[]`,
   `trickplay` and the subtitles of a plan count inside its `fileId`; `userData.positionMs`, `runtimeMs` and every
@@ -505,6 +512,15 @@ Answer:
   transcode `/swiftly/v1/play/{session}/transcode/main.m3u8?…sig=` (HLS); pre-optimized ladder
   `/swiftly/v1/play/{session}/optimized/master.m3u8?sig=` (`optimized: true`, `ladderUrl` when the client's
   `maxBitrateKbps` is inside the ladder, `versions[]` = original + `{height}p` levels).
+- **Changing the quality of a live transcode without a pause** (feature `transcode-levels`): replace `main.m3u8` by `master.m3u8` in the transcode
+  address and keep the query. The answer lists `maxKbps` as the best quality and the steps below it (20000, 8000,
+  4000, 2000, 1000), each with its own `main.m3u8`. All belong to the same play session and are cut at the same
+  places (2 s), so an HLS player moves between them by itself or by hand and never needs a new plan. Reading a
+  playlist changes nothing; the first part of another quality moves the conversion there. Fetch the parts of one
+  quality at a time: two at once make the server start over again and again. Going back to the file as it is needs a
+  new plan without `maxBitrateKbps`.
+- **Choosing another quality with a new plan:** a new play session for the same film from the same device takes the
+  place of the one before, even when that was not stopped. Another device of the same person keeps its own.
 - `message`: a German sentence to show when transcoding is off, this account may not convert or no ffmpeg exists
   (`transcoding_off` / `transcoding_not_allowed` / `no_transcoder`); the plan still carries the best possible `url`.
 - `subtitle`: `{index, delivery: text|bitmap|burned_in|needs_transcode|unsupported|unknown, bitmap}` for the
@@ -664,7 +680,7 @@ Rules of the lossy copy (`static` absent or `false`, `StartTimeTicks` absent or 
   same except for aac: a growing m4a comes in fragments (playable from the start, no cover), the finished one is a
   plain file. So a download that broke off without a length starts again instead of resuming.
 - Server without room or cache: a plain stream (`200`, no length, no caching); for aac then an ADTS stream.
-- Copies share the storage cap of the optimized versions (admin page, default 10 % of the cache disk); the least
+- Copies share the storage cap of the smaller copies (admin page, default 10 % of the cache disk); the least
   recently downloaded copy goes first. A replaced track makes its copies anew. No setting of its own.
 - A file that already is what the client lists is sent as it is: its `Container` (with a codec as `m4a|aac`) and
   `MaxStreamingBitrate`, `MaxAudioChannels` and `MaxAudioSampleRate` count, not `AudioCodec`, as in Jellyfin (Direct Play, same answer as the original but inline). `static=true` always sends the original.

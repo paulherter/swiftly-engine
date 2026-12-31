@@ -32,12 +32,12 @@ answer on UDP 7359.
 A new server never converts video unless you turn it on. Files a client can play as they are, or with only the sound
 converted, play normally: sound (music, offline copies, the sound of a film) is converted for everyone who may convert,
 whatever the switch says. When a video needs conversion, the app is told why and an admin sees where to switch it on. Servers
-that already had libraries keep it on. Turn it on in Settings > Convert; the hardware test is on the same page.
+that already had libraries keep it on. Turn it on in Settings > Transcoding; the hardware test is on the same page.
 
 ## Does it need a graphics chip?
 
 No. Intel Quick Sync, AMD VAAPI and NVIDIA (not yet tested on real hardware) speed up conversion, scrub previews and
-optimized versions. Without one the processor does the work, slower. Setup per chip and how to check it: [HARDWARE.md](HARDWARE.md).
+smaller copies. Without one the processor does the work, slower. Setup per chip and how to check it: [HARDWARE.md](HARDWARE.md).
 
 ## Which formats play?
 
@@ -172,7 +172,7 @@ the saved passwords are deleted, and apps that send only the check value then wo
 ## Where are scrobbling and the other extras?
 
 The beta hides what most people do not need, so there are fewer switches that can go wrong:
-scrobbling, optimized versions, channel packs, request override rules and the automatic request, incoming webhooks and
+scrobbling, channel packs, request override rules and the automatic request, incoming webhooks and
 scheduled calls, and fixed limits for video conversion. Their code is still there. A server that already used one of them keeps it.
 Request rules that came over in a move from Seerr work at once, but their page shows up only with the switch.
 To bring all of them back, an administrator switches on Settings > System > Hidden features

@@ -8,9 +8,9 @@ import { dayTime, span } from './when';
 
 const GROUPS: [string, () => string][] = [['library', () => t('Mediatheken')], ['media', () => t('Medien')], ['maintenance', () => t('Wartung')]];
 const groupOf = (x: AdminTask) => (GROUPS.some(([k]) => k === x.categoryKey) ? x.categoryKey : 'maintenance');
-/** The jobs under their headings. The one for optimized versions is there with its feature. */
-export const taskGroups = (l: AdminTask[], optimized: boolean): [string, AdminTask[]][] =>
-  GROUPS.map(([k, title]): [string, AdminTask[]] => [title(), l.filter((x) => groupOf(x) === k && (optimized || x.key !== 'optimize'))]).filter(([, items]) => items.length > 0);
+/** The jobs under their headings. */
+export const taskGroups = (l: AdminTask[]): [string, AdminTask[]][] =>
+  GROUPS.map(([k, title]): [string, AdminTask[]] => [title(), l.filter((x) => groupOf(x) === k)]).filter(([, items]) => items.length > 0);
 
 /** The server names its jobs in German; English is looked up by key. */
 export const taskName = (x: Pick<AdminTask, 'key' | 'name'>): string => (lang === 'en' ? (taskTextEn[x.key]?.name ?? x.name) : x.name);

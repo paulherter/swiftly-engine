@@ -78,9 +78,14 @@ impl Drop for MediaJobs {
     }
 }
 
-/// `SWIFTLY_TRICKPLAY=0`, `SWIFTLY_SEGMENTS=0` and `SWIFTLY_KEYFRAMES=0` switch a job off; both are on by default.
+/// `SWIFTLY_TRICKPLAY`, `SWIFTLY_SEGMENTS`, `SWIFTLY_SUBTITLES`, `SWIFTLY_KEYFRAMES` and
+/// `SWIFTLY_CHAPTER_IMAGES` switch a job off with any word for no; all are on by default.
 pub fn enabled(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| v != "0")
+    is_on(std::env::var(name).ok().as_deref())
+}
+
+fn is_on(said: Option<&str>) -> bool {
+    said.and_then(crate::config::yes_or_no) != Some(false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -112,6 +117,7 @@ pub fn start(
         chapter_images: enabled("SWIFTLY_CHAPTER_IMAGES"),
         chapter_todo: Mutex::default(),
         indexed: Mutex::default(),
+        real_roots: Mutex::default(),
         low_io: which("ionice"),
         opt,
         tasks,
@@ -204,6 +210,8 @@ struct Worker {
     chapter_todo: Mutex<Vec<(Id, Id)>>,
     /// Files whose keyframe index is known to exist (id, mtime): the pass does not stat them again.
     indexed: Mutex<std::collections::HashSet<(Id, i64)>>,
+    /// Library folders and where they really are.
+    real_roots: Mutex<std::collections::HashMap<PathBuf, PathBuf>>,
     low_io: bool,
     /// Optimized versions (OPT-1); `None` in tests that run without a core.
     opt: Option<Arc<crate::optimize::Optimizer>>,
@@ -284,6 +292,7 @@ impl Worker {
             stop: Arc::clone(&self.stop),
             chapter_todo: Mutex::default(),
             indexed: Mutex::default(),
+            real_roots: Mutex::default(),
             opt: self.opt.clone(),
             tasks: self.tasks.clone(),
             gate: Arc::clone(&self.gate),
@@ -947,7 +956,42 @@ impl Worker {
             || trickplay::is_marked_failed(&dir, f.size, f.mtime_ns, now_ms())
     }
 
-    /// The keyframe index of a file exists in the cache (a stat per file, remembered).
+    /// Where a file lies by the database, and the folder of its library. Nothing is opened.
+    fn listed_path(&self, f: &FileRow) -> Result<(PathBuf, Vec<PathBuf>, PathBuf), EngineError> {
+        use engine_domain::{DirRepo, LibraryRepo};
+        let dir = DirRepo::get(&self.store, f.dir_id)?.ok_or(EngineError::NotFound)?;
+        let lib = LibraryRepo::get(&self.store, dir.library)?;
+        let (path, roots) = (dir.path.join(&f.name), lib.roots);
+        let root = roots.iter().find(|r| path.starts_with(r)).unwrap_or(&path);
+        let root = root.clone();
+        Ok((path, roots, root))
+    }
+
+    /// The same path when the folder of the library is reached through a link.
+    fn real_path(&self, path: &Path, root: &Path) -> Option<PathBuf> {
+        let below = path.strip_prefix(root).ok()?;
+        let known = |m: &Mutex<std::collections::HashMap<PathBuf, PathBuf>>| {
+            let m = m.lock().unwrap_or_else(|p| p.into_inner());
+            m.get(root).cloned()
+        };
+        let real = match known(&self.real_roots) {
+            Some(r) => r,
+            None => {
+                let at = root.to_path_buf();
+                let real = self
+                    .drives
+                    .ask(root, move || std::fs::canonicalize(at))?
+                    .ok()?;
+                let mut m = self.real_roots.lock().unwrap_or_else(|p| p.into_inner());
+                m.insert(root.to_path_buf(), real.clone());
+                real
+            }
+        };
+        Some(real.join(below))
+    }
+
+    /// The keyframe index of a file exists in the cache (remembered). An index that is there is found
+    /// by what the database says: a restart does not open every file once to ask.
     fn has_keyframes(&self, f: &FileRow) -> bool {
         let known = |m: &Mutex<std::collections::HashSet<(Id, i64)>>| {
             m.lock()
@@ -957,15 +1001,24 @@ impl Worker {
         if known(&self.indexed) {
             return true;
         }
-        let Ok(path) = self.path_of(f) else {
-            return true;
+        let index = |path: &Path, size, mtime_ns| {
+            engine_ffmpeg::keyframes::cached_index(path, size, mtime_ns, &self.cache).is_some()
         };
-        let Ok(meta) = std::fs::metadata(&path) else {
-            return true;
+        let listed = || {
+            let (path, _, root) = self.listed_path(f).ok()?;
+            let here = index(&path, f.size, f.mtime_ns);
+            Some(here || index(&self.real_path(&path, &root)?, f.size, f.mtime_ns))
         };
-        let have =
-            engine_ffmpeg::keyframes::cached_index(&path, meta.len(), mtime_ns(&meta), &self.cache)
-                .is_some();
+        let opened = || {
+            let path = self.path_of(f).ok()?;
+            let meta = std::fs::metadata(&path).ok()?;
+            Some(index(&path, meta.len(), mtime_ns(&meta)))
+        };
+        let have = listed() == Some(true)
+            || match opened() {
+                Some(have) => have,
+                None => return true,
+            };
         if have {
             self.indexed
                 .lock()
@@ -1000,12 +1053,7 @@ impl Worker {
 
     /// The absolute path of a file row, inside one of its library's roots.
     fn path_of(&self, f: &FileRow) -> Result<PathBuf, EngineError> {
-        use engine_domain::{DirRepo, LibraryRepo};
-        let dir = DirRepo::get(&self.store, f.dir_id)?.ok_or(EngineError::NotFound)?;
-        let lib = LibraryRepo::get(&self.store, dir.library)?;
-        let (path, roots) = (dir.path.join(&f.name), lib.roots);
-        let root = roots.iter().find(|r| path.starts_with(r)).unwrap_or(&path);
-        let root = root.clone();
+        let (path, roots, root) = self.listed_path(f)?;
         let open = move || {
             // Open first, verify the opened handle (no check-then-open window).
             let mut o = engine_core::safefile::open_inside(&path, &roots, None)?;
@@ -1168,14 +1216,14 @@ impl Worker {
         Ok(())
     }
 
-    /// The graphics chip for a file, when the test at start proved that it decodes this video. No
+    /// The graphics chip for a file, when the hardware test proved that it decodes this video. No
     /// test result yet (first start) means the CPU.
     fn gpu_for(&self, info: &Tier1Info) -> Option<trickplay::Gpu> {
         let v = info
             .streams
             .iter()
             .find(|s| s.kind == Some(StreamKind::Video))?;
-        let hw = engine_ffmpeg::cached(&self.ffmpeg, Path::new("/dev/dri"), &self.cache).ok()?;
+        let hw = self.opt.as_ref()?.hw_info()?;
         let ten_bit = v.bit_depth.is_some_and(|b| b > 8);
         trickplay::Gpu::for_source(&hw, v.codec.as_deref()?, ten_bit)
     }
@@ -1517,6 +1565,57 @@ mod tests {
         LibraryOptions, LibraryRepo, NewLibrary,
     };
 
+    #[test]
+    fn a_job_is_switched_off_with_any_word_for_no() {
+        for no in ["0", "false", "False", "off", "no", " 0 "] {
+            assert!(!is_on(Some(no)), "{no}");
+        }
+        for yes in [None, Some("1"), Some("true"), Some("on"), Some("")] {
+            assert!(is_on(yes), "{yes:?}");
+        }
+    }
+
+    /// After a restart the index of a file is found by what the database says of it. The file is not
+    /// opened: here it is gone, and an open would leave the question without an answer.
+    #[test]
+    fn a_restart_finds_the_keyframes_without_opening_the_files() {
+        for linked in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (cache, real) = (d.path().join("cache"), d.path().join("films"));
+            std::fs::create_dir(&real).unwrap();
+            let real = std::fs::canonicalize(&real).unwrap();
+            let root = if linked {
+                let link = d.path().join("link");
+                std::os::unix::fs::symlink(&real, &link).unwrap();
+                link
+            } else {
+                real.clone()
+            };
+            let store =
+                Store::open(&d.path().join("e.db"), engine_db::DbOptions::default()).unwrap();
+            let (_, item) = library_with_movie(&store, &root, "Film");
+            let row = engine_domain::ItemRepo::by_id(&store, item)
+                .unwrap()
+                .unwrap();
+            let f = row.files[0].clone();
+            // Built once, under the name of where the file really lies.
+            let film = real.join("Film.mkv");
+            std::fs::write(&film, "x").unwrap();
+            let probe = script(
+                d.path(),
+                "ffprobe",
+                "echo packet,0.0,K__\necho packet,2.0,K__\necho format,4.0",
+            );
+            engine_ffmpeg::keyframes::keyframe_index(&probe, &film, f.size, f.mtime_ns, &cache)
+                .unwrap();
+            std::fs::remove_file(&film).unwrap();
+            let after_restart = worker(store, cache);
+            assert!(after_restart.has_keyframes(&f));
+            let known = after_restart.indexed.lock().unwrap().clone();
+            assert!(known.contains(&(f.id, f.mtime_ns)), "linked: {linked}");
+        }
+    }
+
     fn worker(store: Store, cache: PathBuf) -> Worker {
         let clock = Arc::new(FakeClock::new(1_800_000_000));
         let gate = Gate::new(
@@ -1538,6 +1637,7 @@ mod tests {
             chapter_images: true,
             chapter_todo: Mutex::default(),
             indexed: Mutex::default(),
+            real_roots: Mutex::default(),
             low_io: false,
             opt: None,
             pause: gate.run_flag(),

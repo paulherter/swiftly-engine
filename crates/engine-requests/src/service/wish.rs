@@ -11,7 +11,7 @@ use engine_domain::requests::{
 use engine_domain::{EngineError, Id, Result};
 
 use super::{
-    Actor, ArrOptions, Request, Requests, SEASON_LOG, arr_invalid, check_choices,
+    Actor, ArrOptions, Request, Requests, SEASON_LOG, WHOLE_SHOWS, arr_invalid, check_choices,
     check_season_numbers, new_id,
 };
 
@@ -394,6 +394,12 @@ impl Requests {
             }
         }
         if let Some(want) = o.seasons {
+            // Whole shows only: the choice may name what was asked for, not less and not more.
+            let same =
+                want.len() == r.seasons.len() && r.seasons.iter().all(|s| want.contains(&s.season));
+            if !same && !self.request_options()?.partial_seasons {
+                return Err(EngineError::invalid("seasons", WHOLE_SHOWS));
+            }
             let numbers = self.resolve_seasons(&r, want).await?;
             r.seasons = self.checked_seasons(&r, numbers)?;
         }

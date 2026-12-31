@@ -69,6 +69,6 @@ update this can take a while, because the database is converted first: show "the
 
 Also:
 
-- Playback: the `reasons` of a play answer (`container_unsupported`, `video_codec_unsupported`, `audio_codec_unsupported`, `resolution_too_high`, `bitrate_too_high`, `hdr_unsupported`, `no_transcoder`, `transcoding_off`, `transcoding_not_allowed`, `audio_track_selected`, `subtitle_extraction`, `subtitle_burn_in`, `not_probed`) each have a sentence in `reason_sentence()` (what an app shows next to the reason). When conversion is off, the answer's `message` already carries the sentence.
+- Playback: the `reasons` of a play answer (`container_unsupported`, `video_codec_unsupported`, `audio_codec_unsupported`, `resolution_too_high`, `bitrate_too_high`, `hdr_unsupported`, `no_transcoder`, `transcoding_off`, `transcoding_not_allowed`, `audio_track_selected`, `subtitle_extraction`, `subtitle_burn_in`, `not_probed`, `bitrate_unknown`, `dolby_vision_unconvertible`) each have a sentence in `reason_sentence()` (what an app shows next to the reason). When conversion is off, the answer's `message` already carries the sentence.
 - `external_failed` names the service in its sentence: Seerr, TMDB (off or silent), MusicBrainz, Radarr, Sonarr, Lidarr, slskd.
 - The Seerr-compatible API (`/api/v1`) keeps Seerr's own English wording on purpose, because Seerr apps read it; its codes map to the rows above.

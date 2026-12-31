@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use std::collections::{HashMap, HashSet};
 
 use engine_domain::music_requests::{
-    AlbumFut, AlbumTrackLine, AlbumTracks, CatalogAnswer, CatalogFut, MusicAlbumDetail,
-    MusicAlbumHit, MusicAlbumInfo, MusicArtistDetail, MusicArtistHit, MusicCatalog,
-    MusicNewRelease, MusicSearchResult, MusicTrackHit, NEW_RELEASE_BATCH, NewReleaseCatalog,
-    ReleasesFut, TrackFacts,
+    AlbumFut, AlbumTrackLine, AlbumTracks, ArtistSoFar, CatalogAnswer, CatalogFut,
+    MusicAlbumDetail, MusicAlbumHit, MusicAlbumInfo, MusicArtistDetail, MusicArtistHit,
+    MusicCatalog, MusicNewRelease, MusicSearchResult, MusicTrackHit, NEW_RELEASE_BATCH,
+    NewReleaseCatalog, ReleasesFut, TrackFacts,
 };
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, ItemRow, Provider, ProviderRef, Result};
+use serde::{Deserialize, Serialize};
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
 use tokio::sync::watch;
 
@@ -28,9 +29,9 @@ pub const MB_HOST: &str = "musicbrainz.org";
 pub const CAA_HOST: &str = "coverartarchive.org";
 const USER_AGENT: &str = concat!("Swiftly-Engine/", env!("CARGO_PKG_VERSION"));
 const MAX_BYTES: usize = 1024 * 1024;
-/// Release groups per MusicBrainz page, and the most an artist page reads (5 pages).
+/// Release groups per MusicBrainz page, and the most that are read of one artist.
 const ARTIST_PAGE: usize = 100;
-const ARTIST_ALBUMS_MAX: usize = 500;
+const ARTIST_ALBUMS_MAX: usize = 1500;
 /// The longest "slow down" wait (seconds) that is waited out once instead of passed on.
 const RETRY_WAIT_MAX: u64 = 2;
 /// A page of 25 releases with every track.
@@ -545,7 +546,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
                 title: a.title,
                 artist: a.artist,
                 artist_mbid: a.artist_mbid,
-                primary_type: None,
+                primary_type: a.primary_type,
                 year: a.year,
                 release_date: None,
             },
@@ -553,37 +554,25 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         }))
     }
 
-    /// An artist with their albums, EPs and singles (newest first, paged, at most 500).
-    pub async fn artist_detail(
+    /// An artist with their albums, EPs and singles, newest first, page by page; `so_far` hears of
+    /// every page but the last. The list names the artist too: their own address is asked only when
+    /// it does not, so an artist whose address fails still has a page.
+    async fn read_artist(
         &self,
         id: &str,
-    ) -> std::result::Result<Option<MusicArtistDetail>, MbError> {
+        so_far: impl Fn(MusicArtistDetail),
+    ) -> std::result::Result<Option<(MusicArtistDetail, Extent)>, MbError> {
         if !is_uuid(id) {
             return Ok(None);
         }
         let id = id.to_ascii_lowercase();
-        let mut url = Url::parse(&format!("https://{MB_HOST}/ws/2/artist/{id}"))
-            .map_err(|_| MbError::Parse)?;
-        url.query_pairs_mut().append_pair("fmt", "json");
-        let a = match self.get_json_patient(url, MAX_BYTES).await {
-            Ok(v) => v,
-            Err(MbError::NotFound) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let artist = MusicArtistHit {
-            mbid: id.clone(),
-            name: non_empty(&a["name"]).ok_or(MbError::Parse)?,
-            disambiguation: non_empty(&a["disambiguation"]),
-            country: non_empty(&a["country"]),
-        };
-        // The whole discography: pages of 100, as many as MusicBrainz counts, at most
-        // ARTIST_ALBUMS_MAX in all.
+        let mut artist: Option<MusicArtistHit> = None;
         let mut albums: Vec<MusicAlbumHit> = Vec::new();
         // An album added while the pages are read moves the rest on: the last one of a page
         // comes again as the first of the next.
         let mut seen = HashSet::new();
         let mut offset = 0usize;
-        loop {
+        let extent = loop {
             let mut url = Url::parse(&format!("https://{MB_HOST}/ws/2/release-group"))
                 .map_err(|_| MbError::Parse)?;
             url.query_pairs_mut()
@@ -596,29 +585,94 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
             let v = match self.get_json_patient(url, MAX_BYTES).await {
                 Ok(v) => v,
                 // A later page that fails keeps what the first pages brought.
-                Err(_) if offset > 0 => break,
+                Err(e) if offset > 0 => {
+                    tracing::info!(error = %e, albums = albums.len(), "only some albums of an artist could be read");
+                    break Extent::Some;
+                }
+                Err(MbError::NotFound) => return Ok(None),
                 Err(e) => return Err(e),
             };
-            let page = v["release-groups"].as_array().map_or(0, Vec::len);
+            let groups = v["release-groups"].as_array();
+            if artist.is_none() {
+                artist = groups.into_iter().flatten().find_map(|g| credited(g, &id));
+            }
             albums.extend(
-                v["release-groups"]
-                    .as_array()
+                groups
                     .into_iter()
                     .flatten()
                     .filter_map(album_hit)
                     .filter(|a| seen.insert(a.mbid.clone())),
             );
+            let page = groups.map_or(0, Vec::len);
             offset += page;
             let count = v["release-group-count"]
                 .as_u64()
                 .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
-            if page == 0 || offset >= count || offset >= ARTIST_ALBUMS_MAX {
-                break;
+            if page == 0 || offset >= count {
+                break Extent::All;
             }
-        }
-        albums.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| a.title.cmp(&b.title)));
-        Ok(Some(MusicArtistDetail { artist, albums }))
+            if offset >= ARTIST_ALBUMS_MAX {
+                break Extent::Most;
+            }
+            if let Some(artist) = &artist {
+                so_far(discography(artist.clone(), albums.clone()));
+            }
+        };
+        let artist = match artist {
+            Some(a) => a,
+            None => match self.artist_facts(&id).await? {
+                Some(a) => a,
+                None => return Ok(None),
+            },
+        };
+        Ok(Some((discography(artist, albums), extent)))
     }
+
+    async fn artist_facts(&self, id: &str) -> std::result::Result<Option<MusicArtistHit>, MbError> {
+        let mut url = Url::parse(&format!("https://{MB_HOST}/ws/2/artist/{id}"))
+            .map_err(|_| MbError::Parse)?;
+        url.query_pairs_mut().append_pair("fmt", "json");
+        match self.get_json_patient(url, MAX_BYTES).await {
+            Ok(v) => artist_of(&v, id).map(Some).ok_or(MbError::Parse),
+            Err(MbError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// How much of a discography a reading brought.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Extent {
+    All,
+    /// As much as is ever read: there is no more to wait for.
+    Most,
+    /// It broke off.
+    Some,
+}
+
+fn artist_of(v: &serde_json::Value, id: &str) -> Option<MusicArtistHit> {
+    Some(MusicArtistHit {
+        mbid: id.to_owned(),
+        name: non_empty(&v["name"])?,
+        disambiguation: non_empty(&v["disambiguation"]),
+        country: non_empty(&v["country"]),
+    })
+}
+
+/// The artist `id` as a release group credits them, by their own name and not the one on the cover.
+fn credited(group: &serde_json::Value, id: &str) -> Option<MusicArtistHit> {
+    let mut credits = group["artist-credit"].as_array()?.iter();
+    let ours = credits.find(|c| {
+        c["artist"]["id"]
+            .as_str()
+            .is_some_and(|i| i.eq_ignore_ascii_case(id))
+    })?;
+    artist_of(&ours["artist"], id)
+}
+
+fn discography(artist: MusicArtistHit, mut albums: Vec<MusicAlbumHit>) -> MusicArtistDetail {
+    albums.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| a.title.cmp(&b.title)));
+    MusicArtistDetail { artist, albums }
 }
 
 /// One release group as a lookup returns it.
@@ -626,6 +680,8 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
 pub struct MbAlbum {
     pub mbid: String,
     pub title: String,
+    /// `Album`, `EP`, `Single`, ...
+    pub primary_type: Option<String>,
     pub year: Option<i32>,
     pub artist: Option<String>,
     pub artist_mbid: Option<String>,
@@ -786,6 +842,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         Ok(Some(MbAlbum {
             mbid: mbid.to_ascii_lowercase(),
             title: non_empty(&v["title"]).ok_or(MbError::Parse)?,
+            primary_type: non_empty(&v["primary-type"]),
             year: year_of(v["first-release-date"].as_str()),
             artist: credit
                 .and_then(|c| non_empty(&c["name"]).or_else(|| non_empty(&c["artist"]["name"]))),
@@ -880,13 +937,126 @@ pub struct MusicSearch<T> {
     cache: Mutex<HashMap<String, (Instant, MusicSearchResult)>>,
     tracks: TtlCache<Vec<MusicTrackHit>>,
     albums: TtlCache<MusicAlbumDetail>,
-    artists: Arc<TtlCache<MusicArtistDetail>>,
+    artists: Arc<Shelf>,
     /// The artists being read right now; whoever wants one of them waits for that reading.
-    reading: Arc<Mutex<HashMap<String, watch::Receiver<ArtistRead>>>>,
+    reading: Arc<Mutex<HashMap<String, watch::Receiver<Reading>>>>,
 }
 
-/// What reading an artist brought; `None` while it goes on.
-type ArtistRead = Option<std::result::Result<Option<MusicArtistDetail>, MbError>>;
+/// A reading of an artist: the albums of the pages so far, and in the end what became of it.
+#[derive(Debug, Clone, Default)]
+struct Reading {
+    so_far: Option<MusicArtistDetail>,
+    end: Option<std::result::Result<Option<(MusicArtistDetail, Extent)>, MbError>>,
+}
+
+/// A discography that was read to the end is good for this long; the old one stands while the new one is read.
+const ARTIST_TTL: u64 = 24 * 3600;
+/// So long an artist is left alone whose reading failed, if MusicBrainz names no time.
+const ARTIST_COOL: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct KeptArtist {
+    /// Unix seconds.
+    at: u64,
+    extent: Extent,
+    detail: MusicArtistDetail,
+}
+
+impl KeptArtist {
+    fn whole(&self) -> bool {
+        self.extent == Extent::All
+    }
+    fn fresh(&self) -> bool {
+        self.extent != Extent::Some
+            && unix_now()
+                .checked_sub(self.at)
+                .is_some_and(|a| a < ARTIST_TTL)
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// The discographies that were read, in memory and, with a folder, also over a restart.
+#[derive(Default)]
+struct Shelf {
+    dir: Option<std::path::PathBuf>,
+    kept: Mutex<HashMap<String, KeptArtist>>,
+    cool: Mutex<HashMap<String, Instant>>,
+}
+
+impl Shelf {
+    async fn get(&self, id: &str) -> Option<KeptArtist> {
+        if let Some(k) = self.held().get(id) {
+            return Some(k.clone());
+        }
+        let path = self.dir.as_ref()?.join(format!("{id}.json"));
+        let k: KeptArtist = tokio::task::spawn_blocking(move || {
+            serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        })
+        .await
+        .ok()??;
+        self.hold(id, &k);
+        Some(k)
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<String, KeptArtist>> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn hold(&self, id: &str, k: &KeptArtist) {
+        let mut m = self.held();
+        if m.len() >= SEARCH_CACHE_MAX {
+            m.clear();
+        }
+        m.insert(id.to_owned(), k.clone());
+    }
+
+    /// Keeps what a reading brought. One that broke off takes nothing away that was known.
+    async fn put(&self, id: &str, mut detail: MusicArtistDetail, extent: Extent) {
+        if extent == Extent::Some
+            && let Some(old) = self.get(id).await
+        {
+            if old.extent != Extent::Some {
+                return;
+            }
+            let new: HashSet<String> = detail.albums.iter().map(|a| a.mbid.clone()).collect();
+            let rest = old.detail.albums.into_iter();
+            detail
+                .albums
+                .extend(rest.filter(|a| !new.contains(&a.mbid)));
+            detail = discography(detail.artist, detail.albums);
+        }
+        let k = KeptArtist {
+            at: unix_now(),
+            extent,
+            detail,
+        };
+        self.hold(id, &k);
+        if let (Some(dir), Ok(bytes)) = (self.dir.clone(), serde_json::to_vec(&k)) {
+            let id = id.to_owned();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::songs::store(&dir, &id, &bytes)).await;
+        }
+    }
+
+    /// How long this artist is still left alone.
+    fn cooling(&self, id: &str) -> Option<Duration> {
+        let c = self.cool.lock().unwrap_or_else(|e| e.into_inner());
+        c.get(id)?.checked_duration_since(Instant::now())
+    }
+
+    fn leave_alone(&self, id: &str, how_long: Duration) {
+        let now = Instant::now();
+        let mut c = self.cool.lock().unwrap_or_else(|e| e.into_inner());
+        c.retain(|_, t| *t > now);
+        c.insert(id.to_owned(), now + how_long);
+    }
+}
 
 /// A small answer cache with the search's lifetime and size cap.
 struct TtlCache<V>(Mutex<HashMap<String, (Instant, V)>>);
@@ -931,9 +1101,19 @@ impl<T: HttpTransport> MusicSearch<T> {
             cache: Mutex::new(HashMap::new()),
             tracks: TtlCache::new(),
             albums: TtlCache::new(),
-            artists: Arc::new(TtlCache::new()),
+            artists: Arc::default(),
             reading: Arc::default(),
         }
+    }
+
+    /// Keeps the discographies in `dir`, so a page is there at once also after a restart.
+    #[must_use]
+    pub fn with_shelf(mut self, dir: std::path::PathBuf) -> Self {
+        self.artists = Arc::new(Shelf {
+            dir: Some(dir),
+            ..Shelf::default()
+        });
+        self
     }
 
     fn cached(&self, key: &str) -> Option<MusicSearchResult> {
@@ -1010,36 +1190,118 @@ impl<T: HttpTransport> MusicSearch<T> {
 }
 
 impl<T: HttpTransport + 'static> MusicSearch<T> {
-    /// An artist with their albums. The reading runs on its own: it is finished and remembered also
-    /// when whoever asked gave up, and nobody starts a second one beside it.
-    async fn artist(&self, id: String) -> std::result::Result<Option<MusicArtistDetail>, MbError> {
-        let mut answer = {
-            let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
-            // A reading that broke off has nobody left who tells: it is started anew.
-            let running = reading.get(&id).filter(|r| r.has_changed().is_ok());
-            if let Some(r) = running {
-                r.clone()
-            } else if let Some(d) = self.artists.get(&id) {
-                return Ok(Some(d));
-            } else {
-                let (tell, answer) = watch::channel(None);
-                reading.insert(id.clone(), answer.clone());
-                let (client, artists) = (Arc::clone(&self.client), Arc::clone(&self.artists));
-                let all = Arc::clone(&self.reading);
-                tokio::spawn(async move {
-                    let r = client.artist_detail(&id).await;
-                    if let Ok(Some(d)) = &r {
-                        artists.put(id.clone(), d);
+    /// The reading of an artist. It runs on its own: it is finished and kept also when whoever asked
+    /// gave up, and nobody starts a second one beside it.
+    fn read(&self, id: &str) -> watch::Receiver<Reading> {
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        // A reading that broke off has nobody left who tells: it is started anew.
+        if let Some(r) = reading.get(id).filter(|r| r.has_changed().is_ok()) {
+            return r.clone();
+        }
+        let (tell, answer) = watch::channel(Reading::default());
+        reading.insert(id.to_owned(), answer.clone());
+        let (client, artists) = (Arc::clone(&self.client), Arc::clone(&self.artists));
+        let (all, id) = (Arc::clone(&self.reading), id.to_owned());
+        tokio::spawn(async move {
+            let r = client
+                .read_artist(&id, |d| tell.send_modify(|r| r.so_far = Some(d)))
+                .await;
+            match &r {
+                Ok(Some((d, extent))) => {
+                    artists.put(&id, d.clone(), *extent).await;
+                    if *extent == Extent::Some {
+                        artists.leave_alone(&id, ARTIST_COOL);
                     }
-                    all.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                    tell.send_replace(Some(r));
-                });
-                answer
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let named = match e {
+                        MbError::RateLimited(Some(s)) => Duration::from_secs((*s).min(120)),
+                        _ => Duration::ZERO,
+                    };
+                    artists.leave_alone(&id, named.max(ARTIST_COOL));
+                }
             }
+            all.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            tell.send_modify(|t| t.end = Some(r));
+        });
+        answer
+    }
+
+    fn resting(left: Duration) -> MbError {
+        MbError::RateLimited(Some(left.as_secs() + 1))
+    }
+
+    /// An artist with all their albums; an error as long as only some of them could be read.
+    async fn artist(&self, id: String) -> std::result::Result<Option<MusicArtistDetail>, MbError> {
+        if !is_uuid(&id) {
+            return Ok(None);
+        }
+        let kept = self
+            .artists
+            .get(&id)
+            .await
+            .filter(|k| k.extent != Extent::Some);
+        if let Some(k) = kept.as_ref().filter(|k| k.fresh()) {
+            return Ok(Some(k.detail.clone()));
+        }
+        let old = |e: MbError| kept.map(|k| Some(k.detail)).ok_or(e);
+        if let Some(left) = self.artists.cooling(&id) {
+            return old(Self::resting(left));
+        }
+        let mut answer = self.read(&id);
+        let end = match answer.wait_for(|r| r.end.is_some()).await {
+            Ok(r) => r.end.clone(),
+            Err(_) => None,
         };
-        let r = answer.wait_for(Option::is_some).await;
-        r.map_or(Err(MbError::Network), |r| {
-            r.clone().unwrap_or(Err(MbError::Network))
+        match end.unwrap_or(Err(MbError::Network)) {
+            Ok(Some((_, Extent::Some))) => old(MbError::RateLimited(None)),
+            Ok(r) => Ok(r.map(|(d, _)| d)),
+            Err(e) => old(e),
+        }
+    }
+
+    async fn so_far(&self, id: String) -> std::result::Result<Option<ArtistSoFar>, MbError> {
+        if !is_uuid(&id) {
+            return Ok(None);
+        }
+        let kept = self.artists.get(&id).await;
+        let known = |k: KeptArtist, reading: bool| {
+            let whole = k.whole();
+            Ok(Some(ArtistSoFar {
+                detail: k.detail,
+                whole,
+                reading: reading && !whole,
+            }))
+        };
+        if let Some(k) = kept.as_ref().filter(|k| k.fresh()) {
+            return known(k.clone(), false);
+        }
+        if let Some(left) = self.artists.cooling(&id) {
+            return kept.map_or(Err(Self::resting(left)), |k| known(k, false));
+        }
+        let mut answer = self.read(&id);
+        if let Some(k) = kept {
+            return known(k, true);
+        }
+        let now = match answer
+            .wait_for(|r| r.so_far.is_some() || r.end.is_some())
+            .await
+        {
+            Ok(r) => r.clone(),
+            Err(_) => return Err(MbError::Network),
+        };
+        Ok(match (now.end, now.so_far) {
+            (Some(r), _) => r?.map(|(detail, extent)| ArtistSoFar {
+                detail,
+                whole: extent == Extent::All,
+                reading: false,
+            }),
+            (None, so_far) => so_far.map(|detail| ArtistSoFar {
+                detail,
+                whole: false,
+                reading: true,
+            }),
         })
     }
 }
@@ -1069,6 +1331,10 @@ impl<T: HttpTransport + 'static> MusicCatalog for MusicSearch<T> {
     fn artist_detail(&self, artist: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
         let id = artist.to_ascii_lowercase();
         Box::pin(async move { self.artist(id).await.map_err(mb_err) })
+    }
+    fn artist_so_far(&self, artist: &str) -> CatalogAnswer<'_, Option<ArtistSoFar>> {
+        let id = artist.to_ascii_lowercase();
+        Box::pin(async move { self.so_far(id).await.map_err(mb_err) })
     }
 }
 

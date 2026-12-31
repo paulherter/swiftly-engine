@@ -2,8 +2,9 @@
 //! moved or deleted one is found here, and the metadata job is asked to look at its title again
 //! instead of a week later.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use engine_domain::{DirRef, DirRow, Id, ImageOwner, ItemKind, LibraryKind, Result};
 
@@ -63,13 +64,15 @@ fn stem(name: &str) -> String {
 impl Run<'_> {
     /// Titles whose pictures or NFO files changed since the last scan are filled again soon.
     /// `touched` are such files a file event named; `away` are folders nothing is known about now
-    /// (a drive that is not there): what lies in them is not gone.
+    /// (a drive that is not there): what lies in them is not gone. `stale` are titles already known
+    /// to need it.
     pub(super) fn look_beside(
         &mut self,
         listings: &[DirListing],
         known: &HashMap<&Path, &DirRow>,
         touched: &[PathBuf],
         away: &[PathBuf],
+        mut stale: BTreeSet<Id>,
     ) -> Result<()> {
         // In a photo library the pictures are the titles.
         let Some(meta) = self.s.meta.clone() else {
@@ -78,7 +81,6 @@ impl Run<'_> {
         if self.lib.kind == LibraryKind::Photos {
             return Ok(());
         }
-        let mut stale: BTreeSet<Id> = BTreeSet::new();
         let mut maybe_dead: BTreeSet<Id> = BTreeSet::new();
         for item in std::mem::take(&mut self.moved) {
             maybe_dead.insert(item);
@@ -130,6 +132,67 @@ impl Run<'_> {
         let stale: Vec<Id> = stale.into_iter().collect();
         for chunk in stale.chunks(500) {
             meta.mark_meta_stale(chunk)?;
+        }
+        Ok(())
+    }
+
+    /// Titles with a picture that was written over in place: its folder keeps its time, so only size
+    /// and time of the picture itself tell. Asks only where the walk has just been, and opens nothing.
+    /// When the system answered the whole walk from memory, this may wake a sleeping disk once.
+    pub(super) fn pictures_written_over(
+        &self,
+        root: &Path,
+        listings: &[DirListing],
+        out: &mut BTreeSet<Id>,
+    ) -> Result<()> {
+        const PAGE: u32 = 1000;
+        if self.s.meta.is_none() || self.lib.kind == LibraryKind::Photos {
+            return Ok(());
+        }
+        let walked: HashSet<&Path> = listings.iter().map(|l| l.path.as_path()).collect();
+        let root = root.to_string_lossy();
+        let mut by_folder: BTreeMap<PathBuf, Vec<(Id, PathBuf, String)>> = BTreeMap::new();
+        let mut after = 0;
+        loop {
+            let page = self.s.repos.images.list_below(&root, after, PAGE)?;
+            let whole = page.len() == PAGE as usize;
+            for (n, i) in page {
+                after = n;
+                let path = PathBuf::from(&i.path);
+                let Some(folder) = path.parent().filter(|f| walked.contains(f)) else {
+                    continue;
+                };
+                if i.owner == ImageOwner::Item && i.source == "local" {
+                    let folder = folder.to_path_buf();
+                    let all = by_folder.entry(folder).or_default();
+                    all.push((i.owner_id, path, i.tag));
+                }
+            }
+            if !whole {
+                break;
+            }
+        }
+        for (folder, pictures) in by_folder {
+            if self.s.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let changed = self.ask_at(&folder, move || {
+                let other = |(item, path, tag): (Id, PathBuf, String)| {
+                    let meta = std::fs::symlink_metadata(&path).ok()?;
+                    let new =
+                        meta.is_file() && engine_meta::local::picture_tag(&path, &meta) != tag;
+                    new.then(|| (item, arrived_ms(&meta)))
+                };
+                pictures.into_iter().filter_map(other).collect::<Vec<_>>()
+            });
+            // A drive that hangs is looked at again next time.
+            for (item, at) in changed.unwrap_or_default() {
+                // One the title was filled with since and that did not do is not asked for again.
+                let filled = self.s.repos.items.by_id(item)?.and_then(|i| i.metadata_at);
+                if filled.is_some_and(|f| at + OVERLAP_MS >= f) {
+                    out.insert(item);
+                }
+            }
         }
         Ok(())
     }

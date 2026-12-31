@@ -152,7 +152,7 @@ async fn a_dvd_folder_streams_from_the_start_and_from_inside_the_second_vob() {
         .lines()
         .filter(|l| l.starts_with("hls1/main/") && !l.contains("-1.mp4"))
         .collect();
-    assert_eq!(segs.len(), 3, "14 s in 6 s segments: {pl}");
+    assert_eq!(segs.len(), 7, "14 s in 2 s segments: {pl}");
     let init_uri = pl
         .lines()
         .find(|l| l.starts_with("#EXT-X-MAP"))
@@ -166,10 +166,10 @@ async fn a_dvd_folder_streams_from_the_start_and_from_inside_the_second_vob() {
     assert_eq!(st, StatusCode::OK);
 
     // Start: segment 0. Seek: the LAST segment first (a fresh job started inside the second VOB),
-    // then the middle one (6..12 s crosses the VOB border at about 7 s).
+    // then the ones between (6..8 s crosses the VOB border at about 7 s).
     let mut all = init.clone();
     let mut parts = Vec::new();
-    for n in [0usize, 2, 1] {
+    for n in [0usize, 6, 3, 1, 2, 4, 5] {
         let (st, seg) = get(format!("/videos/{id}/{}", segs[n])).await;
         assert_eq!(st, StatusCode::OK, "segment {n}");
         assert!(!seg.is_empty(), "segment {n} is empty");
@@ -178,7 +178,7 @@ async fn a_dvd_folder_streams_from_the_start_and_from_inside_the_second_vob() {
         assert_eq!(decodes(&one, root, &format!("seg{n}.mp4")), "aac");
         // The job really started at the segment (the last one lies inside the second VOB).
         let start = probe(&root.join(format!("seg{n}.mp4")), "format=start_time");
-        let want = 6.0 * n as f64;
+        let want = 2.0 * n as f64;
         assert!(
             (start - want).abs() < 1.0,
             "segment {n} starts at {start} s, wanted about {want} s"

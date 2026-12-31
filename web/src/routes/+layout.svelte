@@ -1,8 +1,8 @@
 <script lang="ts">
   import '../app.css';
   import { tick, untrack } from 'svelte';
-  import { page } from '$app/state';
-  import { beforeNavigate, goto } from '$app/navigation';
+  import { navigating, page } from '$app/state';
+  import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import type { Snippet } from 'svelte';
   import Topbar from '#lib/ui/Topbar.svelte';
@@ -15,7 +15,7 @@
   import { inMusic, musicPlace, onTitle } from '#lib/nav.svelte';
   import Ground from '#lib/ui/Ground.svelte';
   import { writes } from '#lib/api/core';
-  import { calm, motion } from '#lib/parts/motion';
+  import { calm, motion, onceDrawn } from '#lib/parts/motion';
   import { here, inSettings, loadPage } from '#lib/settings/here.svelte';
   import Over from '#lib/settings/Over.svelte';
   import { appStands } from '#lib/state/visit.svelte';
@@ -28,15 +28,19 @@
   const half = $derived(!bare && inMusic());
   // The side bar of music is wider (parts.css). It glides only from one half to the other, not when the frame comes or goes.
   let glides: ReturnType<typeof setTimeout> | undefined;
+  /** How wide it stood on the screen when it set off: the page glides from there. */
+  let beside: number | undefined;
   $effect.pre(() => {
     if (bare) return;
     const root = document.documentElement;
     const now = half ? 'music' : 'player';
     if (root.dataset.half === now) return;
-    if (root.dataset.half && document.querySelector('aside.side')) {
+    const side = document.querySelector('aside.side');
+    if (root.dataset.half && side) {
+      beside = side.getBoundingClientRect().width;
       root.dataset.glide = '';
       clearTimeout(glides);
-      glides = setTimeout(() => delete root.dataset.glide, 600);
+      glides = setTimeout(() => delete root.dataset.glide, 1800);
     }
     root.dataset.half = now;
   });
@@ -108,6 +112,17 @@
     if (real && !page.shallow && !inSettings(page.url.hash.slice(1).split('?')[0])) location.reload();
   });
   beforeNavigate((n) => void (n.to?.route.id === '/item/[id]' && n.to.params?.id && n.to.params.id !== page.params.id && !n.shallow && opening(n.to.params.id)));
+  // The link that was pressed stays down until its page is there: some wait for the answer of the server before they open. Another one
+  // pressed meanwhile takes its place.
+  let pressed: HTMLElement | null | undefined;
+  $effect(() => {
+    if (!navigating.to || navigating.type !== 'link' || !pressed) return;
+    const link = pressed;
+    link.dataset.going = '';
+    return () => void delete link.dataset.going;
+  });
+  // From the upper edge of the window: far down in a list the whole way of the page would else be a jump of a hundred pixels.
+  afterNavigate(() => stand?.style.setProperty('--settle-y', `${scrollY}px`));
   let going = 0;
   beforeNavigate((n) => {
     const mine = ++going;
@@ -172,15 +187,28 @@
       const go = was && was !== now && !inSettings(was.slice(1)) && !bare && stand;
       was = now;
       whole();
+      const old = beside;
+      beside = undefined;
       if (!go || calm()) return;
       settling?.cancel();
-      settling = go.animate([{ transform: `scale(${getComputedStyle(go).getPropertyValue('--scale-enter')})` }, { transform: 'none' }], motion('page'));
+      const way = old === undefined ? 0 : old - go.getBoundingClientRect().left;
+      const small = `scale(${getComputedStyle(go).getPropertyValue('--scale-enter')})`;
+      settling = go.animate([{ transform: Math.abs(way) < 1 ? small : `translateX(${way}px) ${small}` }, { transform: 'none' }], motion('page'));
+      const bars = () => document.getAnimations().filter((a) => a instanceof CSSTransition && a.transitionProperty === '--side-w');
+      if (old !== undefined) onceDrawn([settling, ...bars()]);
     });
+  });
+  // The search goes from half to half on its own page: nothing settles there, and the next page has nothing to do with it.
+  $effect(() => {
+    void half;
+    beside = undefined;
   });
   $effect(() => {
     if (!onLogin && !session.signedIn) void goto(resolve('/login'), { replace: true });
   });
 </script>
+
+<svelte:document onclickcapture={(e) => (pressed = (e.target as Element | null)?.closest?.('a'))} />
 
 {#if allowed}
   <div class="page" class:framed={!bare} class:music={!bare && music.shown} class:music-half={half} class:no-tabs={onTitle()} class:has-column={half && music.shown} inert={covered} aria-hidden={covered || undefined}>

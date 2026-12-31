@@ -3,6 +3,10 @@
 //! AV1, VP9, the full GPU pipeline the transcoder uses, tone mapping), and NVENC when an NVIDIA
 //! driver is present. Every failure is mapped to a fixed [`Hint`]; ffmpeg's stderr never leaves
 //! this module. Device paths come only from the scan of the `dri` directory.
+//!
+//! A run can hang a card, and a driver that resets it can take the screen or the whole machine with
+//! it. So H.264 comes first and AV1 last, every run has a short limit, and after a hang nothing more
+//! is tried on that card. [`crate::hw`] writes down what is about to run and remembers the result.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -13,7 +17,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::argv::{Hw, gpu_chain, hw_input_args, s};
 
-const STEP_LIMIT: Duration = Duration::from_secs(20);
+/// A step is one second of 720p and takes well under two seconds on a slow chip. A card that hangs
+/// is reset by its kernel driver after up to ten seconds, so waiting longer tells nothing new.
+const STEP_LIMIT: Duration = Duration::from_secs(8);
+/// The first runs on a card (`vainfo`, then H.264) also wake it and read the driver from a disk
+/// that may be asleep.
+const FIRST_LIMIT: Duration = Duration::from_secs(12);
+/// Making a clip on the processor: slow on a small chip, but it can not hang a card.
+const CLIP_LIMIT: Duration = Duration::from_secs(20);
+/// How long to wait for the output of a process that is already gone, or that nothing can end.
+const READ_LIMIT: Duration = Duration::from_secs(1);
 const IDLE_BETWEEN: Duration = Duration::from_millis(500);
 
 /// How a GPU is driven.
@@ -43,6 +56,12 @@ pub enum Hint {
     DriverFailed,
     /// The chip simply cannot do it. Not an error.
     NotSupported,
+    /// The card stopped answering in this test, or the driver lost it.
+    GpuHung,
+    /// Not tried, because the card hung in an earlier test.
+    NotTested,
+    /// Not tried, because it could not be written down first.
+    CacheNotWritable,
     Other,
 }
 
@@ -58,6 +77,9 @@ impl Hint {
             Hint::ToolkitMissing => "toolkit_missing",
             Hint::DriverFailed => "driver_failed",
             Hint::NotSupported => "not_supported",
+            Hint::GpuHung => "gpu_hung",
+            Hint::NotTested => "not_tested",
+            Hint::CacheNotWritable => "cache_not_writable",
             Hint::Other => "other",
         }
     }
@@ -80,6 +102,13 @@ impl Hint {
             Hint::ToolkitMissing => "The NVIDIA driver libraries are not available inside the container.".into(),
             Hint::DriverFailed => format!("The graphics driver for {n} did not start."),
             Hint::NotSupported => "This graphics chip does not support it.".into(),
+            Hint::GpuHung => "The graphics card stopped responding in this test. The processor does this part.".into(),
+            Hint::NotTested => {
+                "Not tested, because the graphics card stopped responding before. The processor does this part.".into()
+            }
+            Hint::CacheNotWritable => {
+                "Not tested, because the server can not save anything in its cache folder. Check its space and its permissions.".into()
+            }
             Hint::Other => "The test failed for an unknown reason.".into(),
         }
     }
@@ -89,6 +118,14 @@ impl Hint {
 /// permission problems come before the generic "failed to initialize" messages they cause.
 pub fn classify_stderr(text: &str) -> Hint {
     const TABLE: &[(&str, Hint)] = &[
+        // A lost card also makes everything after it fail, so these come first.
+        ("device lost", Hint::GpuHung),
+        ("device_lost", Hint::GpuHung),
+        ("context is lost", Hint::GpuHung),
+        ("context lost", Hint::GpuHung),
+        ("gpu hang", Hint::GpuHung),
+        ("gpu reset", Hint::GpuHung),
+        ("operation canceled", Hint::GpuHung),
         ("permission denied", Hint::DeviceNotOpenable),
         ("operation not permitted", Hint::DeviceNotOpenable),
         ("failed to open the given device", Hint::DeviceNotOpenable),
@@ -331,8 +368,8 @@ impl Codec {
         Codec::H264,
         Codec::Hevc8,
         Codec::Hevc10,
-        Codec::Av1,
         Codec::Vp9,
+        Codec::Av1,
     ];
 
     fn name(self) -> &'static str {
@@ -549,58 +586,44 @@ pub fn tonemap_argv(m: Method, dev: &Path, filter: &str) -> Vec<OsString> {
 
 struct Step {
     ok: bool,
+    /// The card did not answer in time, or the driver said that it lost it.
+    hung: bool,
     stderr: String,
 }
 
-/// Runs one ffmpeg with a wall-clock limit; the whole process group dies at the limit.
-fn run_step(ffmpeg: &Path, args: &[OsString], limit: Duration) -> Step {
-    use std::io::Read;
-    let mut c = Command::new(ffmpeg);
-    crate::proc::clean_env(&mut c);
-    c.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
-    }
-    let Ok(mut child) = c.spawn() else {
-        return Step {
-            ok: false,
-            stderr: "cannot start ffmpeg".into(),
-        };
-    };
-    let Some(mut err) = child.stderr.take() else {
-        let _ = crate::proc::kill_group(&mut child);
-        return Step {
-            ok: false,
-            stderr: String::new(),
-        };
-    };
-    let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = (&mut err).take(1 << 16).read_to_end(&mut b);
-        String::from_utf8_lossy(&b).into_owned()
-    });
-    let start = Instant::now();
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st.success(),
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = crate::proc::kill_group(&mut child);
-                break false;
-            }
-        }
-    };
-    let stderr = reader.join().unwrap_or_default();
-    Step { ok, stderr }
+struct Ran {
+    ok: bool,
+    timed_out: bool,
+    out: String,
+    err: String,
 }
 
-fn run_text(cmd: &mut Command, limit: Duration) -> Option<(bool, String)> {
-    use std::io::Read;
+impl Ran {
+    fn text(&self) -> String {
+        format!("{}\n{}", self.out, self.err)
+    }
+}
+
+/// Reads a pipe to its end on a thread of its own.
+fn drain(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    max: u64,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(p) = pipe {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut p.take(max), &mut b);
+            let _ = tx.send(b);
+        });
+    }
+    rx
+}
+
+/// Runs one tool with a wall-clock limit; the whole process group dies at the limit. A process
+/// stuck in the driver can not be ended, not even by SIGKILL, and keeps its pipes open: neither
+/// its exit nor its output is waited for longer than a moment. `None` when it does not start.
+fn run(cmd: &mut Command, limit: Duration) -> Option<Ran> {
     crate::proc::clean_env(cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -611,33 +634,50 @@ fn run_text(cmd: &mut Command, limit: Duration) -> Option<(bool, String)> {
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().ok()?;
-    let mut o = child.stdout.take()?;
-    let mut e = child.stderr.take()?;
-    let t1 = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = (&mut o).take(1 << 17).read_to_end(&mut b);
-        b
-    });
-    let t2 = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = (&mut e).take(1 << 17).read_to_end(&mut b);
-        b
-    });
+    let out = drain(child.stdout.take(), 1 << 17);
+    let err = drain(child.stderr.take(), 1 << 17);
     let start = Instant::now();
-    let ok = loop {
+    let (ok, timed_out) = loop {
         match child.try_wait() {
-            Ok(Some(st)) => break st.success(),
+            Ok(Some(st)) => break (st.success(), false),
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
+            Ok(None) => {
                 let _ = crate::proc::kill_group(&mut child);
-                break false;
+                break (false, true);
+            }
+            Err(_) => {
+                let _ = crate::proc::kill_group(&mut child);
+                break (false, false);
             }
         }
     };
-    let mut text = String::from_utf8_lossy(&t1.join().ok()?).into_owned();
-    text.push('\n');
-    text.push_str(&String::from_utf8_lossy(&t2.join().ok()?));
-    Some((ok, text))
+    let text = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let b = rx.recv_timeout(READ_LIMIT).unwrap_or_default();
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    Some(Ran {
+        ok,
+        timed_out,
+        out: text(out),
+        err: text(err),
+    })
+}
+
+fn run_step(ffmpeg: &Path, args: &[OsString], limit: Duration) -> Step {
+    let Some(r) = run(Command::new(ffmpeg).args(args), limit) else {
+        return Step {
+            ok: false,
+            hung: false,
+            stderr: "cannot start ffmpeg".into(),
+        };
+    };
+    // Some drivers only print that the card was lost, and ffmpeg still ends well.
+    let hung = r.timed_out || classify_stderr(&r.err) == Hint::GpuHung;
+    Step {
+        ok: r.ok && !hung,
+        hung,
+        stderr: r.err,
+    }
 }
 
 // ---------------------------------------------------------------- the probe
@@ -654,8 +694,15 @@ pub struct ProbeEnv {
     pub sys_drm: PathBuf,
     /// `/dev/nvidiactl`.
     pub nvidia_ctl: PathBuf,
+    /// `/sys/module/nvidia/version`.
+    pub nvidia_version: PathBuf,
     /// Scratch dir for generated clips; created and removed by the probe.
     pub scratch: PathBuf,
+    /// Version of this server: another one tests again.
+    pub engine: String,
+    /// Limit of the runs that wake a card (`vainfo`, the first encode), and of every other one.
+    pub first_limit: Duration,
+    pub step_limit: Duration,
 }
 
 impl ProbeEnv {
@@ -670,7 +717,11 @@ impl ProbeEnv {
             dri: PathBuf::from("/dev/dri"),
             sys_drm: PathBuf::from("/sys/class/drm"),
             nvidia_ctl: PathBuf::from("/dev/nvidiactl"),
+            nvidia_version: PathBuf::from("/sys/module/nvidia/version"),
             scratch: cache.join("hwprobe"),
+            engine: env!("CARGO_PKG_VERSION").to_owned(),
+            first_limit: FIRST_LIMIT,
+            step_limit: STEP_LIMIT,
         }
     }
 }
@@ -695,8 +746,8 @@ pub fn kernel_release() -> String {
 pub fn ffmpeg_version(ffmpeg: &Path) -> String {
     let mut c = Command::new(ffmpeg);
     c.arg("-version");
-    run_text(&mut c, Duration::from_secs(10))
-        .and_then(|(_, t)| t.lines().next().map(str::to_owned))
+    run(&mut c, Duration::from_secs(10))
+        .and_then(|r| r.out.lines().next().map(str::to_owned))
         .unwrap_or_default()
 }
 
@@ -706,20 +757,13 @@ pub fn kernel_major_minor(rel: &str) -> Option<(u32, u32)> {
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
-fn record(
-    errors: &mut Vec<StepError>,
-    step: &str,
-    stderr: &str,
-    node: Option<&str>,
-    gid: Option<u32>,
-) {
-    let hint = classify_stderr(stderr);
-    errors.push(StepError {
+fn step_error(step: &str, hint: Hint, node: Option<&str>, gid: Option<u32>) -> StepError {
+    StepError {
         step: step.into(),
         hint,
         code: hint.code().into(),
         text: hint.text(node, gid),
-    });
+    }
 }
 
 fn gid_of(p: &Path) -> Option<u32> {
@@ -743,89 +787,429 @@ fn can_open(p: &Path) -> bool {
         .is_ok()
 }
 
-/// Probes one render node.
-fn probe_node(env: &ProbeEnv, node: &Path, kernel: &str) -> DeviceReport {
-    let name = node.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let sys = env.sys_drm.join(name).join("device");
-    let vendor = read_trim(&sys.join("vendor")).map_or("unknown", |v| vendor_of(&v));
-    let nodes = node.display().to_string();
-    let gid = gid_of(node);
-    let mut r = DeviceReport {
-        node: Some(nodes.clone()),
-        name: read_trim(&sys.join("product_name")).or_else(|| read_trim(&sys.join("label"))),
-        vendor: vendor.into(),
+/// Every test in the order it runs. H.264 first, so the everyday case is known before anything
+/// newer is tried; AV1, which hung a card for real, last.
+const STEPS: [&str; 12] = [
+    "vainfo",
+    "encode_h264",
+    "decode_h264",
+    "pipeline_h264",
+    "encode_hevc8",
+    "decode_hevc8",
+    "encode_hevc10",
+    "decode_hevc10",
+    "decode_vp9",
+    "tonemap",
+    "encode_av1",
+    "decode_av1",
+];
+const NVENC: [Codec; 4] = [Codec::H264, Codec::Hevc8, Codec::Hevc10, Codec::Av1];
+
+/// Notes the tests from position `from` on as not tried. Nothing not tried counts as working.
+fn mark_untested(d: &mut DeviceReport, from: usize, why: Hint) {
+    let nvenc = d.node.is_none();
+    let mut left = Vec::new();
+    for s in STEPS.iter().skip(from.max(1)) {
+        let has = !nvenc || NVENC.iter().any(|c| *s == format!("encode_{}", c.name()));
+        if has {
+            left.push(step_error(s, why, d.node.as_deref(), d.device_gid));
+        }
+    }
+    // The page shows the first reason: a hang already stands there.
+    let at = if why == Hint::NotTested {
+        d.errors.len()
+    } else {
+        0
+    };
+    d.errors.splice(at..at, left);
+}
+
+fn position(step: &str) -> usize {
+    STEPS.iter().position(|s| *s == step).unwrap_or(STEPS.len())
+}
+
+/// The card hung in `step`: exactly that is off, and what comes after it was not tried. What
+/// worked before stays. The reason goes to the front, because the page shows the first one.
+pub(crate) fn mark_hung(d: &mut DeviceReport, step: &str) {
+    match step {
+        "pipeline_h264" => d.pipeline = false,
+        "tonemap" => d.tonemap = None,
+        _ => {
+            for c in Codec::ALL {
+                if step == format!("encode_{}", c.name()) {
+                    set_caps(&mut d.caps, c).enc = Support::No;
+                } else if step == format!("decode_{}", c.name()) {
+                    set_caps(&mut d.caps, c).dec = Support::No;
+                }
+            }
+        }
+    }
+    if step == "encode_h264" {
+        d.method = None;
+    }
+    d.errors.retain(|e| e.step != step);
+    let e = step_error(step, Hint::GpuHung, d.node.as_deref(), d.device_gid);
+    d.errors.insert(0, e);
+    mark_untested(d, position(step) + 1, Hint::NotTested);
+}
+
+/// The driver gave no answer at a start: that is a hang like any other, what was proven stays.
+pub(crate) fn note_silent(d: &mut DeviceReport) {
+    let e = step_error("vainfo", Hint::GpuHung, d.node.as_deref(), d.device_gid);
+    d.errors.retain(|o| o.step != e.step);
+    d.errors.insert(0, e);
+}
+
+/// What is known about a render node without asking its driver anything.
+fn blank(env: &ProbeEnv, node: Option<&Path>) -> DeviceReport {
+    let sys = node.and_then(Path::file_name).map(|n| sys_device(env, n));
+    let read = |f: &str| read_trim(&sys.as_ref()?.join(f));
+    DeviceReport {
+        node: node.map(|n| n.display().to_string()),
+        name: read("product_name").or_else(|| read("label")),
+        vendor: match node {
+            Some(_) => read("vendor").map_or("unknown", |v| vendor_of(&v)),
+            None => "nvidia",
+        }
+        .into(),
         driver: None,
         method: None,
         caps: Caps::default(),
         tonemap: None,
         low_power: false,
         pipeline: false,
-        device_gid: gid,
+        device_gid: node.and_then(gid_of),
         errors: Vec::new(),
-    };
-    if !can_open(node) {
-        let hint = if kernel_major_minor(kernel).is_some_and(|k| k < (5, 17)) && vendor == "intel" {
-            Hint::KernelTooOld
-        } else {
-            Hint::DeviceNotOpenable
-        };
-        r.errors.push(StepError {
-            step: "open".into(),
-            hint,
-            code: hint.code().into(),
-            text: hint.text(Some(&nodes), gid),
-        });
-        return r;
     }
-    // vainfo: the driver's own list of profiles.
-    let mut va = VaInfo::default();
-    if let Some(v) = &env.vainfo {
-        let mut c = Command::new(v);
-        c.args(["--display", "drm", "--device"]).arg(node);
-        match run_text(&mut c, Duration::from_secs(10)) {
-            Some((true, t)) => {
-                va = parse_vainfo(&t);
-                r.driver = va.driver.clone();
+}
+
+fn sys_device(env: &ProbeEnv, name: &std::ffi::OsStr) -> PathBuf {
+    env.sys_drm.join(name).join("device")
+}
+
+/// A node this process may not open.
+pub(crate) fn closed(env: &ProbeEnv, node: &Path, kernel: &str) -> DeviceReport {
+    let mut d = blank(env, Some(node));
+    let old = kernel_major_minor(kernel).is_some_and(|k| k < (5, 17)) && d.vendor == "intel";
+    let hint = if old {
+        Hint::KernelTooOld
+    } else {
+        Hint::DeviceNotOpenable
+    };
+    let e = step_error("open", hint, d.node.as_deref(), d.device_gid);
+    d.errors.push(e);
+    d
+}
+
+/// A remembered report for the node its card has now: the numbers can change places at a restart.
+pub(crate) fn moved_to(mut d: DeviceReport, node: &Path) -> DeviceReport {
+    let now = node.display().to_string();
+    if d.node.as_ref() != Some(&now) {
+        d.device_gid = gid_of(node);
+        for e in &mut d.errors {
+            e.text = e.hint.text(Some(&now), d.device_gid);
+        }
+        d.node = Some(now);
+    }
+    d
+}
+
+/// Which card a render node is: chip and slot, read from files. The number in the node's name is
+/// left out, it can change at a restart.
+fn card_id(env: &ProbeEnv, node: &Path) -> String {
+    let name = node.file_name().unwrap_or_default();
+    let sys = sys_device(env, name);
+    match (
+        read_trim(&sys.join("vendor")),
+        read_trim(&sys.join("device")),
+    ) {
+        (Some(v), Some(d)) => format!("{v}:{d} {}", target_name(&sys)),
+        _ => name.to_string_lossy().into_owned(),
+    }
+}
+
+/// The name of what a link in `/sys` points to.
+fn target_name(p: &Path) -> String {
+    std::fs::canonicalize(p)
+        .ok()
+        .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// The NVIDIA cards together, as a card of its own: NVENC does not go through a render node.
+fn nvenc_id(env: &ProbeEnv) -> Option<String> {
+    env.nvidia_ctl.exists().then(|| {
+        let chips = nodes(&env.sys_drm).into_iter().filter(|n| {
+            read_trim(&n.join("device/vendor")).is_some_and(|v| vendor_of(&v) == "nvidia")
+        });
+        let ids: Vec<String> = chips.map(|n| card_id(env, &n)).collect();
+        format!("nvenc {}", ids.join(" ")).trim_end().to_owned()
+    })
+}
+
+/// The kernel's part of a card's driver, read from files: its name, for NVENC its version.
+pub(crate) fn module(env: &ProbeEnv, node: Option<&Path>) -> String {
+    match node.and_then(Path::file_name) {
+        Some(name) => target_name(&sys_device(env, name).join("driver")),
+        None => read_trim(&env.nvidia_version).unwrap_or_default(),
+    }
+}
+
+fn vainfo(env: &ProbeEnv, node: &Path) -> Option<Ran> {
+    let mut c = Command::new(env.vainfo.as_ref()?);
+    c.args(["--display", "drm", "--device"]).arg(node);
+    run(&mut c, env.first_limit)
+}
+
+/// The driver did not answer in time.
+pub(crate) struct NoAnswer;
+
+/// The driver a card has now. It only says its name, nothing is encoded or decoded.
+pub(crate) fn driver(env: &ProbeEnv, node: &Path) -> Result<Option<String>, NoAnswer> {
+    match vainfo(env, node) {
+        Some(r) if r.timed_out => Err(NoAnswer),
+        Some(r) if r.ok => Ok(parse_vainfo(&r.text()).driver),
+        _ => Ok(None),
+    }
+}
+
+/// No more tests on this card in this run.
+struct Stop;
+
+/// Told before every run on a card (with the name of the step) and after it. False before a run:
+/// it can not be written down, so it must not happen.
+pub(crate) type Note<'a> = &'a mut dyn FnMut(&DeviceReport, Option<&str>) -> bool;
+
+struct Probe<'a> {
+    env: &'a ProbeEnv,
+    note: Note<'a>,
+    r: DeviceReport,
+    first: bool,
+}
+
+impl Probe<'_> {
+    fn begins(&mut self, step: &str) -> Result<(), Stop> {
+        if (self.note)(&self.r, Some(step)) {
+            return Ok(());
+        }
+        tracing::warn!(node = ?self.r.node, step, "the hardware test stops here: what is about to run can not be written down");
+        mark_untested(&mut self.r, position(step), Hint::CacheNotWritable);
+        Err(Stop)
+    }
+
+    fn ended(&mut self, step: &str, hung: bool) -> Result<(), Stop> {
+        if hung {
+            tracing::warn!(node = ?self.r.node, step, "the graphics card hung in its test: this is off, nothing more is tried on it");
+            mark_hung(&mut self.r, step);
+        }
+        (self.note)(&self.r, None);
+        if hung { Err(Stop) } else { Ok(()) }
+    }
+
+    /// One ffmpeg run on the card.
+    fn gpu(&mut self, step: &str, args: &[OsString]) -> Result<Step, Stop> {
+        let limit = if std::mem::take(&mut self.first) {
+            self.env.first_limit
+        } else {
+            self.env.step_limit
+        };
+        self.begins(step)?;
+        let st = run_step(&self.env.ffmpeg, args, limit);
+        self.ended(step, st.hung)?;
+        Ok(st)
+    }
+
+    fn fail(&mut self, step: &str, hint: Hint) {
+        let hint = proven_hint(hint, self.r.method.is_some());
+        let e = step_error(step, hint, self.r.node.as_deref(), self.r.device_gid);
+        self.r.errors.push(e);
+    }
+
+    fn node(&mut self, node: &Path) -> Result<(), Stop> {
+        // vainfo: the driver's own list of profiles.
+        let mut va = VaInfo::default();
+        self.begins("vainfo")?;
+        let ran = vainfo(self.env, node);
+        self.ended("vainfo", false)?;
+        match ran {
+            // No answer says nothing about the card: a real run decides.
+            Some(r) if r.timed_out => tracing::warn!(?node, "vainfo does not answer"),
+            Some(r) if r.ok => {
+                va = parse_vainfo(&r.text());
+                self.r.driver = va.driver.clone();
             }
-            Some((false, t)) => record(&mut r.errors, "vainfo", &t, Some(&nodes), gid),
+            Some(r) => self.fail("vainfo", classify_stderr(&r.text())),
             None => {}
         }
-    }
-    r.low_power = va.low_power();
-    let methods: &[Method] = match vendor {
-        "intel" => &[Method::Qsv, Method::Vaapi],
-        _ => &[Method::Vaapi],
-    };
-    let mut first_fail = None;
-    for &m in methods {
-        // A method counts when it can encode H.264 for real.
-        let Some(h264) = encode_argv(m, node, Codec::H264, None) else {
-            continue;
+        self.r.low_power = va.low_power();
+        let methods: &[Method] = match self.r.vendor.as_str() {
+            "intel" => &[Method::Qsv, Method::Vaapi],
+            _ => &[Method::Vaapi],
         };
-        let st = run_step(&env.ffmpeg, &h264, STEP_LIMIT);
-        if st.ok {
-            r.method = Some(m);
-            r.caps.h264.enc = Support::Yes;
-            break;
+        let mut first_fail = None;
+        for &m in methods {
+            // A method counts when it can encode H.264 for real.
+            let Some(h264) = encode_argv(m, node, Codec::H264, None) else {
+                continue;
+            };
+            let st = self.gpu("encode_h264", &h264)?;
+            if st.ok {
+                self.r.method = Some(m);
+                self.r.caps.h264.enc = Support::Yes;
+                break;
+            }
+            first_fail.get_or_insert(st.stderr);
         }
-        first_fail.get_or_insert(st.stderr);
+        let Some(m) = self.r.method else {
+            let mut hint = classify_stderr(&first_fail.unwrap_or_default());
+            if self.r.vendor == "amd"
+                && !va.entries.is_empty()
+                && !va.encode(H264_P)
+                && !va.decode(H264_P)
+            {
+                hint = Hint::CodecStrippedByMesa;
+            }
+            self.fail("encode_h264", hint);
+            return Ok(());
+        };
+        let _ = std::fs::create_dir_all(&self.env.scratch);
+        let end = self.codecs(node, m, &va);
+        for c in Codec::ALL {
+            let _ = std::fs::remove_file(self.clip(c));
+        }
+        let _ = std::fs::remove_dir(&self.env.scratch);
+        end
     }
-    let Some(m) = r.method else {
-        let text = first_fail.unwrap_or_default();
-        let mut hint = classify_stderr(&text);
-        if vendor == "amd" && !va.entries.is_empty() && !va.encode(H264_P) && !va.decode(H264_P) {
-            hint = Hint::CodecStrippedByMesa;
+
+    fn clip(&self, c: Codec) -> PathBuf {
+        let name = format!("{}-{}.{}", c.name(), std::process::id(), c.ext());
+        self.env.scratch.join(name)
+    }
+
+    fn codecs(&mut self, node: &Path, m: Method, va: &VaInfo) -> Result<(), Stop> {
+        for c in Codec::ALL {
+            if c == Codec::Av1 {
+                self.tonemap(node, m)?;
+            }
+            std::thread::sleep(IDLE_BETWEEN);
+            self.codec(node, m, va, c)?;
         }
-        r.errors.push(StepError {
-            step: "encode_h264".into(),
-            hint,
-            code: hint.code().into(),
-            text: hint.text(Some(&nodes), gid),
-        });
-        return r;
-    };
-    probe_codecs(env, node, m, &va, &mut r);
-    r
+        Ok(())
+    }
+
+    fn codec(&mut self, node: &Path, m: Method, va: &VaInfo, c: Codec) -> Result<(), Stop> {
+        let have_va = !va.entries.is_empty();
+        let clip = self.clip(c);
+        let mut generated = false;
+        // Encode (VP9 has no GPU encoder in our set).
+        if let Some(args) = encode_argv(m, node, c, Some(&clip)) {
+            let step = format!("encode_{}", c.name());
+            // Skip tests the driver says cannot work, unless vainfo gave us nothing.
+            if c == Codec::H264 {
+                generated = self.gpu(&step, &args)?.ok;
+            } else if !have_va || listed_enc(va, c) {
+                let st = self.gpu(&step, &args)?;
+                if st.ok {
+                    set_caps(&mut self.r.caps, c).enc = Support::Yes;
+                    generated = true;
+                } else {
+                    self.fail(&step, classify_stderr(&st.stderr));
+                }
+            } else {
+                self.fail(&step, Hint::NotSupported);
+            }
+        }
+        if !generated {
+            // A software encoder makes the clip, when this ffmpeg has one.
+            generated = run_step(&self.env.ffmpeg, &clip_argv(c, &clip), CLIP_LIMIT).ok;
+        }
+        if !generated {
+            if listed_dec(va, c) {
+                set_caps(&mut self.r.caps, c).dec = Support::Listed;
+            }
+            return Ok(());
+        }
+        let Some(args) = decode_argv(m, node, &clip) else {
+            return Ok(());
+        };
+        let step = format!("decode_{}", c.name());
+        let st = self.gpu(&step, &args)?;
+        if st.ok {
+            set_caps(&mut self.r.caps, c).dec = Support::Yes;
+            if c == Codec::H264
+                && let Some(p) = pipeline_argv(m, node, &clip)
+            {
+                self.r.pipeline = self.gpu("pipeline_h264", &p)?.ok;
+                if !self.r.pipeline {
+                    self.fail("pipeline_h264", Hint::NotSupported);
+                }
+            }
+        } else if !have_va || listed_dec(va, c) {
+            self.fail(&step, classify_stderr(&st.stderr));
+        }
+        Ok(())
+    }
+
+    /// Tone mapping: first filter that works.
+    fn tonemap(&mut self, node: &Path, m: Method) -> Result<(), Stop> {
+        let filters: &[&str] = match m {
+            Method::Qsv => &["vpp_qsv", "tonemap_opencl"],
+            _ => &["tonemap_vaapi", "tonemap_opencl"],
+        };
+        for f in filters {
+            let st = self.gpu("tonemap", &tonemap_argv(m, node, f))?;
+            if st.ok {
+                self.r.tonemap = Some((*f).to_owned());
+                break;
+            }
+            if *f == "tonemap_opencl" {
+                // OpenCL is the last resort; why it failed is what the page shows. A plain "this
+                // chip has no such filter" is not an error.
+                let h = tonemap_hint(classify_stderr(&st.stderr), self.r.method.is_some());
+                self.fail("tonemap", h);
+            }
+        }
+        Ok(())
+    }
+
+    /// NVENC: real encodes decide.
+    fn nvenc(&mut self) -> Result<(), Stop> {
+        for c in NVENC {
+            let Some(args) = encode_argv(Method::Nvenc, Path::new(""), c, None) else {
+                continue;
+            };
+            let step = format!("encode_{}", c.name());
+            let st = self.gpu(&step, &args)?;
+            if st.ok {
+                set_caps(&mut self.r.caps, c).enc = Support::Yes;
+                self.r.method = Some(Method::Nvenc);
+                continue;
+            }
+            let h = classify_stderr(&st.stderr);
+            if c == Codec::H264 {
+                self.fail(&step, h);
+                break;
+            }
+            self.fail(
+                &step,
+                if h == Hint::Other {
+                    Hint::NotSupported
+                } else {
+                    h
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// What a failed step means on a device that already encoded in this probe: "cannot open" and
+/// "driver did not start" can not be true then, and must not send the admin to fix its access.
+fn proven_hint(h: Hint, device_proven: bool) -> Hint {
+    match h {
+        Hint::DeviceNotOpenable | Hint::DriverFailed if device_proven => Hint::Other,
+        h => h,
+    }
 }
 
 fn listed_enc(va: &VaInfo, c: Codec) -> bool {
@@ -858,118 +1242,6 @@ fn set_caps(caps: &mut Caps, c: Codec) -> &mut CodecCaps {
     }
 }
 
-fn probe_codecs(env: &ProbeEnv, node: &Path, m: Method, va: &VaInfo, r: &mut DeviceReport) {
-    let nodes = node.display().to_string();
-    let gid = r.device_gid;
-    let have_va = !va.entries.is_empty();
-    let _ = std::fs::create_dir_all(&env.scratch);
-    let tmp = |c: Codec| {
-        env.scratch
-            .join(format!("{}-{}.{}", c.name(), std::process::id(), c.ext()))
-    };
-    for c in Codec::ALL {
-        std::thread::sleep(IDLE_BETWEEN);
-        let mut generated = false;
-        let clip = tmp(c);
-        // Encode (VP9 has no GPU encoder in our set).
-        if c != Codec::H264 {
-            if let Some(args) = encode_argv(m, node, c, Some(&clip)) {
-                // Skip tests the driver says cannot work, unless vainfo gave us nothing.
-                if !have_va || listed_enc(va, c) {
-                    let st = run_step(&env.ffmpeg, &args, STEP_LIMIT);
-                    if st.ok {
-                        set_caps(&mut r.caps, c).enc = Support::Yes;
-                        generated = true;
-                    } else {
-                        record(
-                            &mut r.errors,
-                            &format!("encode_{}", c.name()),
-                            &st.stderr,
-                            Some(&nodes),
-                            gid,
-                        );
-                    }
-                } else {
-                    r.errors.push(StepError {
-                        step: format!("encode_{}", c.name()),
-                        hint: Hint::NotSupported,
-                        code: Hint::NotSupported.code().into(),
-                        text: Hint::NotSupported.text(Some(&nodes), gid),
-                    });
-                }
-            }
-        } else if let Some(args) = encode_argv(m, node, c, Some(&clip)) {
-            generated = run_step(&env.ffmpeg, &args, STEP_LIMIT).ok;
-        }
-        if !generated {
-            // A software encoder makes the clip, when this ffmpeg has one.
-            generated = run_step(&env.ffmpeg, &clip_argv(c, &clip), STEP_LIMIT).ok;
-        }
-        if !generated {
-            if listed_dec(va, c) {
-                set_caps(&mut r.caps, c).dec = Support::Listed;
-            }
-            let _ = std::fs::remove_file(&clip);
-            continue;
-        }
-        if let Some(args) = decode_argv(m, node, &clip) {
-            let st = run_step(&env.ffmpeg, &args, STEP_LIMIT);
-            if st.ok {
-                set_caps(&mut r.caps, c).dec = Support::Yes;
-                if c == Codec::H264
-                    && let Some(p) = pipeline_argv(m, node, &clip)
-                {
-                    r.pipeline = run_step(&env.ffmpeg, &p, STEP_LIMIT).ok;
-                    if !r.pipeline {
-                        record(
-                            &mut r.errors,
-                            "pipeline_h264",
-                            "unsupported",
-                            Some(&nodes),
-                            gid,
-                        );
-                    }
-                }
-            } else if !have_va || listed_dec(va, c) {
-                record(
-                    &mut r.errors,
-                    &format!("decode_{}", c.name()),
-                    &st.stderr,
-                    Some(&nodes),
-                    gid,
-                );
-            }
-        }
-        let _ = std::fs::remove_file(&clip);
-    }
-    // Tone mapping: first filter that works.
-    let filters: &[&str] = match m {
-        Method::Qsv => &["vpp_qsv", "tonemap_opencl"],
-        _ => &["tonemap_vaapi", "tonemap_opencl"],
-    };
-    for f in filters {
-        let st = run_step(&env.ffmpeg, &tonemap_argv(m, node, f), STEP_LIMIT);
-        if st.ok {
-            r.tonemap = Some((*f).to_owned());
-            break;
-        }
-        if *f == "tonemap_opencl" {
-            // OpenCL is the last resort; why it failed is what the page shows. A plain "this
-            // chip has no such filter" is not an error.
-            record(&mut r.errors, "tonemap", &st.stderr, Some(&nodes), gid);
-            if let Some(e) = r.errors.last_mut() {
-                let h = tonemap_hint(e.hint, r.method.is_some());
-                if h != e.hint {
-                    e.hint = h;
-                    e.code = h.code().into();
-                    e.text = h.text(None, None);
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_dir(&env.scratch);
-}
-
 /// What a failed tone-mapping step means. A plain "this chip has no such filter" is not an
 /// error. On a device that already encoded and decoded in this probe, "cannot open" or "driver
 /// did not start" can only come from the OpenCL side (an unwritable shader cache, no ICD for
@@ -982,59 +1254,9 @@ fn tonemap_hint(h: Hint, device_proven: bool) -> Hint {
     }
 }
 
-/// NVENC: an NVIDIA driver is there when `nvidiactl` exists; then real encodes decide.
-fn probe_nvenc(env: &ProbeEnv) -> Option<DeviceReport> {
-    if !env.nvidia_ctl.exists() {
-        return None;
-    }
-    let mut r = DeviceReport {
-        node: None,
-        name: None,
-        vendor: "nvidia".into(),
-        driver: None,
-        method: None,
-        caps: Caps::default(),
-        tonemap: None,
-        low_power: false,
-        pipeline: false,
-        device_gid: None,
-        errors: Vec::new(),
-    };
-    for c in [Codec::H264, Codec::Hevc8, Codec::Hevc10, Codec::Av1] {
-        let Some(args) = encode_argv(Method::Nvenc, Path::new(""), c, None) else {
-            continue;
-        };
-        let st = run_step(&env.ffmpeg, &args, STEP_LIMIT);
-        if st.ok {
-            set_caps(&mut r.caps, c).enc = Support::Yes;
-            r.method = Some(Method::Nvenc);
-        } else if c == Codec::H264 {
-            record(&mut r.errors, "encode_h264", &st.stderr, None, None);
-            break;
-        } else {
-            let h = classify_stderr(&st.stderr);
-            let h = if h == Hint::Other {
-                Hint::NotSupported
-            } else {
-                h
-            };
-            r.errors.push(StepError {
-                step: format!("encode_{}", c.name()),
-                hint: h,
-                code: h.code().into(),
-                text: h.text(None, None),
-            });
-        }
-    }
-    Some(r)
-}
-
-/// Runs the whole matrix. Slow (up to about 30 s per GPU): run it once, cache the result, repeat
-/// on "Test again" or when the ffmpeg build, the kernel or the device list changes.
-pub fn probe(env: &ProbeEnv) -> HwReport {
-    let kernel = kernel_release();
-    let version = ffmpeg_version(&env.ffmpeg);
-    let mut nodes: Vec<PathBuf> = std::fs::read_dir(&env.dri)
+/// The render nodes, sorted.
+fn nodes(dri: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dri)
         .into_iter()
         .flatten()
         .flatten()
@@ -1045,10 +1267,54 @@ pub fn probe(env: &ProbeEnv) -> HwReport {
                 .is_some_and(|n| n.starts_with("renderD"))
         })
         .collect();
-    nodes.sort();
-    let mut devices: Vec<DeviceReport> =
-        nodes.iter().map(|n| probe_node(env, n, &kernel)).collect();
-    devices.extend(probe_nvenc(env));
+    v.sort();
+    v
+}
+
+/// The cards of this machine: every render node, and NVENC (no node). The id is none when the
+/// node can not be opened.
+pub(crate) fn cards(env: &ProbeEnv) -> Vec<(Option<PathBuf>, Option<String>)> {
+    let mut v: Vec<_> = nodes(&env.dri)
+        .into_iter()
+        .map(|n| {
+            let id = can_open(&n).then(|| card_id(env, &n));
+            (Some(n), id)
+        })
+        .collect();
+    v.extend(nvenc_id(env).map(|id| (None, Some(id))));
+    v
+}
+
+/// Runs the whole matrix. Slow (up to about 30 s per GPU): [`crate::hw`] runs it once per card,
+/// driver and version, and on "Test again".
+pub fn probe(env: &ProbeEnv) -> HwReport {
+    let kernel = kernel_release();
+    let devices = cards(env)
+        .into_iter()
+        .map(|(node, id)| match (&node, id) {
+            (Some(n), None) => closed(env, n, &kernel),
+            _ => probe_card(env, node.as_deref(), &mut |_, _| true),
+        })
+        .collect();
+    report_of(devices, ffmpeg_version(&env.ffmpeg), kernel)
+}
+
+/// Tests one card (NVENC without a node) and tells `note` what is about to run.
+pub(crate) fn probe_card(env: &ProbeEnv, node: Option<&Path>, note: Note) -> DeviceReport {
+    let mut p = Probe {
+        env,
+        note,
+        r: blank(env, node),
+        first: true,
+    };
+    let _ = match node {
+        Some(n) => p.node(n),
+        None => p.nvenc(),
+    };
+    p.r
+}
+
+pub(crate) fn report_of(devices: Vec<DeviceReport>, version: String, kernel: String) -> HwReport {
     let hint = devices.is_empty().then_some(Hint::NoRenderNode);
     HwReport {
         devices,
@@ -1057,25 +1323,6 @@ pub fn probe(env: &ProbeEnv) -> HwReport {
         probed_at: now_secs(),
         hint,
     }
-}
-
-/// The key a cached report is valid for: ffmpeg build, kernel, the scanned nodes.
-pub fn cache_key(env: &ProbeEnv) -> String {
-    let mut nodes: Vec<String> = std::fs::read_dir(&env.dri)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.starts_with("renderD"))
-        .collect();
-    nodes.sort();
-    format!(
-        "{}|{}|{}|{}",
-        ffmpeg_version(&env.ffmpeg),
-        kernel_release(),
-        nodes.join(","),
-        env.nvidia_ctl.exists()
-    )
 }
 
 #[cfg(test)]
@@ -1122,6 +1369,10 @@ mod tests {
                 Hint::OpenClMissing,
             ),
             ("No usable encoding profile found.", Hint::NotSupported),
+            (
+                "amdgpu: The CS has been cancelled because the context is lost.\nPermission denied",
+                Hint::GpuHung,
+            ),
             ("something new", Hint::Other),
             ("", Hint::Other),
         ];
@@ -1144,6 +1395,9 @@ mod tests {
             Hint::ToolkitMissing,
             Hint::DriverFailed,
             Hint::NotSupported,
+            Hint::GpuHung,
+            Hint::NotTested,
+            Hint::CacheNotWritable,
             Hint::Other,
         ] {
             assert!(!h.code().is_empty() && !h.text(None, None).is_empty());
@@ -1166,6 +1420,15 @@ mod tests {
         assert_eq!(tonemap_hint(h, false), Hint::DeviceNotOpenable);
         assert_eq!(tonemap_hint(Hint::Other, true), Hint::NotSupported);
         assert_eq!(tonemap_hint(Hint::NotSupported, true), Hint::NotSupported);
+    }
+
+    #[test]
+    fn a_failed_codec_on_a_working_device_never_blames_device_access() {
+        for h in [Hint::DeviceNotOpenable, Hint::DriverFailed] {
+            assert_eq!(proven_hint(h, true), Hint::Other);
+            assert_eq!(proven_hint(h, false), h);
+        }
+        assert_eq!(proven_hint(Hint::NotSupported, true), Hint::NotSupported);
     }
 
     #[test]
@@ -1221,6 +1484,7 @@ mod tests {
             sys_drm: d.path().join("sys"),
             nvidia_ctl: d.path().join("nvidiactl"),
             scratch: d.path().join("scratch"),
+            ..ProbeEnv::system(Path::new("ffmpeg"), d.path())
         };
         let r = probe(&env);
         assert!(r.devices.is_empty());
@@ -1248,6 +1512,7 @@ mod tests {
             sys_drm: d.path().join("sys"),
             nvidia_ctl: d.path().join("nvidiactl"),
             scratch: d.path().join("scratch"),
+            ..ProbeEnv::system(Path::new("ffmpeg"), d.path())
         };
         let r = probe(&env);
         let dev = &r.devices[0];

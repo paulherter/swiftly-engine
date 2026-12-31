@@ -132,7 +132,11 @@ async fn serve(
     let session = a.session.clone();
     let range_log = range.clone();
     let plan = blocking(&st.core, move |c| {
-        c.stream(&session, item, source, range.as_deref(), inm.as_deref())
+        let plan = c.stream(&session, item, source, range.as_deref(), inm.as_deref())?;
+        if !download {
+            c.note_original_taken(&session, item);
+        }
+        Ok(plan)
     })
     .await?;
     let opts = Opts { if_range, download };

@@ -21,6 +21,16 @@ fn the_words_are_those_of_the_web() {
         de(E::RequestAvailable, json!({"title": "Dune"})),
         pair("„Dune“ ist jetzt da", "")
     );
+    let ahead = |day: &str| json!({"title": "Dune", "notOut": day});
+    assert_eq!(
+        de(E::RequestApproved, ahead("2027-03-04")),
+        pair("„Dune“ ist freigegeben", "Erscheint am 4. März 2027")
+    );
+    assert_eq!(
+        words(E::RequestApproved, &ahead("2027-03-04"), Lang::En).sub,
+        "Out on March 4, 2027"
+    );
+    assert_eq!(de(E::RequestApproved, ahead("")).1, "Noch nicht erschienen");
     assert_eq!(
         de(
             E::MusicRequestDeclined,

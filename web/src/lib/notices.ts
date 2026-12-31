@@ -1,5 +1,6 @@
 // What a notice says and where it leads. The engine sends a key and arguments, never a sentence; the words are here.
 import type { Notice } from './api/notices';
+import { dayText } from './requests';
 
 type Tr = (de: string, vars?: Record<string, string | number>) => string;
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -14,10 +15,13 @@ export function noticeText(n: Pick<Notice, 'event' | 'args'>, tr: Tr): { title: 
   const episode = Number(n.args.episode) || 0;
   const code = [season ? `S${season}` : '', episode ? `F${episode}` : ''].filter(Boolean).join(' · ');
   const reason = text(n.args.reason);
+  // Approved, and not out yet: the day, or an empty text while nobody knows it.
+  const day = n.args.notOut;
+  const out = typeof day !== 'string' ? null : day ? tr('Erscheint am {day}', { day: dayText(day) }) : tr('Noch nicht erschienen');
   switch (n.event) {
     case 'request_approved':
     case 'music_request_approved':
-      return { title: tr('„{title}“ ist freigegeben', { title: name }), sub: artist };
+      return { title: tr('„{title}“ ist freigegeben', { title: name }), sub: out ?? artist };
     case 'request_available':
     case 'music_request_available':
       return { title: tr('„{title}“ ist jetzt da', { title: name }), sub: artist };

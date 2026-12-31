@@ -156,7 +156,7 @@ impl ArrApi for FakeApi {
             .collect();
         Box::pin(async move { Ok(f) })
     }
-    fn not_stuck(&self, _id: i64) -> Fut<'_, bool> {
+    fn not_stuck<'a>(&'a self, _id: i64, _: &'a [u32]) -> Fut<'a, bool> {
         let v = *self.0.has_file.lock().unwrap();
         Box::pin(async move { Ok(v) })
     }
@@ -3507,6 +3507,45 @@ async fn single_seasons_follow_the_switch_and_whole_series_otherwise() {
             .await,
         Err(EngineError::Invalid { .. })
     ));
+}
+
+// Whoever approves may not cut a show down to some seasons either; what was asked for before the switch still goes through.
+#[tokio::test]
+async fn with_whole_shows_only_nobody_approves_single_seasons() {
+    use engine_domain::requests::RequestOptions;
+    use engine_requests::ApproveOverrides;
+    let r = rig();
+    let u = user(2);
+    let ask = async |id: i64| {
+        let n = NewRequest::default();
+        let want = Some(vec![1, 2]);
+        r.svc
+            .request_title(&u, RequestKind::Tv, id, want, n)
+            .await
+            .unwrap()
+    };
+    let cut = |s: Vec<u32>| ApproveOverrides {
+        seasons: Some(s),
+        ..ApproveOverrides::default()
+    };
+    let (free, held) = (ask(100).await, ask(101).await);
+    // On: a manager may choose.
+    let q = r.svc.approve_with(&r.admin, free.id, cut(vec![2])).await;
+    assert_eq!(seasons_of(&q.unwrap()), vec![2]);
+    let off = RequestOptions {
+        partial_seasons: false,
+        specials: true,
+    };
+    r.svc.set_request_options(&r.admin, off).unwrap();
+    let q = r.svc.approve_with(&r.admin, held.id, cut(vec![2])).await;
+    assert!(matches!(q, Err(EngineError::Invalid { .. })), "{q:?}");
+    let now = r.svc.get(&r.admin, held.id).unwrap();
+    assert_eq!(
+        (now.state, seasons_of(&now)),
+        (RequestState::Pending, vec![1, 2])
+    );
+    let q = r.svc.approve_with(&r.admin, held.id, cut(vec![2, 1])).await;
+    assert_eq!(seasons_of(&q.unwrap()).len(), 2);
 }
 
 #[tokio::test]

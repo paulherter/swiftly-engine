@@ -338,7 +338,8 @@
       color: var(--color-accent-base);
     }
 
-    .tabs a:active {
+    .tabs a:active,
+    .tabs a[data-going] {
       opacity: 0.6;
     }
   }

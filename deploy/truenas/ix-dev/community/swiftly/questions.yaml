@@ -249,7 +249,7 @@ questions:
       attrs:
         - variable: intel_amd
           label: Use an Intel or AMD graphics chip
-          description: Passes /dev/dri to the app. Video conversion stays off until you turn it on in Settings > Convert.
+          description: Passes /dev/dri to the app. Video conversion stays off until you turn it on in Settings > Transcoding.
           schema:
             type: boolean
             default: false

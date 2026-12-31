@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engine_domain::music_requests::{
-    MusicAlbumDetail, MusicArtistDetail, MusicCatalog, MusicSearchResult,
+    ArtistSoFar, MusicAlbumDetail, MusicArtistDetail, MusicCatalog, MusicSearchResult,
 };
 use engine_domain::{EngineError, Result};
 use futures_util::future::{Either, select};
@@ -32,6 +32,35 @@ const PAUSE_MS: i64 = 30_000;
 /// Typing the same word again asks nobody.
 const KEEP: Duration = Duration::from_secs(10 * 60);
 const KEEP_MAX: usize = 200;
+
+/// So long an answer that is kept takes; whoever is slower has to look for it.
+const AT_ONCE: Duration = Duration::from_millis(200);
+/// When to look again for the rest of an artist: it is on its way, or nobody could tell just now.
+const SOON: Duration = Duration::from_secs(2);
+const LATER: Duration = Duration::from_secs(20);
+
+/// An artist as far as they are known.
+#[derive(Debug, Clone)]
+pub struct ArtistNow {
+    pub detail: MusicArtistDetail,
+    /// These are only some of the albums.
+    pub partial: bool,
+    /// When to ask again for the rest.
+    pub again: Option<Duration>,
+}
+
+impl From<ArtistSoFar> for ArtistNow {
+    fn from(f: ArtistSoFar) -> Self {
+        ArtistNow {
+            detail: f.detail,
+            partial: !f.whole,
+            again: (!f.whole).then_some(if f.reading { SOON } else { LATER }),
+        }
+    }
+}
+
+/// What Lidarr's catalogue said of an artist, by its address and their number.
+pub(super) type Heard = Arc<Mutex<HashMap<(String, String), (Instant, MusicArtistDetail)>>>;
 
 /// What Lidarr found, by its address and the word.
 pub(super) type Found = Arc<Mutex<HashMap<(String, String), (Instant, MusicSearchResult)>>>;
@@ -55,7 +84,7 @@ async fn soon<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
 
 impl MusicRequests {
     /// The connected Lidarr and its address, when it may be called now.
-    fn lidarr_open(&self) -> Option<(String, Box<dyn LidarrApi>)> {
+    pub(super) fn lidarr_open(&self) -> Option<(String, Box<dyn LidarrApi>)> {
         let w = self.lidarr.as_ref()?;
         let (cfg, key) = self.live_config(w).ok()?;
         if Self::blocked(w, self.now()) {
@@ -206,24 +235,129 @@ impl MusicRequests {
         first
     }
 
-    /// An artist with the albums, and whether those are only some of them (Lidarr's best hits).
+    /// An artist with what is known of the albums by now. Nobody waits for one source after the
+    /// other: what is kept comes at once, else MusicBrainz and Lidarr are asked side by side, and
+    /// after a moment whatever one of them has stands until the rest is here.
     pub async fn artist_outside(
         &self,
         cat: Option<&dyn MusicCatalog>,
         mbid: &str,
-    ) -> Result<Option<(MusicArtistDetail, bool)>> {
-        let first = match cat {
-            Some(c) => soon(c.artist_detail(mbid)).await,
-            None => Err(silent()),
+    ) -> Result<Option<ArtistNow>> {
+        let brainz = async {
+            match cat {
+                Some(c) => soon(c.artist_so_far(mbid)).await,
+                None => Err(silent()),
+            }
         };
-        if let Ok(Some(d)) = first {
-            return Ok(Some((d, false)));
+        tokio::pin!(brainz);
+        let mut said = tokio::time::timeout(AT_ONCE, &mut brainz).await.ok();
+        if let Some(Ok(Some(f))) = said {
+            return Ok(Some(f.into()));
         }
-        if let Some((_, api)) = self.lidarr_open()
-            && let Ok(Ok(Some(d))) = tokio::time::timeout(PATIENCE, api.artist_facts(mbid)).await
-        {
-            return Ok(Some((d, true)));
+        let lidarr = self.lidarr_open();
+        let key = lidarr
+            .as_ref()
+            .map(|(url, _)| (url.clone(), mbid.to_ascii_lowercase()));
+        let mut known = key.as_ref().and_then(|k| self.artist_heard(k));
+        let mut searched = known.is_some();
+        let (mut facts, mut late) = (None, false);
+        let kept = async {
+            let (_, api) = lidarr.as_ref()?;
+            let r = tokio::time::timeout(PATIENCE, api.artist_kept(mbid)).await;
+            r.ok()?.ok()?
+        };
+        let moment = tokio::time::sleep(HEAD_START);
+        tokio::pin!(kept, moment);
+        let mut looked = false;
+        loop {
+            // Lidarr's catalogue is slow: it is asked only when nothing quicker has all albums.
+            if (late || said.is_some())
+                && looked
+                && !searched
+                && let Some(k) = key.clone()
+            {
+                searched = true;
+                facts = self.ask_artist(k);
+            }
+            let over = said.is_some() && looked && facts.is_none();
+            if over || (known.is_some() && late) {
+                break;
+            }
+            tokio::select! {
+                r = &mut brainz, if said.is_none() => match r {
+                    Ok(Some(f)) => return Ok(Some(f.into())),
+                    r => said = Some(r),
+                },
+                r = &mut kept, if !looked => {
+                    looked = true;
+                    known = both(r, known);
+                }
+                r = async { facts.as_mut()?.await.ok()? }, if facts.is_some() => {
+                    facts = None;
+                    known = both(known, r);
+                }
+                () = &mut moment, if !late => late = true,
+            }
         }
-        first.map(|_| None)
+        let again = match &said {
+            None => SOON,
+            Some(Err(EngineError::Busy { retry_after })) => (*retry_after).clamp(LATER, 6 * LATER),
+            Some(_) => LATER,
+        };
+        match (known, said) {
+            (Some(detail), _) => Ok(Some(ArtistNow {
+                detail,
+                partial: true,
+                again: Some(again),
+            })),
+            (None, Some(r)) => r.map(|_| None),
+            (None, None) => Err(silent()),
+        }
     }
+
+    fn artist_heard(&self, key: &(String, String)) -> Option<MusicArtistDetail> {
+        let c = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        c.get(key)
+            .filter(|(at, _)| at.elapsed() < KEEP)
+            .map(|(_, d)| d.clone())
+    }
+
+    /// Asks Lidarr's catalogue apart from the page that wants it: the answer is kept for the next look.
+    fn ask_artist(
+        &self,
+        key: (String, String),
+    ) -> Option<oneshot::Receiver<Option<MusicArtistDetail>>> {
+        let (_, api) = self.lidarr_open()?;
+        let (tell, answer) = oneshot::channel();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let r = tokio::time::timeout(PATIENCE, api.artist_facts(&key.1)).await;
+            let r = r.ok().and_then(|r| r.ok().flatten());
+            if let Some(d) = &r {
+                let mut c = me.heard.lock().unwrap_or_else(|e| e.into_inner());
+                if c.len() >= KEEP_MAX {
+                    c.clear();
+                }
+                c.insert(key, (Instant::now(), d.clone()));
+            }
+            let _ = tell.send(r);
+        });
+        Some(answer)
+    }
+}
+
+/// What two sources know of one artist; the first one names them.
+fn both(a: Option<MusicArtistDetail>, b: Option<MusicArtistDetail>) -> Option<MusicArtistDetail> {
+    let (mut a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
+    };
+    for x in b.albums {
+        if !a.albums.iter().any(|y| y.mbid == x.mbid) {
+            a.albums.push(x);
+        }
+    }
+    a.albums
+        .sort_by(|x, y| (y.year, &y.release_date).cmp(&(x.year, &x.release_date)));
+    Some(a)
 }

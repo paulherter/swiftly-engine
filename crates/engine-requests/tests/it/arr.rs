@@ -948,7 +948,7 @@ async fn not_stuck_reads_radarr_hasfile_and_sonarr_statistics() {
     );
     assert!(
         RadarrClient::new(t, base(), "k")
-            .not_stuck(42)
+            .not_stuck(42, &[])
             .await
             .unwrap()
     );
@@ -960,14 +960,14 @@ async fn not_stuck_reads_radarr_hasfile_and_sonarr_statistics() {
     );
     assert!(
         !RadarrClient::new(t, base(), "k")
-            .not_stuck(42)
+            .not_stuck(42, &[])
             .await
             .unwrap()
     );
     let t = MockTransport::new().route_method(Method::Get, "/movie/42", 404, "{}");
     assert!(
         !RadarrClient::new(t, base(), "k")
-            .not_stuck(42)
+            .not_stuck(42, &[])
             .await
             .unwrap()
     );
@@ -979,7 +979,7 @@ async fn not_stuck_reads_radarr_hasfile_and_sonarr_statistics() {
     );
     assert!(
         SonarrClient::new(t, base(), "k")
-            .not_stuck(9)
+            .not_stuck(9, &[])
             .await
             .unwrap()
     );
@@ -991,7 +991,7 @@ async fn not_stuck_reads_radarr_hasfile_and_sonarr_statistics() {
     );
     assert!(
         !SonarrClient::new(t, base(), "k")
-            .not_stuck(9)
+            .not_stuck(9, &[])
             .await
             .unwrap()
     );
@@ -1007,7 +1007,7 @@ async fn not_stuck_while_the_title_is_not_out_yet() {
     );
     assert!(
         RadarrClient::new(t, base(), "k")
-            .not_stuck(42)
+            .not_stuck(42, &[])
             .await
             .unwrap()
     );
@@ -1019,7 +1019,7 @@ async fn not_stuck_while_the_title_is_not_out_yet() {
     );
     assert!(
         !RadarrClient::new(t, base(), "k")
-            .not_stuck(42)
+            .not_stuck(42, &[])
             .await
             .unwrap()
     );
@@ -1031,7 +1031,7 @@ async fn not_stuck_while_the_title_is_not_out_yet() {
     );
     assert!(
         SonarrClient::new(t, base(), "k")
-            .not_stuck(9)
+            .not_stuck(9, &[])
             .await
             .unwrap()
     );
@@ -1043,10 +1043,69 @@ async fn not_stuck_while_the_title_is_not_out_yet() {
     );
     assert!(
         !SonarrClient::new(t, base(), "k")
-            .not_stuck(9)
+            .not_stuck(9, &[])
             .await
             .unwrap()
     );
+}
+
+// Every season of a show is looked at for itself; one Sonarr says nothing of leaves the show as a whole.
+#[tokio::test]
+async fn not_stuck_looks_at_the_season_that_was_asked_for() {
+    for (seasons, fine) in [
+        (vec![1], true),
+        (vec![4], false),
+        (vec![5], true),
+        (vec![1, 5], true),
+        (vec![1, 4], false),
+        (vec![9], true),
+        (vec![], true),
+    ] {
+        let t = MockTransport::new().route_method(
+            Method::Get,
+            "/series/9",
+            200,
+            r#"{"id":9,"statistics":{"episodeFileCount":3,"episodeCount":13},"seasons":[
+                {"seasonNumber":1,"statistics":{"episodeFileCount":3,"episodeCount":3}},
+                {"seasonNumber":4,"statistics":{"episodeFileCount":0,"episodeCount":10}},
+                {"seasonNumber":5,"statistics":{"episodeFileCount":0,"episodeCount":0}}]}"#,
+        );
+        let c = SonarrClient::new(t, base(), "k");
+        assert_eq!(c.not_stuck(9, &seasons).await.unwrap(), fine, "{seasons:?}");
+    }
+}
+
+#[tokio::test]
+async fn radarr_names_the_day_it_holds_a_film_back_until() {
+    let day = |d: &str| Some(Some(d.to_owned()));
+    for (film, until) in [
+        (
+            r#""isAvailable":false,"minimumAvailability":"released","inCinemas":"2026-12-01T00:00:00Z","digitalRelease":"2027-02-02T00:00:00Z","physicalRelease":"2027-03-04T00:00:00Z""#,
+            day("2027-02-02"),
+        ),
+        (
+            r#""isAvailable":false,"minimumAvailability":"inCinemas","inCinemas":"2027-01-05T00:00:00Z","digitalRelease":"2027-02-02T00:00:00Z""#,
+            day("2027-01-05"),
+        ),
+        // It waits, and nobody knows until when.
+        (
+            r#""isAvailable":false,"minimumAvailability":"released","inCinemas":"2026-12-01T00:00:00Z""#,
+            Some(None),
+        ),
+        (
+            r#""isAvailable":true,"digitalRelease":"2027-02-02T00:00:00Z""#,
+            None,
+        ),
+    ] {
+        let body = format!(r#"{{"id":42,"hasFile":false,{film}}}"#);
+        let t = MockTransport::new().route_method(Method::Get, "/movie/42", 200, &body);
+        let c = RadarrClient::new(t, base(), "k");
+        assert_eq!(
+            c.held_until(42, "2026-12-31").await.unwrap(),
+            until,
+            "{film}"
+        );
+    }
 }
 
 // WP-4

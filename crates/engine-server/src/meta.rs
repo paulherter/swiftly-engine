@@ -15,6 +15,7 @@ use swiftly_net::redact::Secret;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Notify;
 
+use crate::config::variable;
 use crate::scanner::LibraryScanner;
 
 const KINDS: [&str; 6] = ["movie", "series", "season", "episode", "album", "artist"];
@@ -36,6 +37,8 @@ const MUSICBRAINZ_ENV: &str = "SWIFTLY_MUSICBRAINZ";
 const MB_BUDGET: u32 = 8;
 /// Artists looked at per pass for picture and text (about three requests each).
 const PROFILE_BUDGET: u32 = 12;
+/// Filled artist pictures that are looked at again per round.
+const RENEW_BUDGET: u32 = 2;
 /// Artist pictures (and album covers) fetched again per round after the cache was emptied.
 const LOST_MUSIC: u32 = 12;
 
@@ -74,7 +77,7 @@ pub enum KeySource {
 
 /// The built-in key of this build, unless `SWIFTLY_TMDB_BUILTIN=off`.
 pub fn builtin_key() -> Option<Secret> {
-    if std::env::var(BUILTIN_SWITCH_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(BUILTIN_SWITCH_ENV) == Some(false) {
         return None;
     }
     builtin_from(BUILTIN_KEY)
@@ -350,7 +353,7 @@ pub fn start(
         }
     }
     // MusicBrainz needs no key; `SWIFTLY_MUSICBRAINZ=off` switches the name look-ups off.
-    let mb = if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    let mb = if variable(MUSICBRAINZ_ENV) == Some(false) {
         None
     } else {
         crate::net::Transport::new().ok().map(|t| {
@@ -361,7 +364,7 @@ pub fn start(
         })
     };
     // Picture and text for the library's artists (Wikimedia, Wikipedia): same on/off switch.
-    let profile = if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    let profile = if variable(MUSICBRAINZ_ENV) == Some(false) {
         None
     } else {
         crate::net::Transport::new().ok().map(|t| {
@@ -378,7 +381,7 @@ pub fn start(
             handle: rt.handle().clone(),
         }) as Arc<dyn engine_domain::Identifier>
     });
-    let music = if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    let music = if variable(MUSICBRAINZ_ENV) == Some(false) {
         None
     } else {
         let covers = env.cache_dir.parent().and_then(music_covers);
@@ -738,6 +741,13 @@ async fn worker(c: Arc<Ctx>) {
                     Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e, "artist profile pass failed"),
                 }
+                match p.renew_pictures(RENEW_BUDGET, &allowed).await {
+                    Ok(0) => {}
+                    Ok(new) => tracing::info!(new, "artists got a newer picture"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "looking for newer artist pictures failed")
+                    }
+                }
             }
         }
         (c.problem)(c.tmdb_problem(&tally));
@@ -757,17 +767,20 @@ fn backfill_marker(lang: &str, country: &str) -> String {
 
 /// The text search behind the music request page and the track lists the slskd matcher needs
 /// (one MusicBrainz client, one limiter); none while MusicBrainz is switched off.
-pub fn music_search() -> Option<(
+pub fn music_search(
+    cache_dir: &std::path::Path,
+) -> Option<(
     Arc<dyn engine_domain::music_requests::MusicCatalog>,
     Arc<dyn engine_domain::music_requests::MusicAlbumInfo>,
 )> {
-    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
         return None;
     }
     crate::net::Transport::new().ok().map(|t| {
-        let m = Arc::new(engine_meta::MusicSearch::new(
-            engine_meta::MusicBrainzClient::new(t),
-        ));
+        let m = Arc::new(
+            engine_meta::MusicSearch::new(engine_meta::MusicBrainzClient::new(t))
+                .with_shelf(cache_dir.join("discographies")),
+        );
         (
             Arc::clone(&m) as Arc<dyn engine_domain::music_requests::MusicCatalog>,
             m as Arc<dyn engine_domain::music_requests::MusicAlbumInfo>,
@@ -778,7 +791,7 @@ pub fn music_search() -> Option<(
 /// The "Neu erschienen" source (new albums of the library's artists); none while MusicBrainz is
 /// switched off. It shares the one MusicBrainz request limiter with the request search.
 pub fn new_release_catalog() -> Option<Arc<dyn engine_domain::music_requests::NewReleaseCatalog>> {
-    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
         return None;
     }
     crate::net::Transport::new().ok().map(|t| {
@@ -791,7 +804,7 @@ pub fn new_release_catalog() -> Option<Arc<dyn engine_domain::music_requests::Ne
 /// The "Beliebte Künstler" source (ListenBrainz sitewide top artists, no key); none while the
 /// music catalogs are switched off with `SWIFTLY_MUSICBRAINZ=off`.
 pub fn top_artist_catalog() -> Option<Arc<dyn engine_domain::music_requests::TopArtistCatalog>> {
-    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
         return None;
     }
     crate::net::Transport::new().ok().map(|t| {
@@ -805,7 +818,7 @@ pub fn top_artist_catalog() -> Option<Arc<dyn engine_domain::music_requests::Top
 pub fn music_covers(
     cache_dir: &std::path::Path,
 ) -> Option<Arc<dyn engine_domain::music_requests::CoverSource>> {
-    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
         return None;
     }
     crate::net::Transport::new().ok().map(|t| {
@@ -819,7 +832,7 @@ pub fn music_covers(
 pub fn artist_pictures(
     cache_dir: &std::path::Path,
 ) -> Option<Arc<dyn engine_domain::music_requests::ArtistPictureSource>> {
-    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
         return None;
     }
     crate::net::Transport::new().ok().map(|t| {
@@ -849,11 +862,11 @@ const SIMILAR_ENV: &str = "SWIFTLY_SIMILAR_ARTISTS";
 pub fn song_catalog(
     cache_dir: &std::path::Path,
 ) -> Option<Arc<dyn engine_domain::music_requests::SongCatalog>> {
-    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
         return None;
     }
     crate::net::Transport::new().ok().map(|t| {
-        let similar = std::env::var(SIMILAR_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("on"));
+        let similar = variable(SIMILAR_ENV) == Some(true);
         Arc::new(engine_meta::Songs::new(t, cache_dir.join("songs")).with_similar(similar))
             as Arc<dyn engine_domain::music_requests::SongCatalog>
     })

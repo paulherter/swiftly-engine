@@ -11,7 +11,7 @@ function stored(): string[] {
 }
 
 /** The names the beta hides unless the hidden "Advanced" switch is on or the install already used them (see engine-core advanced.rs). */
-export const HIDDEN_FEATURES = ['scrobbling', 'optimized-versions', 'books', 'channel-packs', 'wish-cleanup', 'wish-overrides', 'hooks', 'delete-files', 'convert-limits'] as const;
+export const HIDDEN_FEATURES = ['scrobbling', 'books', 'channel-packs', 'wish-cleanup', 'wish-overrides', 'hooks', 'delete-files', 'convert-limits'] as const;
 export type HiddenFeature = (typeof HIDDEN_FEATURES)[number];
 
 /** Whether a hidden feature is on: `features` of GET /system lists exactly the ones that are. Until the server answered, the last

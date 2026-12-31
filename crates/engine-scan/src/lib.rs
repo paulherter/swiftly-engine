@@ -193,6 +193,8 @@ pub struct Scanner {
     pub(crate) used_since: Option<UsedSince>,
     /// See [`Scanner::without_file_events`].
     pub(crate) file_events: bool,
+    /// Where the system says what is mounted. See [`Scanner::with_mountinfo`].
+    mountinfo: PathBuf,
     /// Drives mounted inside a library folder.
     pub(crate) mounts: mounts::Mounts,
 }
@@ -216,6 +218,7 @@ impl Scanner {
             expecting: None,
             used_since: None,
             file_events: true,
+            mountinfo: PathBuf::from("/proc/self/mountinfo"),
             cancel: AtomicBool::new(false),
             trust_stable: Mutex::new(std::collections::HashSet::new()),
             probe_failed: Mutex::new(std::collections::HashSet::new()),
@@ -270,6 +273,17 @@ impl Scanner {
     pub fn without_file_events(mut self) -> Self {
         self.file_events = false;
         self
+    }
+
+    /// Takes what is mounted from this file, for tests.
+    #[doc(hidden)]
+    pub fn with_mountinfo(mut self, file: PathBuf) -> Self {
+        self.mountinfo = file;
+        self
+    }
+
+    pub(crate) fn mountinfo(&self) -> String {
+        std::fs::read_to_string(&self.mountinfo).unwrap_or_default()
     }
 
     pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
@@ -354,10 +368,14 @@ impl Scanner {
         let Ok(libs) = self.repos.libraries.list() else {
             return Vec::new();
         };
+        self.scan_these(&libs.iter().map(|l| l.id).collect::<Vec<_>>())
+    }
+
+    /// Like [`Scanner::scan_all`] for some of the libraries, in the same order: listed first, music last.
+    pub(crate) fn scan_these(&self, ids: &[Id]) -> Vec<Result<ScanReport>> {
         let guard = self.guard();
         self.cancel.store(false, Ordering::SeqCst);
-        let ids: Vec<Id> = libs.iter().map(|l| l.id).collect();
-        let reports = pipeline::run_all(self, &ids);
+        let reports = pipeline::run_all(self, ids);
         drop(guard);
         self.restore_after_scan();
         reports

@@ -1651,6 +1651,54 @@ fn nas04_tracks_never_starve_the_pending_list() {
     assert!(got.contains(&series), "{got:?}");
 }
 
+/// The first run over a big library is on its way: a film and an episode that arrive now are next,
+/// not last. A series that was never filled stands before its own season and episode.
+#[test]
+fn a_title_that_just_arrived_does_not_wait_behind_the_first_run() {
+    let f = Fix::new();
+    let kinds = ["movie", "series", "season", "episode"];
+    let movie = |n: &str| f.item(ItemKind::Movie, None, n, n, None, None);
+    let next = |limit| MetaRepo::pending_meta(&f.store, &kinds, NOW, limit).unwrap();
+    let (series, season, _, _) = f.show(true);
+    let filled = |id| MetaRepo::apply_meta(&f.store, id, MetaPatch::default(), NOW).unwrap();
+    for id in next(10) {
+        filled(id);
+    }
+    let old: Vec<Id> = (0..60).map(|i| movie(&format!("old{i}"))).collect();
+    let film = movie("new");
+    assert_eq!(next(50)[0], film);
+    let numbers = Numbers {
+        season: Some(2),
+        episode: Some(8),
+        ..Default::default()
+    };
+    let episode = f.item(
+        ItemKind::Episode,
+        Some(season),
+        "e8",
+        "Episode 8",
+        Some(numbers),
+        None,
+    );
+    assert_eq!(next(50)[..2], [episode, film]);
+
+    let (s2, n2, e2, _) = f.show(false);
+    assert_eq!(next(50)[..5], [s2, n2, e2, episode, film]);
+    assert_eq!(next(2), [s2, n2]);
+    for id in [s2, n2, e2, episode, film] {
+        filled(id);
+    }
+    let left = next(1000);
+    assert_eq!(left.len(), old.len());
+    assert!(left.iter().all(|i| old.contains(i)));
+    // Filled long ago: only after everything that has nothing yet, the longest ago first.
+    let again = MetaRepo::pending_meta(&f.store, &kinds, i64::MAX, 1000).unwrap();
+    assert_eq!(again[60], series);
+    assert_eq!(again.len(), 68);
+    let distinct: std::collections::HashSet<Id> = again.iter().copied().collect();
+    assert_eq!(distinct.len(), again.len());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn series_art_is_never_read_from_above_the_library_root() {
     let f = Fix::new();
@@ -4218,6 +4266,232 @@ mod artist_profile_tests {
         }
     }
 
+    const FOUND: &str = r#"{"query":{"search":[{"title":"Q42"}]}}"#;
+
+    fn put_state(f: &Fix, id: Id, change: impl Fn(&mut ArtistProfileState)) {
+        let mut st = state(f, id).unwrap();
+        change(&mut st);
+        SettingRepo::set(
+            &f.store,
+            &profile_key(id),
+            serde_json::to_value(st).unwrap(),
+            NOW,
+        )
+        .unwrap();
+    }
+
+    fn other_png() -> HttpResponse {
+        let mut b = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(9, 7)
+            .write_to(&mut b, image::ImageFormat::Png)
+            .unwrap();
+        HttpResponse::new(200, b.into_inner())
+    }
+
+    /// Wikidata names another picture by now.
+    fn newer() -> MockTransport {
+        MockTransport::new()
+            .route("/w/api.php", 200, FOUND)
+            .route(
+                "/w/api.php",
+                200,
+                r#"{"claims":{"P18":[{"rank":"normal","mainsnak":{"datavalue":{"value":"Band 2026.jpg"}}}]}}"#,
+            )
+            .route("/w/api.php", 200, INFO)
+    }
+
+    async fn renewed(j: &ArtistProfileJob<Shared>) -> u32 {
+        pass(j, "de").await;
+        j.renew_pictures(10, &|| true).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_old_picture_stays_until_the_newer_one_is_there() {
+        let (f, artist) = with_mbid();
+        pass(&job(&f, &canned(ENTITY, INFO)), "de").await;
+        let old = primary(&f, artist).unwrap();
+        // A picture that was just looked for is left alone for a month.
+        let m = Arc::new(newer());
+        assert_eq!(renewed(&job(&f, &m)).await, 0);
+        assert!(m.requests().is_empty());
+        // A server from before: nobody ever looked.
+        put_state(&f, artist, |st| {
+            st.picture_at = 0;
+            st.wikidata = None;
+        });
+        let down = Arc::new(newer().route("/wiki/Special:FilePath/Band%202026.jpg", 503, ""));
+        assert_eq!(renewed(&job(&f, &down)).await, 0);
+        assert_eq!(primary(&f, artist).unwrap().tag, old.tag);
+        assert!(std::path::Path::new(&old.path).is_file());
+        put_state(&f, artist, |st| {
+            st.picture_at = 0;
+            st.wikidata = None;
+        });
+        let m =
+            Arc::new(newer().route_response("/wiki/Special:FilePath/Band%202026.jpg", other_png()));
+        assert_eq!(renewed(&job(&f, &m)).await, 1);
+        let new = primary(&f, artist).unwrap();
+        assert_ne!(new.tag, old.tag);
+        assert!(std::path::Path::new(&new.path).is_file());
+        assert!(!std::path::Path::new(&old.path).exists());
+        let st = state(&f, artist).unwrap();
+        assert_eq!(st.picture.as_ref().unwrap().tag, new.tag);
+        assert!(
+            st.picture
+                .unwrap()
+                .source_url
+                .ends_with("File:Band_2026.jpg")
+        );
+        let n = m.requests().len();
+        assert_eq!(renewed(&job(&f, &m)).await, 0);
+        assert_eq!(m.requests().len(), n, "looked at again in a month only");
+    }
+
+    const DAY: i64 = 24 * 3600 * 1000;
+
+    /// So many artists with a filled picture, `Q1` looked at the longest ago; all of them are due.
+    async fn due(n: usize) -> (Fix, Vec<Id>) {
+        let (f, first) = with_mbid();
+        let library = f.row(first).library_id;
+        // Only an artist with an album is looked at.
+        let up = |kind, title: String, parent| ItemUpsert {
+            library,
+            kind,
+            parent,
+            existing: None,
+            logical_key: format!("{title}-lk"),
+            content_key: format!("{title}-ck"),
+            sort_title: title.to_lowercase(),
+            title,
+            original_title: None,
+            year: None,
+            premiere_at: None,
+            numbers: None,
+            confidence: Confidence::Strict,
+            provider_ids: vec![],
+            files: vec![],
+        };
+        let mut all = vec![first];
+        for i in 1..n {
+            let two = vec![
+                up(ItemKind::Artist, format!("More {i}"), None),
+                up(
+                    ItemKind::Album,
+                    format!("Record {i}"),
+                    Some(ParentRef::InBatch(0)),
+                ),
+            ];
+            all.push(f.store.upsert_batch(two).unwrap()[0]);
+        }
+        for (i, id) in all.iter().enumerate().skip(1) {
+            f.store
+                .set_if_unsure(engine_domain::ProviderRef {
+                    item_id: *id,
+                    provider: Provider::MusicBrainzArtist,
+                    external_id: format!("11111111-2222-3333-4444-{i:012}"),
+                    confidence: Some(1.0),
+                    fetched_at: NOW,
+                })
+                .unwrap();
+        }
+        let mut m = MockTransport::new()
+            .route("/wiki/Special:EntityData/Q42.json", 200, ENTITY)
+            .route("/w/api.php", 200, INFO)
+            .route_response("/wiki/Special:FilePath/Band%20live.jpg", png_resp())
+            .route("/api/rest_v1/page/summary/Die_Band", 200, SUMMARY_DE)
+            .route(&format!("/ws/2/artist/{MBID}"), 200, RELS);
+        for i in 1..n {
+            m = m.route(
+                &format!("/ws/2/artist/11111111-2222-3333-4444-{i:012}"),
+                200,
+                RELS,
+            );
+        }
+        pass(&job(&f, &Arc::new(m)), "de").await;
+        for (i, id) in all.iter().enumerate() {
+            assert!(primary(&f, *id).is_some());
+            put_state(&f, *id, |st| {
+                st.picture_at = 1 + i as i64;
+                st.wikidata = Some(format!("Q{}", i + 1));
+            });
+        }
+        (f, all)
+    }
+
+    /// Whom Wikidata was asked about, each once.
+    fn asked(m: &MockTransport) -> Vec<String> {
+        let mut all: Vec<String> = m
+            .requests()
+            .iter()
+            .filter_map(|r| {
+                let mut q = r.url.query_pairs();
+                q.find(|(k, _)| k == "entity").map(|(_, v)| v.into_owned())
+            })
+            .collect();
+        all.dedup();
+        all
+    }
+
+    const SAME: &str = r#"{"claims":{"P18":[{"rank":"normal","mainsnak":{"datavalue":{"value":"Band live.jpg"}}}]}}"#;
+
+    #[tokio::test]
+    async fn an_artist_whose_picture_fails_does_not_hold_up_the_others() {
+        let (f, all) = due(2).await;
+        let old = primary(&f, all[0]).unwrap();
+        let down = Arc::new(MockTransport::new().route("/w/api.php", 503, ""));
+        job(&f, &down).renew_pictures(1, &|| true).await.unwrap();
+        assert_eq!(asked(&down), ["Q1"]);
+        assert_eq!(primary(&f, all[0]).unwrap().tag, old.tag);
+        // The next round is for the next one, and then nobody is left for today.
+        let up = Arc::new(MockTransport::new().route("/w/api.php", 200, SAME));
+        for _ in 0..2 {
+            job(&f, &up).renew_pictures(1, &|| true).await.unwrap();
+        }
+        assert_eq!(asked(&up), ["Q2"]);
+        // In a day the first one gets another try, not in a month.
+        put_state(&f, all[0], |st| st.picture_at -= DAY);
+        job(&f, &up).renew_pictures(1, &|| true).await.unwrap();
+        assert_eq!(asked(&up), ["Q2", "Q1"]);
+    }
+
+    #[tokio::test]
+    async fn a_round_of_pictures_goes_on_after_a_failure_and_stops_after_three() {
+        let (f, _) = due(5).await;
+        let down = Arc::new(MockTransport::new().route("/w/api.php", 503, ""));
+        job(&f, &down).renew_pictures(10, &|| true).await.unwrap();
+        assert_eq!(asked(&down), ["Q1", "Q2", "Q3"]);
+    }
+
+    #[tokio::test]
+    async fn a_picture_of_the_owner_is_never_replaced() {
+        let (f, artist) = with_mbid();
+        pass(&job(&f, &canned(ENTITY, INFO)), "de").await;
+        put_state(&f, artist, |st| st.picture_at = 0);
+        let mut own = primary(&f, artist).unwrap();
+        own.source = "local".into();
+        ImageRepo::set(&f.store, own).unwrap();
+        let m = Arc::new(newer());
+        assert_eq!(renewed(&job(&f, &m)).await, 0);
+        assert!(m.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_artist_musicbrainz_gives_no_address_for_is_found_by_wikidata() {
+        let (f, artist) = with_mbid();
+        let m = Arc::new(
+            MockTransport::new()
+                .route(&format!("/ws/2/artist/{MBID}"), 503, "")
+                .route("/w/api.php", 200, FOUND)
+                .route("/w/api.php", 200, INFO)
+                .route("/wiki/Special:EntityData/Q42.json", 200, ENTITY)
+                .route_response("/wiki/Special:FilePath/Band%20live.jpg", png_resp())
+                .route("/api/rest_v1/page/summary/Die_Band", 200, SUMMARY_DE),
+        );
+        let p = pass(&job(&f, &m), "de").await;
+        assert_eq!((p.pictures, p.overviews), (1, 1));
+        assert!(primary(&f, artist).is_some());
+    }
+
     #[tokio::test]
     async fn an_artist_without_a_musicbrainz_id_is_skipped() {
         let (f, _artist, _album) = music_fix();
@@ -4399,6 +4673,35 @@ impl HttpTransport for SlowPictures {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         self.open.lock().unwrap().0 -= 1;
         self.inner.send(r).await
+    }
+}
+
+#[test]
+fn an_empty_second_tag_does_not_take_the_age_rating_away() {
+    for tags in [
+        "<mpaa>FSK 16</mpaa><certification></certification>",
+        "<mpaa>FSK 16</mpaa><certification> </certification>",
+        "<mpaa>FSK 16</mpaa><certification/>",
+        "<certification>FSK 16</certification><mpaa></mpaa>",
+        "<mpaa></mpaa><certification>FSK 16</certification>",
+    ] {
+        let text = format!("<movie><title>A</title>{tags}</movie>");
+        let n = nfo::parse(text.as_bytes()).unwrap();
+        assert_eq!(n.mpaa.as_deref(), Some("FSK 16"), "{tags}");
+    }
+}
+
+#[test]
+fn a_rating_with_a_decimal_comma_is_read() {
+    for text in [
+        "<movie><rating>7,8</rating></movie>",
+        "<movie><ratings><rating name=\"imdb\" max=\"10\"><value>7,8</value></rating></ratings></movie>",
+    ] {
+        assert_eq!(
+            nfo::parse(text.as_bytes()).unwrap().rating,
+            Some(7.8),
+            "{text}"
+        );
     }
 }
 

@@ -129,6 +129,7 @@ fn item_of(r: RowItem) -> w::DiscoverItem {
         status: status(r.status),
         in_library_item_id: r.in_library_item_id,
         request_id: r.request_id,
+        not_out: r.not_out.map(|n| w::NotOut { on: n.on }),
         on_watchlist: r.on_watchlist.then_some(true),
     }
 }
@@ -235,6 +236,7 @@ async fn library_items(
             status: w::DiscoverStatus::Available,
             in_library_item_id: Some(i.id.to_string()),
             request_id: None,
+            not_out: None,
             on_watchlist: None,
         })
         .collect();
@@ -297,6 +299,7 @@ async fn music_items(
                 status: status(status_of(false, state)),
                 in_library_item_id: None,
                 request_id: None,
+                not_out: None,
                 on_watchlist: None,
             }
         })
@@ -348,6 +351,7 @@ async fn top_artist_items(
                 status: status(status_of(a.in_library, state)),
                 in_library_item_id: None,
                 request_id: None,
+                not_out: None,
                 on_watchlist: None,
             }
         })

@@ -173,9 +173,23 @@ impl<S: Send + Sync> FromRequestParts<S> for Q {
     }
 }
 
+/// The whole numbers in the bodies of `PlaybackInfo` and the play reports.
+const NUMBER_KEYS: [&str; 7] = [
+    "MaxStreamingBitrate",
+    "StartTimeTicks",
+    "AudioStreamIndex",
+    "SubtitleStreamIndex",
+    "MaxAudioChannels",
+    "PositionTicks",
+    "VolumeLevel",
+];
+
 /// Parses a JSON body with case-insensitive top-level keys. `known` are the canonical
 /// (PascalCase) names; every key that matches one ignoring case is renamed to it.
 /// An empty body is `{}`.
+///
+/// Whole numbers sent as text are read as numbers, as Jellyfin does: its web client sends the
+/// chosen sound and subtitle track as `"1"` and `"-1"` when a film is started from its page.
 pub fn ci_json<T: DeserializeOwned>(body: &[u8], known: &[&str]) -> Result<T, ApiError> {
     let mut value: serde_json::Value = if body.iter().all(u8::is_ascii_whitespace) {
         serde_json::Value::Object(Default::default())
@@ -190,6 +204,20 @@ pub fn ci_json<T: DeserializeOwned>(body: &[u8], known: &[&str]) -> Result<T, Ap
                 && let Some(v) = map.remove(&k)
             {
                 map.entry((*canon).to_owned()).or_insert(v);
+            }
+        }
+        for key in NUMBER_KEYS {
+            // An empty text is "not set" in Jellyfin.
+            match map.get_mut(key) {
+                Some(serde_json::Value::String(s)) if s.is_empty() => {
+                    map.remove(key);
+                }
+                Some(v) => {
+                    if let Some(n) = v.as_str().and_then(|s| s.parse::<i64>().ok()) {
+                        *v = n.into();
+                    }
+                }
+                None => {}
             }
         }
     }

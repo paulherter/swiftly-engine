@@ -36,7 +36,7 @@
   import Asking from '#lib/title/Asking.svelte';
   import { Elsewhere, type Put } from '#lib/title/elsewhere.svelte';
   import RequestSheet from '#lib/ui/RequestSheet.svelte';
-  import { hueOf, isOpen, isOpenRequest, isRead, mayAsk, requestWords, restComes, saysItself, seasonMark, seasonName as outsideName, seasonPicks, seasonRow, seasonState, stateLabel, TONES } from '#lib/requests';
+  import { aheadOf, hueOf, isOpen, isOpenRequest, isRead, mayAsk, outWord, requestWords, restComes, saysItself, seasonMark, seasonName as outsideName, seasonPicks, seasonRow, seasonState, stateLabel, TONES } from '#lib/requests';
   import { tonesOf } from '#lib/image-tone';
   import { outsideCast, outsideLine } from '#lib/outside-person';
   import AskedBy from '#lib/title/AskedBy.svelte';
@@ -59,7 +59,7 @@
   import { answer, drop, taken } from '#lib/state/visit.svelte';
   import { nextLook } from '#lib/state/request-live';
   import { allEpisodes, askBelow, below, goneFrom, itemPage, knownBelow, matched, missingPage, pageKey, seasonEpisodes, type Detail } from '#lib/title/detail';
-  import { lang, t } from '#lib/i18n';
+  import { t } from '#lib/i18n';
 
   // One page for every title. One that is not here (`out`, by its number in the catalogue) has everything but the files: where "Abspielen"
   // stands it says "Anfragen", then how far the request is, and once the title has come the page goes on as its page in the library.
@@ -78,6 +78,8 @@
   const id = $derived(page.params.id ?? '');
   /** the page in the library of the title that has just come: what stands stays until that one is whole */
   let came = '';
+  /** The request it came by: who asked stays below the head as long as the page is open, and nothing moves up. */
+  let cameBy = $state.raw<{ of: string; r: RequestRow } | null>(null);
   // Administrators fix a title by hand: match again, edit, choose a picture.
   let fix = $state<'' | 'identify' | 'edit' | 'image' | 'refresh'>('');
   // Several episodes of the open season, changed together.
@@ -142,6 +144,8 @@
     }
     forget(`item:${k}`);
     drop(itemPage, k);
+    const r = outside.requestOf(away ?? undefined);
+    cameBy = r && { of: next, r };
     void goto(to, { replace: true });
   }
   $effect(() => () => void passes++);
@@ -150,7 +154,10 @@
     passes++;
     versionId = '';
     fresh = held = '';
-    untrack(() => void load(true));
+    untrack(() => {
+      if (cameBy?.of !== id) cameBy = null;
+      void load(true);
+    });
   });
 
   async function toggle(what: 'favorite' | 'played') {
@@ -414,7 +421,7 @@
     if (view.kind !== 'ready') return;
     const no = away ?? toOpen;
     const own = no === null ? undefined : view.data.seasons.find((s) => s.seasonNumber === no);
-    if (own) openSeason(own.id, null);
+    if (own) arrive(own.id);
     else if (outside.known && away !== null && !outside.missing.some((m) => m.number === away)) away = null;
     else if (toOpen !== null && outside.missing.some((m) => m.number === toOpen)) [away, toOpen] = [toOpen, null];
     else if (away === null && !view.data.seasons.length && outside.missing.length) {
@@ -423,8 +430,38 @@
       away = asked?.length ? Math.min(...asked) : (outside.missing.find((m) => m.number > 0 && m.mark !== 'have') ?? outside.missing.find((m) => m.number > 0) ?? outside.missing[0]).number;
     }
   });
+  /** A season that came while it was open: its episodes stay where they are until the ones of the library can take their place. */
+  let coming = '';
+  function arrive(own: string) {
+    if (coming === own) return;
+    const [of, no] = [id, away];
+    const go = () => of === id && no === away && openSeason(own, null);
+    if (no === null || seen.has(own) || (view.kind === 'ready' && view.data.episodes.some((e) => e.parentId === own))) return void go();
+    coming = own;
+    seasonEpisodes(own).then((l) => void seen.set(own, l), () => {}).then(() => ((coming = ''), go()));
+  }
   const openSeason = (own: string, no: number | null) => ([seasonId, away, toOpen, held] = [own || seasonId, no, null, id]);
   const ownNo = $derived(view.kind === 'ready' ? view.data.seasons.find((s) => s.id === seasonId)?.seasonNumber : undefined);
+  /** The season of a series that is open, here or not. */
+  const openNo = $derived(away ?? ownNo);
+  /** What can be done about the open season stands above its episodes; for a title that is not here at all in its head. */
+  const openPart = $derived(!!outside.known && seasonPicks(outside.known.d).find((s) => s.number === openNo)?.mark === 'part');
+  /** It came while it was open, and the page has not gone over to the season of the library yet. */
+  const arriving = $derived(away !== null && (outside.lands(away) || (view.kind === 'ready' && view.data.seasons.some((s) => s.seasonNumber === away))));
+  const deeds = $derived(away !== null ? !out && (!arriving || openPart) : !!outside.known && ownNo !== undefined && restComes(outside.known.d, outside.requestOf(ownNo), ownNo, named));
+  /** The room that took. It stays when the season is here, as long as that is open: nobody loses the line they read. */
+  let room = $state<{ season: number; height: number } | null>(null);
+  const measured = (el: HTMLElement, season: number) => {
+    const take = () => el.isConnected && (room = { season, height: el.offsetHeight });
+    const seen = new ResizeObserver(take);
+    seen.observe(el);
+    return { update: (n: number) => ((season = n), take()), destroy: () => seen.disconnect() };
+  };
+  const landed = $derived(!deeds && !out && !!room && room.season === openNo && !openPart);
+  function pickSeason(own: string, no: number | null) {
+    room = null;
+    openSeason(own, no);
+  }
   /** Something of the series can still be asked for: a missing season, or the rest of one. */
   const canAsk = $derived(!!outside.known && !outside.known.bare && mayAsk(outside.known.rights, 'tv') && !outside.known.d.waitsForService && seasonPicks(outside.known.d).some(isOpen));
   /** The film is here in 4K only, and its HD comes from a server of its own. */
@@ -527,9 +564,9 @@
   function seasonMenu(b: HTMLElement) {
     if (view.kind !== 'ready') return;
     const rows = seasonRow(uniqueById(view.data.seasons), outside.missing).map((s): MenuRow => {
-      if (!('number' in s)) return { label: seasonName(s), on: away === null && s.id === seasonId, pick: () => openSeason(s.id, null) };
+      if (!('number' in s)) return { label: seasonName(s), on: away === null && s.id === seasonId, pick: () => pickSeason(s.id, null) };
       const word = s.mark === 'have' ? t('da') : seasonMark(outside.known!.d, outside.requestOf(s.number), s.number);
-      return { n: isOpen(s) && canAsk ? 'plus' : undefined, label: outsideName(s.number), dev: word, on: s.number === away, pick: () => (stopSelecting(), openSeason('', s.number)) };
+      return { n: isOpen(s) && canAsk ? 'plus' : undefined, label: outsideName(s.number), dev: word, on: s.number === away, pick: () => (stopSelecting(), pickSeason('', s.number)) };
     });
     openMenu(b, { title: t('Staffel wählen'), rows });
   }
@@ -550,9 +587,9 @@
     const season = k.d.card.kind === 'tv' ? (away ?? undefined) : undefined;
     const state = season === undefined ? (r?.state ?? k.d.request?.state ?? null) : seasonState(k.d, r, season);
     const st = state && !['available', 'partially_available'].includes(state) && !saysItself(state, r, !!k.rights?.manage) ? stateLabel({ state, progress: r?.progress, error: r?.error }) : null;
-    const day = k.d.card.kind === 'movie' && k.d.card.releaseDate ? new Date(`${k.d.card.releaseDate}T00:00`) : null;
+    const ahead = aheadOf(k.d, r, season);
     return [
-      day && day.getTime() > Date.now() ? { n: 'cal' as const, text: t('Erscheint am {day}', { day: day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) }) } : null,
+      ahead ? { n: 'cal' as const, text: outWord(ahead) } : null,
       st ? { dot: TONES[st.tone], text: st.text } : null
     ].filter((x) => x !== null);
   }
@@ -590,7 +627,7 @@
 {:else if view.kind === 'ready'}
   {@const item = view.data.item}
   {@const k = out ? (outside.known ?? out) : null}
-  {@const mine = k ? outside.requestOf(item.kind === 'series' ? (away ?? undefined) : undefined) : null}
+  {@const mine = k ? outside.requestOf(item.kind === 'series' ? (away ?? undefined) : undefined) : cameBy?.of === item.id ? cameBy.r : null}
   {@const ud = marks.of(item)}
   {@const series = item.kind === 'series'}
   {@const file = item.files.find((f) => f.id === versionId) ?? item.files[0]}
@@ -638,12 +675,15 @@
         <div class="pgrid">{@render similars()}</div>
       {/snippet}
       {#snippet episodes()}
+        {#if deeds && openNo !== undefined}
+          <!-- One place for every season: a deed that is under way ends here, whichever is open by then. -->
+          <div class="act" use:measured={openNo} style:min-height={arriving && room ? `${room.height}px` : undefined}>{@render act(openNo)}</div>
+        {:else if landed}
+          <div class="act" style:min-height="{room?.height}px"><div class="s-side-btn s-wait s-c">{t('Auf deinem Server')}</div></div>
+        {/if}
         {#if away !== null}
-          {@const season = away}
-          {#snippet deed()}{@render act(season)}{/snippet}
-          <SeasonAway tmdbId={outsideNo} {season} act={k ? undefined : deed} />
+          <SeasonAway tmdbId={outsideNo} season={away} />
         {:else}
-          {#if outside.known && ownNo !== undefined && restComes(outside.known.d, outside.requestOf(ownNo), ownNo, named)}<div class="act">{@render act(ownNo)}</div>{/if}
           {#if eps.kind === 'loading'}
             <div class="wait" aria-busy="true">{#each [0, 1, 2, 3] as n (n)}<span class="s-sk s-c epsk"></span>{/each}</div>
           {:else if eps.kind === 'failed'}
@@ -720,6 +760,7 @@
 
   .act {
     display: grid;
+    align-content: start;
     gap: var(--p-16);
     width: var(--p-350);
     max-width: 100%;

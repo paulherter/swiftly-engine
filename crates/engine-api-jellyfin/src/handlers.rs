@@ -3,7 +3,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use engine_core::transcode::{Aud, ClientProfile, PlayDecision, PlayMethod, Vid};
+use engine_core::tcswitch::{self, Decided};
+use engine_core::transcode::{Aud, ClientProfile, PlayDecision, PlayMethod, Verdict, Vid};
 use engine_core::{LoginOk, LoginRequest, ProgressKind, ProgressReport};
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, SortField, SortOrder};
 use serde_json::{Value, json};
@@ -1128,7 +1129,7 @@ pub async fn playback_info(
     // A low MaxStreamingBitrate: the pre-made version of a file is offered as a direct stream
     // instead of a live transcode (OPT-2).
     let by_name = wanted.is_some();
-    let (plan, decisions, ladders, natural_first) = blocking(&st.core, move |c| {
+    let (plan, decisions, ladders, natural_first, conversion_on) = blocking(&st.core, move |c| {
         let mut plan = c.playback_info(&s, id)?;
         // The file that `/Videos/{id}/stream` plays when the client names no source.
         let natural_first = plan.sources.first().map(|v| v.file.id);
@@ -1140,7 +1141,7 @@ pub async fn playback_info(
                 max_bps.and_then(|b| u64::try_from(b).ok()),
             );
         }
-        let d = c.decide_play(&s, &plan.sources, profile.as_ref());
+        let d = c.decide_play(&s, &plan.sources, profile.as_ref(), max_bps);
         let ladders: Vec<Option<String>> = plan
             .sources
             .iter()
@@ -1150,11 +1151,12 @@ pub async fn playback_info(
                     plan.item.row.id,
                     src.file.id,
                     max_bps,
-                    src.info.as_ref().and_then(|i| i.bitrate),
+                    engine_core::conditions::rate_of(src)
+                        .and_then(|r| i64::try_from(r.bps()?).ok()),
                 )
             })
             .collect();
-        Ok((plan, d, ladders, natural_first))
+        Ok((plan, d, ladders, natural_first, c.transcoding_enabled()))
     })
     .await?;
     // Only an item this user may see earns a grant, so random ids can not crowd the map.
@@ -1162,7 +1164,9 @@ pub async fn playback_info(
     a.grant_stream(id, wanted.filter(|w| *w != item_id));
     let mut media_sources = Vec::new();
     let mut error_code = None;
-    for ((src, decision), ladder) in plan.sources.iter().zip(decisions).zip(ladders) {
+    for ((src, verdict), ladder) in plan.sources.iter().zip(decisions).zip(ladders) {
+        let method = verdict.method_word();
+        let Verdict { decision, why } = verdict;
         // The item's own id names its first source, like its file id does.
         let is_first = Some(src.file.id) == natural_first;
         if wanted.is_some_and(|w| src.file.id != w && !(is_first && w == item_id)) {
@@ -1242,6 +1246,30 @@ pub async fn playback_info(
                 dto.transcoding_sub_protocol = protocol.into();
                 dto.transcoding_container = Some(container.into());
             }
+        }
+        // One line per question: the first source is the one an app takes.
+        if media_sources.is_empty() {
+            let premade = ladder.is_some();
+            st.core.note_decision(
+                &a.session,
+                Decided {
+                    api: "jellyfin",
+                    play_session: &plan.play_session_id,
+                    item: item_id,
+                    source: src,
+                    method: if premade {
+                        tcswitch::method::PREMADE
+                    } else {
+                        method
+                    },
+                    limit_asked: asked_bps.filter(|b| *b > 0),
+                    limit: max_bps
+                        .and_then(|b| u64::try_from(b).ok())
+                        .filter(|b| *b > 0),
+                    reasons: why,
+                    conversion_on,
+                },
+            );
         }
         // Also when no live stream fits the low limit (no decision): the pre-made version does.
         if let Some(url) = ladder {
@@ -1645,20 +1673,36 @@ pub async fn serve_image(
         "public, max-age=86400"
     };
     if resize && let Some(svc) = core.image_service().cloned() {
-        let k2 = kind.clone();
-        let img = image_source(&core, id, k2, index).await?;
         let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
         // A `format` in the URL counts more than what the client says it accepts.
         let asked = img_param(&q, "format").and_then(|v| engine_images::OutFormat::from_param(&v));
         let format = asked.unwrap_or_else(|| engine_images::OutFormat::negotiate(accept));
-        let mut req = engine_images::Request::new(img.path.clone(), format);
+        let mut req = engine_images::Request::new(std::path::PathBuf::new(), format);
         req.strict = asked.is_some();
         req.max_width = img_num(&q, "maxwidth").or(img_num(&q, "width"));
         req.max_height = img_num(&q, "maxheight").or(img_num(&q, "height"));
         req.fill_width = img_num(&q, "fillwidth");
         req.fill_height = img_num(&q, "fillheight");
         req.quality = img_num(&q, "quality").map_or(80, engine_images::clamp_quality);
-        match svc.render(req).await {
+        // The finished copy first: the original may lie on a disk that sleeps.
+        let (k2, r2, s2) = (kind.clone(), req.clone(), svc.clone());
+        let done = blocking(&core, move |c| {
+            let Ok(row) = c.image(id, dto::image_aliases(&k2), index) else {
+                return Ok(None);
+            };
+            let (path, tag) = (row.path.into(), row.tag);
+            Ok(s2.recall(&engine_images::Request { path, tag, ..r2 }))
+        })
+        .await?;
+        let done = match done {
+            Some(done) => Ok(done),
+            None => {
+                let img = image_source(&core, id, kind.clone(), index).await?;
+                (req.path, req.tag) = (img.path, img.tag);
+                svc.render(req).await
+            }
+        };
+        match done {
             Ok(done) => {
                 let etag = format!("\"{}\"", done.etag);
                 if etag_in.as_deref() == Some(etag.as_str()) {

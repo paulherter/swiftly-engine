@@ -42,7 +42,7 @@ One Docker container, for a computer or NAS with Intel, AMD or ARM. In beta.
 
 ## Status
 
-Beta (0.1.0-beta.5). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
+Beta (0.1.0-beta.6). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
 Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md) before you move a library over. The [roadmap](ROADMAP.md) lists what is
 planned, being built and in a beta, and the [changelog](CHANGELOG.md) lists what each release changed.
 
@@ -327,7 +327,7 @@ First look at `docker compose ps` and `docker compose logs --tail 50 swiftly-eng
 | No folders are found | The path before `:/media:ro` is wrong, or the user in `PUID` may not read it. Look: `docker compose exec --user <PUID>:<PGID> swiftly-engine ls /media` |
 | Titles are gone, or "Media folder" under Settings > System | A disk or a network drive is away. Nothing is deleted: [what happens to the titles](docs/FAQ.md#what-happens-to-titles-whose-files-are-gone) |
 | Titles have no pictures | The server must reach `api.themoviedb.org` and `image.tmdb.org`; some ad blockers in the router stop them |
-| A film does not play | Video conversion is off on a new server: Settings > Convert ([why](docs/FAQ.md#why-is-video-conversion-off)) |
+| A film does not play | Video conversion is off on a new server: Settings > Transcoding ([why](docs/FAQ.md#why-is-video-conversion-off)) |
 | "the database was made by a newer version" | The image is older than the database. Take the newer one again, or: [Going back](#going-back) |
 | The password is forgotten | [The command](#backups-recovery-and-support) `admin reset-password` |
 

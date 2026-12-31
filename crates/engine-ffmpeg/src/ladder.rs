@@ -9,8 +9,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::argv::{FORMAT_WHITELIST, Hw, file_arg, gpu_chain, hw_input_args, s};
-use crate::chain::{effective_decode, effective_tone, upload};
+use crate::argv::{FORMAT_WHITELIST, Hw, file_arg, hw_input_args, s};
+use crate::chain::{decoded_chain, effective_decode, effective_tone, upload};
 use crate::tonemap::{self, ToneMap};
 
 /// Fixed GOP and segment length in seconds: every level cuts at the same times, so a player can
@@ -167,10 +167,7 @@ pub fn level_argv(j: &LadderSpec, l: Level, hw: Hw) -> Vec<OsString> {
     ]);
     let h = l.height;
     let chain = match (decode, tone) {
-        (true, Some(t)) => {
-            tonemap::gpu_chain(hw, t, Some(h), false).unwrap_or_else(|| gpu_chain(hw, Some(h)))
-        }
-        (true, None) => gpu_chain(hw, Some(h)),
+        (true, t) => decoded_chain(hw, t, Some(h), false),
         (false, Some(t)) => {
             // Software decode: scale, tone map on the CPU, upload; or upload 10-bit and map on the GPU.
             let mut parts = vec![format!("scale=-2:{h}")];
@@ -207,6 +204,7 @@ pub fn level_argv(j: &LadderSpec, l: Level, hw: Hw) -> Vec<OsString> {
             s("0"),
         ]),
     }
+    a.extend(crate::chain::forced_idr(hw).map(s));
     a.extend([
         s("-b:v"),
         s(b.clone()),

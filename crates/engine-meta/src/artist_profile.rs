@@ -15,6 +15,8 @@
 //! picture bytes sniffed. MusicBrainz goes through the shared one-request-a-second limiter and
 //! the shared pause after a "slow down". A look that found nothing is repeated after a day; a
 //! network failure (timeout, connection, 5xx, 429) is not remembered at all. Bounded per pass, never on a request path.
+//! A picture filled here is looked at again every 30 days, a few per pass; the old one stays until
+//! the new one is there. An artist whose address MusicBrainz does not give out is found by Wikidata.
 
 use engine_domain::artist_profile::{
     ArtistProfileState, OverviewCredit, PictureCredit, profile_key,
@@ -29,7 +31,7 @@ use swiftly_net::{HttpTransport, Url};
 use crate::artist_pictures::{
     GetFail, JSON_BYTES, PICTURE_BYTES, THUMB, commons_file_from_rels, commons_file_of_page,
     commons_thumb_url, get_checked_kind, p18_file, profile_host_allowed, sitelink_title,
-    wikidata_id_from_rels,
+    wikidata_id_from_rels, wikidata_id_from_search, wikidata_pictures_url, wikidata_search_url,
 };
 use crate::covers::sniff;
 use crate::job::MetaEnv;
@@ -38,6 +40,8 @@ use crate::musicbrainz::{
 };
 
 const RETRY_AFTER_MS: i64 = 24 * 3600 * 1000;
+/// A filled picture is this long good before somebody looks for a newer one.
+const RENEW_AFTER_MS: i64 = 30 * 24 * 3600 * 1000;
 /// The longest text kept (characters).
 const MAX_TEXT_CHARS: usize = 3000;
 /// Failures in a row (network) after which the pass gives up until the next one.
@@ -235,10 +239,8 @@ impl<T: HttpTransport> ArtistProfileJob<T> {
         allowed: &(dyn Fn() -> bool + Sync),
     ) -> Result<ProfilePass> {
         let mut pass = ProfilePass::default();
-        if self.now() < mb_paused_until(&self.env) {
-            pass.stopped = true;
-            return Ok(pass);
-        }
+        // While MusicBrainz wants to be left alone Wikidata knows most artists by their number, too.
+        let mut mb = self.now() >= mb_paused_until(&self.env);
         // Who needs a look: never looked first, then the longest ago.
         let mut todo: Vec<(i64, ItemRow, String, bool, bool)> = Vec::new();
         let mut start = 0u32;
@@ -277,19 +279,21 @@ impl<T: HttpTransport> ArtistProfileJob<T> {
             }
             pass.looked += 1;
             let mut st = self.state(row.id);
-            match self.one(&row, &mbid, pic, ov, lang, &mut st).await {
+            match self
+                .one(&row, &mbid, (pic, ov), lang, &mut st, &mut mb)
+                .await
+            {
                 Ok((p, o)) => {
                     fails = 0;
-                    mb_unpause(&self.env);
+                    if mb {
+                        mb_unpause(&self.env);
+                    }
                     pass.pictures += u32::from(p);
                     pass.overviews += u32::from(o);
                     st.at = self.now();
                     self.save(row.id, &st);
                 }
                 Err(Fail::Mb(e)) => {
-                    if let MbError::RateLimited(after) = e {
-                        mb_pause(&self.env, after);
-                    }
                     if e.transient() {
                         tracing::warn!(error = %e, "artist profile: MusicBrainz is busy, the rest waits");
                         pass.stopped = true;
@@ -383,19 +387,40 @@ impl<T: HttpTransport> ArtistProfileJob<T> {
             .map_err(|_| Fail::Fixed)
     }
 
-    /// Fills what is missing; returns (picture filled, text filled).
+    /// Fills what is missing, a picture and a text; returns (picture filled, text filled).
     async fn one(
         &self,
         row: &ItemRow,
         mbid: &str,
-        need_pic: bool,
-        need_ov: bool,
+        (need_pic, need_ov): (bool, bool),
         lang: &str,
         st: &mut ArtistProfileState,
+        mb: &mut bool,
     ) -> std::result::Result<(bool, bool), Fail> {
-        let rels = self.mb.artist_url_rels(mbid).await?;
-        let qid = wikidata_id_from_rels(&rels);
-        let rel_file = commons_file_from_rels(&rels).filter(|_| need_pic);
+        let rels = if *mb {
+            self.mb.artist_url_rels(mbid).await
+        } else {
+            Err(MbError::RateLimited(None))
+        };
+        let (qid, rel_file) = match rels {
+            Ok(rels) => (
+                wikidata_id_from_rels(&rels),
+                commons_file_from_rels(&rels).filter(|_| need_pic),
+            ),
+            Err(e) if e.transient() => {
+                if let (true, MbError::RateLimited(after)) = (*mb, e) {
+                    mb_pause(&self.env, after);
+                }
+                *mb = false;
+                match self.wikidata_of(mbid).await {
+                    Ok(Some(q)) => (Some(q), None),
+                    _ => return Err(e.into()),
+                }
+            }
+            Err(e) => return Err(e.into()),
+        };
+        st.wikidata.clone_from(&qid);
+        let linked = rel_file.is_some();
         let entity = match &qid {
             Some(q) if (need_pic && rel_file.is_none()) || need_ov => {
                 let url =
@@ -412,12 +437,146 @@ impl<T: HttpTransport> ArtistProfileJob<T> {
             });
             if let Some(file) = file {
                 done.0 = self.fill_picture(row.id, &file, st).await?;
+                // The picture MusicBrainz links to can be years old: Wikidata is asked soon, too.
+                if done.0 && !linked {
+                    st.picture_at = self.now();
+                }
             }
         }
         if need_ov && let (Some(e), Some(q)) = (entity.as_ref(), qid.as_deref()) {
             done.1 = self.fill_overview(row, e, q, lang, st).await?;
         }
         Ok(done)
+    }
+
+    async fn wikidata_of(&self, mbid: &str) -> std::result::Result<Option<String>, Fail> {
+        let url = wikidata_search_url(mbid).ok_or(Fail::Fixed)?;
+        Ok(self
+            .json(url)
+            .await?
+            .as_ref()
+            .and_then(wikidata_id_from_search))
+    }
+
+    /// The row of the picture that was filled here, as long as it is still that one.
+    fn filled(&self, item: Id, st: &ArtistProfileState) -> Option<ImageRow> {
+        let tag = &st.picture.as_ref()?.tag;
+        let list = self.env.images.list(ImageOwner::Item, item).ok()?;
+        list.into_iter()
+            .find(|i| i.idx == 0 && i.kind == "primary" && i.source == "wikimedia" && i.tag == *tag)
+    }
+
+    /// Looks whether Wikidata names a newer picture for up to `budget` artists whose picture was filled
+    /// here, the longest ago first. Returns how many got one.
+    pub async fn renew_pictures(
+        &self,
+        budget: u32,
+        allowed: &(dyn Fn() -> bool + Sync),
+    ) -> Result<u32> {
+        let now = self.now();
+        let mut todo: Vec<(i64, Id, String)> = Vec::new();
+        let mut start = 0u32;
+        loop {
+            let page = self.env.items.query(&ItemQuery {
+                kinds: vec![ItemKind::Artist],
+                hide_missing: true,
+                start,
+                limit: 200,
+                ..ItemQuery::default()
+            })?;
+            let n = page.items.len() as u32;
+            for row in page.items {
+                let Some(mbid) = Self::mbid(&row) else {
+                    continue;
+                };
+                let st = self.state(row.id);
+                // Looked at in the future: the clock was set back since.
+                let due = st.picture_at > now || now - st.picture_at >= RENEW_AFTER_MS;
+                if due && self.filled(row.id, &st).is_some() {
+                    todo.push((st.picture_at, row.id, mbid));
+                }
+            }
+            if n < 200 {
+                break;
+            }
+            start += n;
+        }
+        todo.sort_by_key(|t| t.0);
+        let (mut new, mut fails) = (0, 0);
+        for (_, item, mbid) in todo.into_iter().take(budget as usize) {
+            if !allowed() {
+                break;
+            }
+            let mut st = self.state(item);
+            let looked = self.renew(item, &mbid, &mut st).await;
+            st.picture_at = self.now();
+            match looked {
+                Ok(done) => {
+                    fails = 0;
+                    new += u32::from(done);
+                }
+                Err(Fail::Fixed) => {}
+                // It does not answer: the old picture stays, and it is asked again in a day. The ones
+                // behind it have their turn.
+                Err(Fail::Net | Fail::Mb(_)) => {
+                    fails += 1;
+                    st.picture_at -= RENEW_AFTER_MS - RETRY_AFTER_MS;
+                }
+            }
+            self.save(item, &st);
+            if fails >= MAX_FAILS {
+                tracing::warn!("artist profile: Wikimedia does not answer, newer pictures wait");
+                break;
+            }
+        }
+        Ok(new)
+    }
+
+    async fn renew(
+        &self,
+        item: Id,
+        mbid: &str,
+        st: &mut ArtistProfileState,
+    ) -> std::result::Result<bool, Fail> {
+        if st.wikidata.is_none() {
+            st.wikidata = self.wikidata_of(mbid).await?;
+        }
+        let Some(qid) = st.wikidata.clone() else {
+            return Ok(false);
+        };
+        let url = wikidata_pictures_url(&qid).ok_or(Fail::Fixed)?;
+        let Some(claims) = self.json(url).await? else {
+            return Ok(false);
+        };
+        let entity = serde_json::json!({ "entities": { &qid: claims } });
+        let Some(file) = p18_file(&entity, &qid) else {
+            return Ok(false);
+        };
+        let now = st.picture.as_ref().map(|c| c.source_url.as_str());
+        if now.and_then(commons_file_of_page).as_ref() == Some(&file) {
+            return Ok(false);
+        }
+        let Some((bytes, content_type, credit)) = self.download_picture(&file).await? else {
+            return Ok(false);
+        };
+        // Somebody may have put in another one meanwhile.
+        let Some(old) = self.filled(item, st) else {
+            return Ok(false);
+        };
+        if self
+            .put_picture(item, &bytes, content_type, &credit.tag)
+            .is_err()
+        {
+            return Ok(false);
+        }
+        if credit.tag != old.tag {
+            let path = std::path::PathBuf::from(old.path);
+            if path.starts_with(self.env.cache_dir.join("artist-profile")) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        st.picture = Some(credit);
+        Ok(true)
     }
 
     async fn fill_picture(

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.1.0-beta.6
+
+- Music requests: whoever asks for a single song gets it, also when the file that came is from the album or a compilation and Lidarr refuses it. The server takes it when artist, title and length surely match; a live, remix or karaoke version is not taken for the original. Nothing that is in the library already is replaced.
+- Music requests: when only a wrong file came, the request says so and the search goes on, instead of "Requested" for ever.
+- Music requests: a short moment without Lidarr is a pause of half a minute, no longer up to a quarter of an hour for all of them.
+- Music: the page of an artist opens at once and then lists all albums, singles and EPs. Before, it could wait half a minute and then show only the best known.
+- Music: pictures of artists are looked at again every month, so a new one comes by itself. The old one stays until then.
+- Music charts: songs that a few people play very often no longer fill the top, a member of a band counts with the band, and more songs have their cover.
+- Music requests: a requested single or EP is called one, no longer "Album".
+- Music: long lists of songs, albums and artists scroll more smoothly.
+- In Safari the side bar moves more smoothly between Player and Music.
+- Films and series with .nfo files: the age rating stays when the file names it twice and one of the two is empty, and a score written "7,8" is read.
+- Pictures: a tile that was made once comes without a look at the original, also after a restart. Before, every tile opened the picture next to the film and woke sleeping disks.
+- Disks: a library that lies only on network shares, or whose folders are not watched, is read in full once a night, no longer every five minutes of the night. New files there may show up later at night than before: a share is then only looked at while somebody uses the server or a download is expected, a library that is not watched waits for the next night, for "read again" or for word from Radarr or Sonarr. Everything else is read as before.
+- New titles get their description and pictures first, also while a large library is matched for the first time.
+- Setup: a large folder shows how many titles it has. Before, counting ended after 5000 entries.
+- Series: "Latest" is sorted by the newest episode the person may see. Before, an episode locked by its age rating or a tag moved its series to the front.
+- Plugins: restarting the server while a plugin works no longer counts as a crash that switches it off, and a plugin that waits for a slow address no longer holds up the others.
+- After a restart the server no longer opens every video once to see what it already knows.
+- Settings by variable: every switch takes "true", "yes", "on", "1" and "false", "no", "off", "0". Before, SWIFTLY_SEGMENTS=false did not switch the intro search off.
+- Requests: when single seasons are switched off, every way in keeps to it: the web interface no longer offers seasons while approving or editing, nobody can approve only some of them, and Seerr apps are told that a series is asked for as a whole. A connected Seerr that takes whole series only gets whole series.
+- Requests: what is not out yet says so with its day, films and seasons, on the tile, on its page, in the list of requests and in the notice that it was approved. The day stays after you asked for it.
+- Requests: a season for which Sonarr found nothing says so and why, in the words of Sonarr, also when other seasons of the series are here.
+- Requests: a series asked for with several seasons shows how each of them stands, instead of one percent for all of them together.
+- Series: when a season arrives while you look at it, its episodes stay where they are.
+- Series: the focus ring of the first tab is no longer cut off.
+- Playing: on Intel graphics every piece of a converted film now begins exactly where the playlist says. Before, the first piece was more than ten seconds long, so a film started late and jumps were not exact.
+- Playing: the chosen quality is kept. A converted film stays under the chosen rate and is made smaller to fit it. The smallest steps, below 1 Mbit/s, are kept to within a few percent.
+- Playing: another quality or a second try starts at once, instead of "too many".
+- Playing: when the server cannot say how fast a film streams, that no longer counts as fitting.
+- Playing: 4K HDR on Intel graphics takes less work, as the picture is made smaller before its colours are changed.
+- Playing in the browser: the menu of the player has the quality: automatic, original, or 40, 20, 8 and 4 Mbps, as far as they are below the film. The choice is kept for the next film.
+- Playing in the browser: a converted film keeps its place when its quality changes, by hand or by itself when the line gets slower or faster. The picture can stand still for a moment. When the server is full, the film that runs goes on as it was.
+- Settings: "Convert" is now called "Transcoding". Its page lists the latest films: what ran, for whom, in which app and why.
+- Settings: smaller copies are on the Transcoding page for everyone, no longer among the hidden features. They are made only for the people you choose. With nobody chosen, nothing is prepared, also on a server that had them on.
+- Two converted films at once: the second one starts sooner. A conversion that already has enough of its film ready lets the new one go first.
+- Hardware: a graphics card is checked once per driver and version, not again at later starts. If it stops responding in the check, only the format it was busy with goes to the processor, and nothing more is tried on it until you press "Check again". A new version of the server or a new driver checks the other cards again, but never one that stopped responding.
+- Jellyfin Web starts a film from its page. The server refused the chosen sound and subtitle track, because this client sends their numbers as text. After a change of quality the stream before does not come back for a moment and take the place of the new one. Its page of playback settings loads to the end.
+
 ## 0.1.0-beta.5
 
 - Series: a new episode has its buttons for skipping the intro and the credits soon after it is here, also by day. Before, a night job that had not finished could keep a new season waiting for days. A large new library is still done at night.

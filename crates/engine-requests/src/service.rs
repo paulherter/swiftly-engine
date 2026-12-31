@@ -114,6 +114,8 @@ mod issues;
 mod learn;
 mod live;
 mod name_tags;
+mod out;
+pub use out::{Ahead, NotOut, not_out};
 mod overrides;
 mod released;
 mod rows;
@@ -337,6 +339,15 @@ pub struct RequestRef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub state: RequestState,
+    /// Percent of its download; left out where it is of several seasons together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    /// Why it does not go on, as in the list of requests; only for the owner and for who may see every request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Not out yet, with the day when that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_out: Option<NotOut>,
     /// Asked by the person who reads this.
     #[serde(skip)]
     pub own: bool,
@@ -401,6 +412,9 @@ pub struct SeasonHaveView {
     pub season: u32,
     pub episodes: u32,
 }
+
+/// Why seasons can not be picked while the admin's switch for single seasons is off.
+const WHOLE_SHOWS: &str = "a show is requested as a whole here";
 
 /// Length limits of what a requester may choose; the service checks the values on sending.
 /// TMDB has a few dozen seasons at most; a number beyond that is garbage.
@@ -1016,10 +1030,7 @@ impl Requests {
             Some(want) => {
                 let r = self.visible(a, id)?;
                 if !self.request_options()?.partial_seasons {
-                    return Err(EngineError::invalid(
-                        "seasons",
-                        "a show is requested as a whole here",
-                    ));
+                    return Err(EngineError::invalid("seasons", WHOLE_SHOWS));
                 }
                 self.check_specials(want.iter().copied())?;
                 Some(self.resolve_seasons(&r, want).await?)
@@ -2316,6 +2327,9 @@ impl Requests {
         if let Err(e) = self.learn_numbers().await {
             tracing::warn!(error = %e, "looking up moved requests failed");
         }
+        if let Err(e) = self.renew_days().await {
+            tracing::warn!(error = %e, "reading when requested titles come out failed");
+        }
         self.stuck_prune()?;
         Ok(changed)
     }
@@ -2324,6 +2338,20 @@ impl Requests {
 
     fn source(&self) -> Result<&Arc<dyn DiscoverSource>> {
         self.c.discover.as_ref().ok_or_else(|| ext("tmdb"))
+    }
+
+    /// A request beside its title. `all`: this person may see every request.
+    fn request_ref(&self, a: &Actor, r: Request, all: bool) -> RequestRef {
+        let r = self.redact(a, r);
+        let mine = r.user_id == a.id || all;
+        RequestRef {
+            id: mine.then(|| r.id.to_string()),
+            state: r.state,
+            progress: r.progress.filter(|_| r.seasons.len() < 2),
+            not_out: self.ahead(std::slice::from_ref(&r)).remove(0).whole,
+            own: r.user_id == a.id,
+            error: r.error.filter(|_| mine),
+        }
     }
 
     fn mark(&self, a: &Actor, c: DiscoverCard) -> Result<Marked> {
@@ -2340,11 +2368,7 @@ impl Requests {
             .active(c.kind, c.tmdb_id, false)?
             .into_iter()
             .next()
-            .map(|r| RequestRef {
-                id: (r.user_id == a.id || manage).then(|| r.id.to_string()),
-                state: r.state,
-                own: r.user_id == a.id,
-            });
+            .map(|r| self.request_ref(a, r, manage));
         let on_watchlist = match &self.watchlist {
             Some(w) => w.get(a.id, c.kind, c.tmdb_id)?.is_some(),
             None => false,
@@ -2479,6 +2503,9 @@ impl Requests {
         self.need_request(a)?;
         self.throttle(a)?;
         let d = self.title(kind, id).await?;
+        if !self.active(kind, id, false)?.is_empty() || !self.active(kind, id, true)?.is_empty() {
+            self.note_days(&d);
+        }
         let mut marked = self.mark(a, d.card.clone())?;
         if closed {
             marked.not_here();
@@ -2579,7 +2606,13 @@ impl Requests {
             }
         }
         let actor = *a;
-        let r = self.blocking(move |s| s.create(&actor, n)).await?;
+        let r = self
+            .blocking(move |s| {
+                let r = s.create(&actor, n)?;
+                s.note_days(&d);
+                Ok::<_, EngineError>(r)
+            })
+            .await?;
         self.send_soon(&r);
         Ok(r)
     }

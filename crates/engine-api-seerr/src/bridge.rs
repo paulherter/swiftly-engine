@@ -136,6 +136,16 @@ async fn account(up: &Upstream, session: &Session, ids: &[Id]) -> Result<i64, En
     up.seerr_user(u.id, &u.name, ids).await.map_err(lift)
 }
 
+/// May single seasons be asked for? Seerr leaves that to whoever sends the request. No answer: as if they may.
+async fn single_seasons(up: &Upstream, who: i64) -> bool {
+    let v = up
+        .call_json(reqwest::Method::GET, "/settings/public", who, None)
+        .await;
+    v.ok()
+        .and_then(|(_, v)| v.get("partialRequestsEnabled")?.as_bool())
+        .unwrap_or(true)
+}
+
 /// `POST /requests` while Seerr holds the requests.
 pub async fn create_request(
     up: &Upstream,
@@ -157,8 +167,11 @@ pub async fn create_request(
         "mediaId": n.tmdb_id,
         "is4k": n.is4k,
     });
-    if let Some(s) = n.seasons {
-        body["seasons"] = json!(s);
+    if !n.movie {
+        body["seasons"] = match n.seasons {
+            Some(s) if single_seasons(up, who).await => json!(s),
+            _ => json!("all"),
+        };
     }
     if let Some(p) = n.profile_id {
         body["profileId"] = json!(p);
@@ -505,6 +518,11 @@ pub async fn title_detail(
         .unwrap_or(Value::Null);
     out["seasons"] = json!(seasons);
     out["seasonsHave"] = json!([]);
+    if !movie {
+        // The seasons above are the numbered ones only.
+        out["options"] =
+            json!({"partialSeasons": single_seasons(up, who).await, "specials": false});
+    }
     Ok(out)
 }
 

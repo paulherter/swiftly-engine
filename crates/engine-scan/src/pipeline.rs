@@ -848,7 +848,13 @@ impl<'a> Run<'a> {
                 .chain(self.lib.roots.iter().filter(offline))
                 .cloned()
                 .collect();
-            self.look_beside(&walked.listings, &known, &touched, &away)?;
+            let mut changed = BTreeSet::new();
+            if full_scan {
+                for (_, root) in &ok_roots {
+                    self.pictures_written_over(root, &walked.listings, &mut changed)?;
+                }
+            }
+            self.look_beside(&walked.listings, &known, &touched, &away, changed)?;
         }
         if tagged {
             self.store_tree_playlists(&walked.listings, &ok_roots, full_scan && complete);

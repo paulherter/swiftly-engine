@@ -176,7 +176,7 @@ impl Core {
     }
 
     /// Whether pre-made copies are made and served: off by default, and only while the server may
-    /// convert video at all ("Video umwandeln"): one switch above the other.
+    /// convert video at all ("Live-Transcoding"): one switch above the other.
     pub fn optimize_on(&self) -> bool {
         let st = self.settings();
         st.get_bool(Key::OptimizeEnabled).unwrap_or(false)
@@ -386,6 +386,7 @@ impl Core {
             subtitle_index: None,
             burn_text: false,
             start_ms: None,
+            level: Some(0),
         };
         Ok((s, session.item, req))
     }
@@ -399,25 +400,85 @@ impl Core {
         p: &TranscodeParams,
     ) -> Result<(Session, Id, crate::transcode::TranscodeReq)> {
         let (session, s) = self.verify_signed(play_session_id, sig)?;
+        // The number itself names the quality: an address without one is the same as that of the usual rate.
+        let level = p
+            .max_kbps
+            .filter(|k| (100..=200_000).contains(k))
+            .unwrap_or(crate::transcode::DEFAULT_VIDEO_BITRATE as u32 / 1000);
         let req = crate::transcode::TranscodeReq {
             media_source: Some(session.file),
             play_session: session.id.clone(),
             video: Some(crate::transcode::Vid::H264),
             audio: Some(crate::transcode::Aud::Aac),
             audio_index: p.audio_index,
-            max_bitrate: p
-                .max_kbps
-                .filter(|k| (100..=200_000).contains(k))
-                .map(|k| k * 1000),
+            max_bitrate: Some(level * 1000),
             max_height: p.max_height.filter(|h| (120..=4320).contains(h)),
             max_channels: None,
             audio_bitrate: None,
             max_sample_rate: None,
             subtitle_index: p.subtitle_index,
             burn_text: p.burn,
-            start_ms: None,
+            start_ms: p.start_ms,
+            level: Some(level),
         };
         Ok((s, session.item, req))
+    }
+
+    /// `master.m3u8` of the live transcode: the qualities below `p.max_kbps` a player may move between while it
+    /// plays, one address each. All belong to this play session, and only the one whose parts are fetched runs.
+    pub fn transcode_master_signed(
+        &self,
+        play_session_id: &str,
+        sig: &str,
+        p: &TranscodeParams,
+    ) -> Result<String> {
+        let (session, s) = self.verify_signed(play_session_id, sig)?;
+        if !s.user.policy.enable_transcoding {
+            return Err(EngineError::Forbidden);
+        }
+        let row = self.visible_film(&s, session.item)?;
+        let src = self.pick_source(&row, Some(session.file))?;
+        let info = src.info.as_ref();
+        let video = info.and_then(|i| {
+            i.streams
+                .iter()
+                .find(|s| s.kind == Some(engine_domain::StreamKind::Video))
+        });
+        let rate = crate::conditions::rate_of(&src)
+            .and_then(crate::conditions::Rate::bps)
+            .and_then(|b| u32::try_from(b / 1000).ok())
+            .filter(|k| *k > 0);
+        let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+        for kbps in live_steps(p.max_kbps, rate) {
+            let height = video
+                .map(|v| v.upright())
+                .and_then(|(w, h)| crate::fit::height_for(kbps * 1000, w, h, p.max_height));
+            let attrs = crate::transcode::plan_attrs(
+                info,
+                &engine_ffmpeg::argv::VideoMode::H264 {
+                    max_bitrate: kbps * 1000,
+                    max_height: height.or(p.max_height),
+                },
+                &engine_ffmpeg::argv::AudioMode::Aac {
+                    channels: 2,
+                    bitrate: 192_000,
+                    max_rate: None,
+                },
+                p.audio_index,
+                false,
+            )
+            .suffix();
+            let one = TranscodeParams {
+                max_kbps: Some(kbps),
+                ..p.clone()
+            };
+            let bps = u64::from(kbps) * 1000;
+            out.push_str(&format!(
+                "#EXT-X-STREAM-INF:BANDWIDTH={bps},AVERAGE-BANDWIDTH={bps}{attrs}\nmain.m3u8{}\n",
+                one.suffix(sig)
+            ));
+        }
+        Ok(out)
     }
 
     /// `main.m3u8` of the live transcode; every child URI carries the same query.
@@ -645,6 +706,19 @@ fn align_level_attrs(master: &str, original: &str) -> String {
     out
 }
 
+/// The qualities of a live transcode in kbit/s, best first: the one asked for, and every step below it. `rate` is what the
+/// file itself needs: a step above it only makes the picture bigger in bytes, so the best one stays near it.
+fn live_steps(asked: Option<u32>, rate: Option<u32>) -> Vec<u32> {
+    const STEPS: [u32; 6] = [40_000, 20_000, 8_000, 4_000, 2_000, 1_000];
+    // H.264 needs about half as much again as the newer codecs for the same picture.
+    let enough = rate.map_or(u32::MAX, |r| (r + r / 2).max(1_000));
+    let top = asked.unwrap_or(8_000).clamp(100, 200_000).min(enough);
+    let mut v = vec![top];
+    // Two steps that are nearly the same would only make a player change without a gain.
+    v.extend(STEPS.into_iter().filter(|s| s * 5 <= top * 4));
+    v
+}
+
 /// The settings text of the measured speeds: `user:unixms:kbps`, fresh entries only.
 fn bandwidth_text(m: &std::collections::HashMap<Id, (i64, u32)>, now: i64) -> String {
     let mut v: Vec<_> = m
@@ -671,6 +745,23 @@ fn parse_bandwidth(text: &str) -> Vec<(Id, (i64, u32))> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_steps_of_a_live_transcode_start_near_the_film() {
+        // Asked for 20 Mbit/s of an 11 Mbit/s film.
+        assert_eq!(
+            live_steps(Some(20_000), Some(11_000)),
+            [16_500, 8000, 4000, 2000, 1000]
+        );
+        // A slow line: the step asked for is the best one.
+        assert_eq!(
+            live_steps(Some(5000), Some(25_000)),
+            [5000, 4000, 2000, 1000]
+        );
+        assert_eq!(live_steps(Some(4500), None), [4500, 2000, 1000]);
+        assert_eq!(live_steps(None, None), [8000, 4000, 2000, 1000]);
+        assert_eq!(live_steps(Some(0), Some(0)), [100]);
+    }
 
     #[test]
     fn measured_speed_text_round_trips_and_drops_old_entries() {
@@ -783,6 +874,8 @@ pub struct TranscodeParams {
     pub subtitle_index: Option<i32>,
     /// Burn the chosen text subtitle into the picture (bitmap tracks are always burned in).
     pub burn: bool,
+    /// Where the player will begin: ffmpeg starts there with the playlist, before the first part is asked for.
+    pub start_ms: Option<u32>,
 }
 
 impl TranscodeParams {
@@ -795,6 +888,7 @@ impl TranscodeParams {
             ("maxHeight", self.max_height.map(i64::from)),
             ("audio", self.audio_index.map(i64::from)),
             ("sub", self.subtitle_index.map(i64::from)),
+            ("startMs", self.start_ms.map(i64::from)),
         ] {
             if let Some(v) = v {
                 q.push_str(&["&", k, "=", &v.to_string()].concat());

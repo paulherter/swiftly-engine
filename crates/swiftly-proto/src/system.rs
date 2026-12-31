@@ -44,6 +44,10 @@ pub struct SystemInfo {
     pub web_socket_port_number: i32,
     #[serde(default)]
     pub completed_installations: Vec<serde_json::Value>,
+    /// Jellyfin Web walks through this list and stops filling its playback settings when it is
+    /// missing. Empty: the server names no Cast receivers of its own.
+    #[serde(default)]
+    pub cast_receiver_applications: Vec<serde_json::Value>,
     #[serde(default)]
     pub can_self_restart: bool,
     #[serde(default)]

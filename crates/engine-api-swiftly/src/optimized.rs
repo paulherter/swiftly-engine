@@ -125,7 +125,7 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The plan's transcode URL: `/play/{id}/transcode/main.m3u8?sig=&maxKbps=&maxHeight=&audio=&sub=&burn=`.
+/// The plan's transcode URL: `/play/{id}/transcode/main.m3u8?sig=&maxKbps=&maxHeight=&audio=&sub=&startMs=&burn=`.
 pub(crate) fn transcode_url(id: &str, sig: &str, p: &TranscodeParams) -> String {
     format!("/swiftly/v1/play/{id}/transcode/main.m3u8{}", p.suffix(sig))
 }
@@ -139,10 +139,13 @@ struct TcQuery {
     audio: Option<i32>,
     sub: Option<i32>,
     burn: Option<u8>,
+    start_ms: Option<u32>,
 }
 
 /// `GET /play/{id}/transcode/main.m3u8?sig=` and `.../hls1/main/{n}.mp4?sig=`: a live H.264/AAC
 /// transcode of the played file. No token: the signature is the proof, like the other levels.
+/// `master.m3u8` with the same query lists the qualities a player may move between ([`Core::transcode_master_signed`]
+/// in the core); the plan names `main.m3u8`, and a player that can switch asks for its neighbour.
 /// A busy server answers 429 with Retry-After (never a 500), and running streams are untouched.
 async fn serve_transcode(
     State(st): State<V1State>,
@@ -157,11 +160,13 @@ async fn serve_transcode(
         audio_index: q.audio,
         subtitle_index: q.sub,
         burn: q.burn == Some(1),
+        start_ms: q.start_ms,
     };
     let id = id.to_string();
-    if rest == "main.m3u8" {
-        let text = blocking(&st.core, move |c| {
-            c.transcode_playlist_signed(&id, &sig, &p)
+    if rest == "main.m3u8" || rest == "master.m3u8" {
+        let text = blocking(&st.core, move |c| match rest.as_str() {
+            "main.m3u8" => c.transcode_playlist_signed(&id, &sig, &p),
+            _ => c.transcode_master_signed(&id, &sig, &p),
         })
         .await?;
         let mut res = text.into_response();

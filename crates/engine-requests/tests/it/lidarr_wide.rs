@@ -163,3 +163,30 @@ async fn only_a_connected_lidarr_that_is_on_is_asked() {
     music.lidarr_save(&admin, i).unwrap();
     assert_eq!(music.artist_wide(ARTIST).await, Ok(None));
 }
+
+#[tokio::test]
+async fn the_albums_lidarr_keeps_are_read_without_its_catalogue() {
+    let album = |id: &str, title: &str, day: &str| {
+        json!({"id": 1, "artistId": 8, "foreignAlbumId": id, "title": title, "albumType": "Single",
+               "releaseDate": format!("{day}T00:00:00Z")})
+    };
+    let t = has(8).route(
+        "/album",
+        200,
+        &json!([
+            album(OTHER, "Old", "1993-02-22"),
+            album("0383dadf-2a4e-4d10-a46a-e9e041da8eb4", "New", "2016-05-03"),
+        ])
+        .to_string(),
+    );
+    let c = LidarrClient::new(t, base(), KEY);
+    let d = c.artist_kept(ARTIST).await.unwrap().unwrap();
+    let titles: Vec<_> = d.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(titles, ["New", "Old"]);
+    assert_eq!(d.albums[0].artist.as_deref(), Some("Radiohead"));
+    assert_eq!(d.albums[0].artist_mbid.as_deref(), Some(ARTIST));
+    assert_eq!(paths(&c), ["/lidarr/api/v1/artist", "/lidarr/api/v1/album"]);
+    // Only known from the catalogue: not in this Lidarr.
+    let c = LidarrClient::new(has(0), base(), KEY);
+    assert_eq!(c.artist_kept(ARTIST).await, Ok(None));
+}

@@ -1,4 +1,4 @@
-import type { DiscoverCard, DiscoverDetail, RequestRights, RequestRow, RequestStateName } from './api/types';
+import type { DiscoverCard, DiscoverDetail, NotOut, RequestRights, RequestRow, RequestStateName } from './api/types';
 import { percent } from './format';
 import { lang, t } from './i18n';
 import { ALREADY_REQUESTED } from './api/error-text';
@@ -7,12 +7,13 @@ import type { ApproveChoices, AutoResult, RequestEdit } from './api/requests';
 /** Words and tone of a request's state (as in the design: orange waits, accent runs, red failed). */
 export type Tone = 'wait' | 'run' | 'ok' | 'bad';
 export type Mark = { text: string; tone: Tone };
-type Standing = { state: RequestStateName; progress?: number | null; error?: string | null; /** the percent is of something else in the request, too */ shared?: boolean };
+type Standing = { state: RequestStateName; progress?: number | null; error?: string | null; /** the percent is of something else in the request, too */ shared?: boolean; /** nothing of it is out yet */ notOut?: NotOut | null };
 
 /** Where a request stands, in the words of Swiftly Player: the short one on a tile and beside a name, the long one where there is room
  * for a line. An approved request with a note was not taken by Radarr or Sonarr yet (`dispatch` in engine-requests keeps the reason
  * there): nobody searches, it waits. */
 function words(r: Standing): { short: string; long: string; tone: Tone } {
+  if (isAhead(r)) return { short: r.notOut!.on ? t('ab {day}', { day: dayText(r.notOut!.on, true) }) : t('noch nicht raus'), long: outWord(r.notOut!), tone: 'wait' };
   switch (r.state) {
     case 'pending':
       return { short: t('wartet'), long: t('Wartet auf Freigabe'), tone: 'wait' };
@@ -34,6 +35,15 @@ function words(r: Standing): { short: string; long: string; tone: Tone } {
       return { short: t('fehlgeschlagen'), long: t('Holen fehlgeschlagen'), tone: 'bad' };
   }
 }
+/** Asked for, handed on, and only the day it comes out is missing: nobody searches yet. */
+export const isAhead = (r: Standing): boolean => !!r.notOut && ((r.state === 'approved' && !r.error) || (r.state === 'processing' && !r.progress));
+/** `2027-03-04` as a day; `tight`: with a short month, and the year only when it is another one. */
+export function dayText(iso: string, tight = false): string {
+  const d = new Date(`${iso}T00:00`);
+  return d.toLocaleDateString(lang, { day: 'numeric', month: tight ? 'short' : 'long', year: tight && d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+}
+/** "Erscheint am 4. März 2027". */
+export const outWord = (o: NotOut): string => (o.on ? t('Erscheint am {day}', { day: dayText(o.on) }) : t('Noch nicht erschienen'));
 /** The short word. */
 export const markOf = (r: Standing): Mark => (({ short, tone }) => ({ text: short, tone }))(words(r));
 /** The long word. */
@@ -74,6 +84,8 @@ export function seasonPicks(d: Pick<DiscoverDetail, 'seasons' | 'seasonsHave' | 
       return { number: s.number, episodes: s.episodes, have, mark: all ? 'have' : row?.asked || st === 'requested' || st === 'pending' ? 'asked' : have > 0 ? 'part' : '' };
     });
 }
+/** The admin's switch "no single seasons": a series is asked for as a whole, and nobody picks. The server holds everybody to it. */
+export const wholeOnly = (d: Pick<DiscoverDetail, 'options'> | null | undefined): boolean => d?.options?.partialSeasons === false;
 /** It can be asked for: neither all there nor asked for already. */
 export const isOpen = (s: Pick<SeasonPick, 'mark'>): boolean => s.mark !== 'have' && s.mark !== 'asked';
 /** The season ticked at first: the first one that is neither there nor asked for, never the specials. */
@@ -94,9 +106,17 @@ export function seasonState(d: DiscoverDetail, r: RequestRow | null, season: num
   if (seasonPicks(d).find((s) => s.number === season)?.mark !== 'asked') return null;
   return d.seasonStatus?.find((s) => s.season === season)?.status === 'pending' ? 'pending' : 'processing';
 }
+/** Whether a title, or one `season` of it, is still to come out: what the server says of the request, else the day in the catalogue. */
+export function aheadOf(d: DiscoverDetail, r: Pick<RequestRow, 'notOut' | 'seasons'> | null, season?: number, now = Date.now()): NotOut | null {
+  const said = season === undefined ? (r?.notOut ?? (r ? null : d.request?.notOut)) : r?.seasons.find((s) => s.season === season)?.notOut;
+  const on = season !== undefined ? d.seasonStatus?.find((s) => s.season === season)?.airDate : d.card.kind === 'movie' ? d.card.releaseDate : undefined;
+  return said ?? (on && new Date(`${on}T00:00`).getTime() > now ? { on } : null);
+}
 /** What one season says of its request, or the title as a `whole`. The engine counts the percent of all its seasons together: with more than one nobody knows which
  * is on its way, so none gets a number. */
-export const seasonStanding = (state: RequestStateName, r: Pick<RequestRow, 'progress' | 'error' | 'seasons'> | null, whole = false): Standing => ({ state, progress: r?.progress, error: r?.error, shared: !whole && (r?.seasons.length ?? 0) > 1 });
+export const seasonStanding = (state: RequestStateName, r: Pick<RequestRow, 'progress' | 'error' | 'seasons'> | null, whole = false, notOut: NotOut | null = null): Standing => ({ state, notOut, progress: r?.progress, error: r?.error, shared: !whole && isShared(r) });
+/** The percent of this request is of several seasons together. */
+export const isShared = (r: { seasons?: unknown[] } | null | undefined): boolean => (r?.seasons?.length ?? 0) > 1;
 /** The seasons of a request that came since it was last seen; none for one that was not known before. */
 export const cameSince = (was: Pick<RequestRow, 'seasons'> | undefined, now: Pick<RequestRow, 'seasons'>): number[] =>
   was ? now.seasons.filter((s) => isHere(s.state) && !isHere(was.seasons.find((x) => x.season === s.season)?.state)).map((s) => s.season) : [];
@@ -110,10 +130,12 @@ export const isRead = (r: Pick<RequestRow, 'id' | 'state'>, named: string): bool
 /** The word beside a missing season in the list: "wartet", "62 %", the day it comes out; nothing when it can simply be asked for. */
 export function seasonMark(d: DiscoverDetail, r: RequestRow | null, season: number, now = Date.now()): string {
   const state = seasonState(d, r, season);
-  if (state) return markOf(seasonStanding(state, r)).text;
-  const on = d.seasonStatus?.find((s) => s.season === season)?.airDate;
-  const day = on ? new Date(`${on}T00:00`) : null;
-  return day && day.getTime() > now ? day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  const out = aheadOf(d, r, season, now);
+  const day = out?.on ? dayText(out.on) : '';
+  if (!state) return day;
+  const st = seasonStanding(state, r, false, out);
+  // The day it comes out stays when it was asked for.
+  return day && (state === 'pending' || isAhead(st)) ? `${state === 'pending' ? t('wartet') : t('angefragt')} · ${day}` : markOf(st).text;
 }
 /** The own seasons with the missing ones between them, by number; the missing specials stand last. */
 export function seasonRow<T extends { seasonNumber?: number }>(own: T[], missing: SeasonPick[]): (T | SeasonPick)[] {
@@ -187,16 +209,16 @@ export function sendNote(error: string | null | undefined): string {
   // With or without the service's own words (engine-requests, `stuck.rs`).
   m = /^(Der Download hakt|Der Download ist fehlgeschlagen): (.*)$/s.exec(e);
   if (m) return `${t(`${m[1]}.`).slice(0, -1)}: ${m[2]}`;
-  // With the reason behind it, when Radarr gave one.
+  // With the reason behind it, when Radarr or Sonarr gave one.
   if (e.startsWith(`${NOTHING_FOUND} `)) {
     const why = e.slice(NOTHING_FOUND.length + 1);
-    m = /^Radarr sagt: (.*)$/s.exec(why);
-    return `${t(NOTHING_FOUND)} ${m ? t('Radarr sagt: {why}', { why: m[1] }) : t(why)}`;
+    m = /^(Radarr|Sonarr) sagt: (.*)$/s.exec(why);
+    return `${t(NOTHING_FOUND)} ${m ? t(`${m[1]} sagt: {why}`, { why: m[2] }) : t(why)}`;
   }
   return t(e);
 }
 
-const NOTHING_FOUND = 'Die Suche hat nichts Passendes gefunden.';
+export const NOTHING_FOUND = 'Die Suche hat nichts Passendes gefunden.';
 /** Radarr or Sonarr looked and took nothing (engine-requests, `NOTHING_FOUND` in `stuck.rs`): nothing is under way, a manager may search again. */
 export const foundNothing = (r: Pick<RequestRow, 'state' | 'error'> | null | undefined): boolean => r?.state === 'processing' && (r.error ?? '').startsWith(NOTHING_FOUND);
 

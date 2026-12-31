@@ -304,6 +304,9 @@ impl Notices {
         };
         let mut args =
             json!({"title": r.title, "year": r.year, "reason": x.error.as_deref().map(short)});
+        if let Some(day) = x.not_out.filter(|_| r.state == RequestState::Approved) {
+            args["notOut"] = json!(day);
+        }
         if r.state == RequestState::Failed {
             // Only somebody who manages requests can do something about it, and only they read why
             // (the words of Radarr or Sonarr, as in the list of requests).

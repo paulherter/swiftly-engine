@@ -6,7 +6,8 @@
 //!
 //! Which files: the policy ([`rank`]) is pure. Candidates are what people are likely to watch
 //! soon: continue watching, new episodes of followed (favourite) shows, the watchlist
-//! (favourite movies). People marked "slow line" come first; with nobody marked every person counts.
+//! (favourite movies), of the people an administrator chose (`optimize.slow_users`); with nobody chosen
+//! nothing is prepared.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -46,8 +47,6 @@ pub struct Candidate {
     pub file: Id,
     pub item: Id,
     pub why: Why,
-    /// The person who wants it is marked "slow line" (or was seen remote under 10 Mbit).
-    pub slow: bool,
     pub added_at: i64,
     pub src_height: u32,
     pub duration_ms: i64,
@@ -62,7 +61,7 @@ pub struct Candidate {
 
 impl Candidate {
     pub fn score(&self) -> u32 {
-        self.why as u32 * 10 + if self.slow { 25 } else { 0 }
+        self.why as u32 * 10
     }
 }
 
@@ -90,8 +89,7 @@ pub fn hdr_copies_allowed(has_tone_map: bool, transcoding_on: bool) -> bool {
     has_tone_map && transcoding_on
 }
 
-/// The files to make, best first: one entry per file (the strongest reason wins, a slow-line
-/// person anywhere makes it slow), without what is done, too small, Dolby Vision profile 5, or
+/// The files to make, best first: one entry per file (the strongest reason wins), without what is done, too small, Dolby Vision profile 5, or
 /// HDR when the machine has no tone map (`tone_ok` false).
 pub fn rank(cands: Vec<Candidate>, done: &HashSet<Id>, hw: Hw, tone_ok: bool) -> Vec<Candidate> {
     let mut by_file: HashMap<Id, Candidate> = HashMap::new();
@@ -107,7 +105,6 @@ pub fn rank(cands: Vec<Candidate>, done: &HashSet<Id>, hw: Hw, tone_ok: bool) ->
             .entry(c.file)
             .and_modify(|e| {
                 e.why = e.why.max(c.why);
-                e.slow |= c.slow;
                 e.added_at = e.added_at.max(c.added_at);
             })
             .or_insert(c);
@@ -136,6 +133,11 @@ fn now_ms() -> i64 {
 }
 
 impl Optimizer {
+    /// What the transcoder uses now; `None` without ffmpeg.
+    pub(crate) fn hw_info(&self) -> Option<engine_ffmpeg::HwInfo> {
+        self.core.hw_info()
+    }
+
     pub fn new(core: Core, store: Store, cfg: &Config) -> Self {
         Optimizer {
             core,
@@ -221,16 +223,15 @@ impl Optimizer {
         }
     }
 
-    /// The candidates of every person that counts (see the module text).
+    /// The candidates of the chosen people (see the module text).
     fn collect(&self) -> Vec<Candidate> {
         let users = UserRepo::list(&self.store).unwrap_or_default();
-        let marked = self.core.slow_users();
+        let chosen = self.core.slow_users();
         let mut out = Vec::new();
-        for u in users.iter().filter(|u| !u.policy.is_disabled) {
-            let slow = marked.contains(&u.id) || self.core.seen_slow(u.id);
-            if !marked.is_empty() && !slow {
-                continue;
-            }
+        for u in users
+            .iter()
+            .filter(|u| !u.policy.is_disabled && chosen.contains(&u.id))
+        {
             let q = |kinds: Vec<ItemKind>, fav: Option<bool>, resume: Option<bool>| ItemQuery {
                 kinds,
                 recursive: true,
@@ -256,18 +257,10 @@ impl Optimizer {
                     row.id,
                     row.added_at,
                     Why::ContinueWatching,
-                    slow,
                 );
             }
             for row in run(q(vec![ItemKind::Movie], Some(true), None)) {
-                self.push(
-                    &mut out,
-                    &row.files,
-                    row.id,
-                    row.added_at,
-                    Why::Watchlist,
-                    slow,
-                );
+                self.push(&mut out, &row.files, row.id, row.added_at, Why::Watchlist);
             }
             for show in run(q(vec![ItemKind::Series], Some(true), None)) {
                 let eq = ItemQuery {
@@ -282,22 +275,14 @@ impl Optimizer {
                 let mut eps = run(eq);
                 eps.sort_by_key(|e| std::cmp::Reverse(e.added_at));
                 for e in eps.into_iter().take(3) {
-                    self.push(&mut out, &e.files, e.id, e.added_at, Why::NewEpisode, slow);
+                    self.push(&mut out, &e.files, e.id, e.added_at, Why::NewEpisode);
                 }
             }
         }
         out
     }
 
-    fn push(
-        &self,
-        out: &mut Vec<Candidate>,
-        files: &[FileRow],
-        item: Id,
-        added: i64,
-        why: Why,
-        slow: bool,
-    ) {
+    fn push(&self, out: &mut Vec<Candidate>, files: &[FileRow], item: Id, added: i64, why: Why) {
         let Some(f) = files
             .iter()
             .find(|f| f.kind == engine_domain::FileKind::Video && f.missing_since.is_none())
@@ -315,7 +300,6 @@ impl Optimizer {
             file: f.id,
             item,
             why,
-            slow,
             added_at: added,
             src_height: v.and_then(|s| s.height).unwrap_or(0),
             duration_ms: info.duration_ms.unwrap_or(7_200_000),
@@ -485,12 +469,11 @@ mod tests {
         Id::from_bytes([n; 16])
     }
 
-    fn cand(n: u8, why: Why, slow: bool, added: i64, h: u32) -> Candidate {
+    fn cand(n: u8, why: Why, added: i64, h: u32) -> Candidate {
         Candidate {
             file: id(n),
             item: id(n + 100),
             why,
-            slow,
             added_at: added,
             src_height: h,
             duration_ms: 3_600_000,
@@ -504,9 +487,9 @@ mod tests {
     fn continue_watching_beats_new_episodes_beats_the_watchlist() {
         let v = rank(
             vec![
-                cand(1, Why::Watchlist, false, 9, 1080),
-                cand(2, Why::NewEpisode, false, 1, 1080),
-                cand(3, Why::ContinueWatching, false, 1, 1080),
+                cand(1, Why::Watchlist, 9, 1080),
+                cand(2, Why::NewEpisode, 1, 1080),
+                cand(3, Why::ContinueWatching, 1, 1080),
             ],
             &HashSet::new(),
             Hw::Qsv,
@@ -517,21 +500,20 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_line_person_comes_first_and_one_file_appears_once() {
+    fn one_file_appears_once_with_its_stronger_reason() {
         let v = rank(
             vec![
-                cand(1, Why::ContinueWatching, false, 5, 1080),
-                cand(2, Why::Watchlist, true, 1, 1080),
-                cand(2, Why::NewEpisode, false, 7, 1080),
+                cand(1, Why::NewEpisode, 5, 1080),
+                cand(2, Why::Watchlist, 1, 1080),
+                cand(2, Why::NewEpisode, 7, 1080),
             ],
             &HashSet::new(),
             Hw::Qsv,
             true,
         );
         assert_eq!(v.len(), 2);
-        assert_eq!(v[0].file, id(2), "slow line wins: 2*10+25 > 3*10");
+        assert_eq!(v[0].file, id(2), "the newer one of two equal reasons");
         assert_eq!(v[0].why, Why::NewEpisode, "the stronger reason is kept");
-        assert!(v[0].slow);
         assert_eq!(v[0].added_at, 7);
     }
 
@@ -557,15 +539,15 @@ mod tests {
 
     #[test]
     fn done_small_and_hdr_files_are_left_out() {
-        let mut hdr = cand(3, Why::ContinueWatching, false, 1, 2160);
+        let mut hdr = cand(3, Why::ContinueWatching, 1, 2160);
         hdr.hdr = true;
         let done: HashSet<Id> = [id(1)].into();
         let v = rank(
             vec![
-                cand(1, Why::ContinueWatching, false, 1, 1080),
-                cand(2, Why::ContinueWatching, false, 1, 576),
+                cand(1, Why::ContinueWatching, 1, 1080),
+                cand(2, Why::ContinueWatching, 1, 576),
                 hdr,
-                cand(4, Why::Watchlist, false, 1, 720),
+                cand(4, Why::Watchlist, 1, 720),
             ],
             &done,
             Hw::Qsv,
@@ -586,9 +568,9 @@ mod tests {
 
     #[test]
     fn hdr_files_are_made_when_a_tone_map_exists_except_dolby_vision_5() {
-        let mut hdr = cand(1, Why::ContinueWatching, false, 1, 2160);
+        let mut hdr = cand(1, Why::ContinueWatching, 1, 2160);
         hdr.hdr = true;
-        let mut dv5 = cand(2, Why::ContinueWatching, false, 1, 2160);
+        let mut dv5 = cand(2, Why::ContinueWatching, 1, 2160);
         dv5.hdr = true;
         dv5.dv5 = true;
         let v = rank(
@@ -605,7 +587,7 @@ mod tests {
     #[test]
     fn a_software_machine_still_ranks_a_1080p_h264_file_for_its_720p_rung() {
         let v = rank(
-            vec![cand(1, Why::Watchlist, false, 1, 1080)],
+            vec![cand(1, Why::Watchlist, 1, 1080)],
             &HashSet::new(),
             Hw::None,
             false,
@@ -617,9 +599,9 @@ mod tests {
     fn equal_scores_take_the_newest_first() {
         let v = rank(
             vec![
-                cand(1, Why::Watchlist, false, 1, 1080),
-                cand(2, Why::Watchlist, false, 3, 1080),
-                cand(3, Why::Watchlist, false, 2, 1080),
+                cand(1, Why::Watchlist, 1, 1080),
+                cand(2, Why::Watchlist, 3, 1080),
+                cand(3, Why::Watchlist, 2, 1080),
             ],
             &HashSet::new(),
             Hw::Qsv,

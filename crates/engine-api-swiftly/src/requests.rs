@@ -102,13 +102,26 @@ pub fn request_json(r: &Request) -> Value {
     })
 }
 
-/// [`request_json`] of every row, with `userName` for who manages the requests. Reads the database, so it runs off
+/// [`request_json`] of every row, with `notOut` for what is not out yet and `userName` for who manages the requests. Reads the database, so it runs off
 /// the async threads.
 fn named_json(svc: &Requests, who: &Actor, rows: &[Request]) -> Vec<Value> {
     let names = svc.names(who, rows);
     rows.iter()
-        .map(|r| {
+        .zip(svc.ahead(rows))
+        .map(|(r, ahead)| {
             let mut v = request_json(r);
+            if let Some(out) = ahead.whole {
+                v["notOut"] = json!(out);
+            }
+            for (s, row) in r
+                .seasons
+                .iter()
+                .zip(v["seasons"].as_array_mut().into_iter().flatten())
+            {
+                if let Some(out) = ahead.seasons.get(&s.season) {
+                    row["notOut"] = json!(out);
+                }
+            }
             if let Some(n) = names.get(&r.user_id) {
                 v["userName"] = json!(n);
             }

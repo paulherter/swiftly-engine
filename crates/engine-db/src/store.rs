@@ -1452,6 +1452,30 @@ impl engine_domain::music_requests::MusicAvailabilityRepo for Store {
             crate::repo::music_requests::link_imported(tx, &files, kind, &id, now)
         })
     }
+    fn link_song(
+        &self,
+        file: &std::path::Path,
+        single: &str,
+        title: &str,
+        recording: &str,
+        now: i64,
+    ) -> Result<Option<Vec<String>>> {
+        let (file, title) = (file.to_owned(), title.to_owned());
+        let (single, recording) = (single.to_owned(), recording.to_owned());
+        self.db.write_blocking(move |tx| {
+            crate::repo::music_requests::link_song(tx, &file, &single, &title, &recording, now)
+        })
+    }
+    fn songs_from(&self, word: &str) -> Result<Vec<engine_domain::music_requests::SongThere>> {
+        let word = word.to_owned();
+        self.db
+            .read_blocking(move |c| crate::repo::music_requests::songs_from(c, &word))
+    }
+    fn song_album(&self, recordings: &[String]) -> Result<Option<Id>> {
+        let l = recordings.to_vec();
+        self.db
+            .read_blocking(move |c| crate::repo::music_requests::song_album(c, &l))
+    }
     fn files_ending(
         &self,
         tails: &[std::path::PathBuf],

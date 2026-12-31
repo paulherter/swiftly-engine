@@ -266,6 +266,7 @@ impl Lookup for FakeLookup {
                 approved_by: None,
                 error: None,
                 from_watchlist: true,
+                not_out: None,
             })
     }
 }

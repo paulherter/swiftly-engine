@@ -425,11 +425,15 @@ button.s-glass:active:not(:disabled)::before {
 }
 
 .s-ptabs {
+  /* It scrolls sideways, and what scrolls cuts off: the room of a focus ring all round. The tabs and the line stand as without it. */
+  --ring: 4px;
+  --line: 1px;
   position: relative;
   display: flex;
   gap: var(--p-28);
-  margin: 0 var(--page-x);
-  border-bottom: 1px solid var(--color-line-hair);
+  margin: calc(-1 * var(--ring)) calc(var(--page-x) - var(--ring)) calc(var(--line) - var(--ring));
+  padding: var(--ring);
+  background: linear-gradient(var(--color-line-hair) 0 0) var(--ring) calc(100% + var(--line) - var(--ring)) / calc(100% - 2 * var(--ring)) var(--line) no-repeat;
   overflow: auto hidden;
   scrollbar-width: none;
 }
@@ -468,7 +472,7 @@ button.s-glass:active:not(:disabled)::before {
 .s-ptabs .s-ln {
   position: absolute;
   left: 0;
-  bottom: 0;
+  bottom: var(--ring);
   width: var(--p-100);
   height: var(--p-2);
   background: var(--color-text-primary);
@@ -2417,15 +2421,33 @@ a.s-glass {
   opacity: 1;
 }
 
-/* The width of the side bar, which every page and bar stands beside. From one half to the other it glides, and all of it in one movement. */
+/* The width of the side bar, which every page and bar stands beside. From one half to the other it glides, and all of it in one movement:
+   the bars with the width, the page by a shift of its own (routes/+layout.svelte). It is laid out once, not with every picture. */
 @property --side-w {
   syntax: '<length>';
   inherits: true;
   initial-value: 0;
 }
 
-:root[data-glide] {
+:root[data-glide] .page.framed > :is(.side, .topbar) {
   transition: --side-w var(--motion-page);
+}
+
+/* The light behind does not glide: drawing it anew for every picture takes Safari half a second. It stands still in the window anyhow, and
+   the side bar covers its edge: it changes before the bar gets narrower and after the bar got wider. */
+:root[data-glide][data-half='music'] .page.framed > .s-ground {
+  transition: --side-w var(--motion-page);
+  transition-timing-function: step-end;
+}
+
+/* it comes and goes by itself as well */
+:root[data-glide] .page.framed > .s-mini {
+  transition: --side-w var(--motion-page), transform var(--time-emph) var(--ease-spring), opacity var(--time-standard) var(--ease-spring);
+}
+
+/* The page comes from beside its place: nothing to scroll to over there. */
+:root[data-glide] .page.framed {
+  overflow-x: clip;
 }
 
 :root:has(aside.side) {

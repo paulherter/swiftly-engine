@@ -35,6 +35,7 @@ fn req(id: &str, user: &str, input: &std::path::Path, heavy: bool) -> OpenReques
         src_hdr: false,
         ass: None,
         deinterlace: false,
+        level: None,
     }
 }
 
@@ -634,6 +635,59 @@ fn parts_after_a_seek_begin_where_the_playlist_says() {
     }
 }
 
+/// The last piece may be nearly three seconds long. Nothing is cut in it any more, neither when it is
+/// the only one nor after a jump into it: before, ffmpeg fell back to a cut every two seconds and
+/// wrote the end of the film into a file no playlist names.
+#[test]
+fn the_last_piece_holds_the_film_to_its_end() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (secs, heavy) in [(2.9, true), (10.9, true), (10.9, false)] {
+        let c = d.path().join(format!("{secs}-{heavy}.mkv"));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=s=320x180:r=25:d={secs}"))
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!("sine=d={secs}"))
+            .args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .args(["-g", "50", "-c:a", "aac"])
+            .arg(&c)
+            .status()
+            .expect("ffmpeg");
+        assert!(made.success());
+        // The real ffmpeg on a busy machine: the 0.4 s of `limits` are for the fake ones.
+        let mut l = limits();
+        l.wait_timeout = Duration::from_secs(20);
+        let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+        let info = m
+            .open_at(req("p1", "u", &c, heavy), secs - 0.2)
+            .expect("open");
+        let last = info.plan.segments.len() - 1;
+        let f = m.segment("p1", "u", last as i64).expect("last segment");
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+            .args(["packet=pts_time", "-of", "csv=p=0"])
+            .arg(&f.path)
+            .output()
+            .expect("ffprobe");
+        let end = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok())
+            .fold(-1.0, f64::max);
+        assert!((end - secs).abs() < 0.1, "{secs} {heavy}: ends at {end}");
+        m.kill_session("p1", "u");
+    }
+}
+
 #[test]
 fn a_place_is_found_in_the_plan() {
     let p = engine_ffmpeg::SegmentPlan::uniform(20.0, 6.0);
@@ -1032,6 +1086,294 @@ fn same_device_restart_replaces_the_old_job_without_busy() {
     assert!(m.kill_session("new", "u1"));
 }
 
+/// 4 Mbit/s chosen, then 8: the player opens a new session and never signs the old one off, which was
+/// fetched from a moment ago.
+#[test]
+fn another_quality_of_the_same_film_takes_the_place_at_once() {
+    let Some((d, c)) = setup(10) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let mut l = limits();
+    l.heavy_global = 4;
+    let m = manager(d.path(), &ff, l);
+    m.open(req_on("four", "u1", "d1", &c, true)).expect("first");
+    let _ = m.segment("four", "u1", 0);
+    m.open(req_on("eight", "u1", "d1", &c, true))
+        .expect("the second choice starts");
+    assert!(!m.kill_session("four", "u1"), "the first one is gone");
+    // A late request of the first one opens nothing and ends nothing.
+    assert!(matches!(
+        m.reopen(req_on("four", "u1", "d1", &c, true), None),
+        Err(EngineError::Busy { .. })
+    ));
+    // Another device of the person, and another film on this device, do not take it either.
+    let other = clip(d.path(), "b.mp4", 10, "aac");
+    for r in [
+        req_on("tv", "u1", "d2", &c, true),
+        req_on("next", "u1", "d1", &other, true),
+    ] {
+        assert!(matches!(m.open(r), Err(EngineError::Busy { .. })));
+    }
+    assert!(m.kill_session("eight", "u1"), "it kept its place");
+}
+
+/// One master with several qualities: looking at the playlist of another one ends nothing, its first part switches, and
+/// the part before it is not served from the wrong quality.
+#[test]
+fn another_level_of_the_same_play_switches_with_its_first_part() {
+    let Some((d, c)) = setup(30) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let m = manager(d.path(), &ff, limits());
+    let at = |kbps: u32| OpenRequest {
+        level: Some(kbps),
+        video: VideoMode::H264 {
+            max_bitrate: kbps * 1000,
+            max_height: None,
+        },
+        ..req("abr", "u", &c, true)
+    };
+    let plan = m.open(at(8000)).expect("open").plan;
+    let mut w = m.begin_level("abr", "u", 2, Some(8000)).expect("begin");
+    assert!(matches!(m.poll(&mut w), Ok(None)));
+    let pid = m.job_pid("abr", "u").expect("job");
+    let other = m.open(at(4000)).expect("the other playlist").plan;
+    assert_eq!(plan.len(), other.len(), "the same cuts");
+    assert_eq!(m.job_pid("abr", "u"), Some(pid), "nothing changed yet");
+    // The same film as it is: another kind of session, looked at the same way.
+    let copy = OpenRequest {
+        level: Some(0),
+        ..req("abr", "u", &c, false)
+    };
+    m.open(copy).expect("the playlist of the original");
+    assert_eq!(m.job_pid("abr", "u"), Some(pid), "nothing changed yet");
+    drop(w);
+    assert!(matches!(
+        m.begin_level("abr", "u", 4, Some(4000)),
+        Err(EngineError::NotFound)
+    ));
+    m.reopen(at(4000), None).expect("switch");
+    wait_dead(pid);
+    let mut w = m.begin_level("abr", "u", 4, Some(4000)).expect("begin");
+    assert!(matches!(m.poll(&mut w), Ok(None)));
+    assert!(m.job_pid("abr", "u").is_some_and(|p| p != pid));
+}
+
+/// The init part and the first part of the new quality are asked for at the same moment: both find the old one, both open the
+/// new one, and neither may take the other's folder or place away.
+#[test]
+fn two_requests_for_another_level_at_once_share_one_session() {
+    let Some((d, c)) = setup(60) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let m = manager(d.path(), &ff, limits());
+    let at = |kbps: u32| OpenRequest {
+        level: Some(kbps),
+        video: VideoMode::H264 {
+            max_bitrate: kbps * 1000,
+            max_height: None,
+        },
+        ..req("abr", "u", &c, true)
+    };
+    m.open(at(8000)).expect("open");
+    for round in 0..6u32 {
+        let kbps = if round % 2 == 0 { 4000 } else { 8000 };
+        let mut last = m.begin("abr", "u", 6).expect("the old quality runs");
+        assert!(matches!(m.poll(&mut last), Ok(None)));
+        drop(last);
+        let gate = std::sync::Barrier::new(4);
+        std::thread::scope(|t| {
+            for n in [-1i64, 6, -1, 7] {
+                let (m, gate) = (&m, &gate);
+                t.spawn(move || {
+                    gate.wait();
+                    m.reopen(at(kbps), Some(0.0)).expect("opens or joins");
+                    let mut w = m
+                        .begin_level("abr", "u", n, Some(kbps))
+                        .expect("the new quality is there");
+                    assert!(matches!(m.poll(&mut w), Ok(None)));
+                });
+            }
+        });
+        assert!(
+            m.session_path("abr", "u").is_dir(),
+            "the folder is still there in round {round}"
+        );
+        assert_eq!(m.running_jobs(), 1);
+    }
+}
+
+/// The init part of the new quality is asked for first and names no place: ffmpeg starts where the player is, not where the
+/// film began.
+#[test]
+fn the_init_part_of_another_level_starts_where_the_player_is() {
+    let Some((d, c)) = setup(120) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let m = manager(d.path(), &ff, limits());
+    let at = |kbps: u32| OpenRequest {
+        level: Some(kbps),
+        video: VideoMode::H264 {
+            max_bitrate: kbps * 1000,
+            max_height: None,
+        },
+        ..req("abr", "u", &c, true)
+    };
+    m.open_at(at(8000), 0.0).expect("open");
+    let mut w = m.begin("abr", "u", 30).expect("later in the film");
+    assert!(matches!(m.poll(&mut w), Ok(None)));
+    drop(w);
+    m.reopen(at(4000), Some(0.0)).expect("switch");
+    let mut w = m.begin_level("abr", "u", -1, Some(4000)).expect("init");
+    assert!(matches!(m.poll(&mut w), Ok(None)));
+    let first = m.job_pid("abr", "u").expect("job");
+    let mut w = m.begin_level("abr", "u", 31, Some(4000)).expect("part");
+    let _ = m.poll(&mut w);
+    assert_eq!(m.job_pid("abr", "u"), Some(first), "one start is enough");
+}
+
+/// Two places a person, two in all, one taken by somebody else: another quality of the own film still gets in.
+#[test]
+fn another_quality_gets_in_when_the_whole_server_is_full() {
+    let Some((d, c)) = setup(10) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let mut l = limits();
+    (l.heavy_global, l.heavy_per_user) = (2, 2);
+    let m = manager(d.path(), &ff, l);
+    m.open(req_on("other", "u2", "d9", &c, true)).expect("else");
+    m.open(req_on("four", "u1", "d1", &c, true)).expect("first");
+    let _ = m.segment("four", "u1", 0);
+    m.open(req_on("eight", "u1", "d1", &c, true))
+        .expect("the second choice starts");
+    assert!(!m.kill_session("four", "u1"));
+    assert!(m.kill_session("other", "u2"), "somebody else keeps theirs");
+}
+
+/// Far ahead of the player ffmpeg rests, well ahead it works in short turns, and it goes on at once for a player that
+/// catches up.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_encode_that_is_ahead_is_slowed_down() {
+    let Some((d, c)) = setup(120) else { return };
+    // Writes 14 parts, more once `more` is there.
+    let ff = fake_ffmpeg(
+        d.path(),
+        &format!(
+            "case \"$*\" in *framecrc*) exit 0;; esac; n=0; while [ $n -lt 14 ]; do echo x > $n.m4s; n=$((n+1)); done; while ! [ -f '{0}/more' ]; do sleep 0.05; done; while [ $n -lt 30 ]; do echo x > $n.m4s; n=$((n+1)); done; sleep 300",
+            d.path().display()
+        ),
+    );
+    let mut l = limits();
+    l.ahead_segments = 15;
+    let m = manager(d.path(), &ff, l);
+    m.open(req("pace", "u", &c, true)).expect("open");
+    let mut w = m.begin("pace", "u", 0).expect("begin");
+    assert!(m.poll(&mut w).is_ok());
+    let pid = m.job_pid("pace", "u").expect("job");
+    let halted = || {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        s.rsplit(')')
+            .next()
+            .is_some_and(|r| r.trim_start().starts_with('T'))
+    };
+    let wait = |name: &str| {
+        let t = Instant::now();
+        while !m.session_path("pace", "u").join(name).is_file() {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "{name} was not written"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let bar = || {
+        (0..10)
+            .filter(|b| {
+                m.pace(*b);
+                std::thread::sleep(Duration::from_millis(30));
+                halted()
+            })
+            .count()
+    };
+    wait("13.m4s");
+    let some = bar();
+    assert!(
+        (3..=8).contains(&some),
+        "13 parts ahead: short turns, rested {some} of 10"
+    );
+    std::fs::write(d.path().join("more"), "").expect("more");
+    let t = Instant::now();
+    while !m.session_path("pace", "u").join("29.m4s").is_file() {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "it still gets its turns"
+        );
+        bar();
+    }
+    assert_eq!(bar(), 10, "far ahead: it rests");
+    drop(w);
+    let _w = m.begin("pace", "u", 25).expect("the player catches up");
+    assert_eq!(bar(), 0, "close behind it: it works all the time");
+    assert!(m.kill_session("pace", "u"));
+    wait_dead(pid);
+}
+
+/// A film that begins beside one that fills its store gets the card for its first part; the other one rests only
+/// when it has enough, and goes on as soon as that part is there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_film_that_begins_goes_first() {
+    let Some((d, c)) = setup(120) else { return };
+    // `one` writes 9 parts, `two` its first two once `go` is there.
+    let ff = fake_ffmpeg(
+        d.path(),
+        &format!(
+            "case \"$*\" in *framecrc*) exit 0;; esac; case \"$PWD\" in *two*) while ! [ -f '{0}/go' ]; do sleep 0.02; done; echo x > 0.m4s; echo x > 1.m4s;; *) n=0; while [ $n -lt 9 ]; do echo x > $n.m4s; n=$((n+1)); done;; esac; sleep 300",
+            d.path().display()
+        ),
+    );
+    let mut l = limits();
+    (l.heavy_global, l.heavy_per_user, l.ahead_segments) = (2, 2, 23);
+    let m = manager(d.path(), &ff, l);
+    let begin = |id: &str, at: i64| {
+        let mut w = m.begin(id, "u", at).expect("begin");
+        assert!(m.poll(&mut w).is_ok());
+        w
+    };
+    let halted = |id: &str| {
+        let pid = m.job_pid(id, "u").expect("job");
+        std::thread::sleep(Duration::from_millis(50));
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        s.rsplit(')')
+            .next()
+            .is_some_and(|r| r.trim_start().starts_with('T'))
+    };
+    let wait = |id: &str, name: &str| {
+        let t = Instant::now();
+        while !m.session_path(id, "u").join(name).is_file() {
+            assert!(t.elapsed() < Duration::from_secs(10), "{id}: no {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    m.open(req_on("one", "u", "d1", &c, true)).expect("open");
+    let _one = begin("one", 0);
+    wait("one", "8.m4s");
+    m.pace(0);
+    assert!(!halted("one"), "alone it works all the time");
+    m.open(req_on("two", "u", "d2", &c, true)).expect("open");
+    let _two = begin("two", 0);
+    m.pace(1);
+    assert!(halted("one"), "it has enough and lets the new one go first");
+    assert!(!halted("two"));
+    // Its player is close behind it: now it needs the card itself.
+    let _near = m.begin("one", "u", 5).expect("begin");
+    m.pace(2);
+    assert!(!halted("one"), "without enough it goes on");
+    let _back = m.begin("one", "u", 1).expect("begin");
+    m.pace(3);
+    assert!(halted("one"));
+    std::fs::write(d.path().join("go"), "").expect("go");
+    wait("two", "1.m4s");
+    m.pace(4);
+    assert!(!halted("one"), "the first part is there, both work");
+}
+
 #[test]
 fn a_second_device_does_not_replace_and_hits_the_limit() {
     let Some((d, c)) = setup(10) else { return };
@@ -1127,7 +1469,8 @@ fn an_encode_plans_from_the_header_duration_without_any_scan() {
     let c = clip(d.path(), "enc.mp4", 200, "aac");
     let m = manager(d.path(), std::path::Path::new("/bin/true"), limits());
     let a = m.open(req("s1", "u1", &c, true)).unwrap();
-    assert_eq!(a.plan.len(), 34);
+    // 200 s in pieces of `ENCODE_SEGMENT_SECS` (2 s).
+    assert_eq!(a.plan.len(), 100);
     assert!(engine_ffmpeg::keyframes::cached_index(&c, 1, 1, &d.path().join("cache")).is_none());
 }
 
@@ -1858,8 +2201,9 @@ fn a_picture_shorter_than_its_sound_is_served_to_its_last_piece() {
     l.wait_timeout = Duration::from_secs(20);
     let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
     let info = m.open(req("tail", "u", &c, true)).expect("open");
-    assert_eq!(info.plan.len(), 3, "{:?}", info.plan);
-    for i in 0..3 {
+    // The seventh piece (12 to 13 s) has sound only.
+    assert_eq!(info.plan.len(), 7, "{:?}", info.plan);
+    for i in 0..7 {
         let f = m.segment("tail", "u", i);
         assert!(f.is_ok_and(|f| f.len > 0), "segment {i}");
     }
@@ -1893,7 +2237,7 @@ fn the_highest_piece_of_a_crashed_ffmpeg_is_not_served() {
         l.restart_gap = Duration::ZERO;
         let m = manager(&d.path().join(code.to_string()), &ff(code), l);
         let info = m.open(req("torn", "u", &c, true)).expect("open");
-        assert_eq!(info.plan.len(), 4, "{:?}", info.plan);
+        assert_eq!(info.plan.len(), 10, "{:?}", info.plan);
         assert_eq!(m.segment("torn", "u", 1).is_ok(), whole, "exit {code}");
     }
 }

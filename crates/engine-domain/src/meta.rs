@@ -316,6 +316,7 @@ pub trait MetaRepo: Send + Sync {
     }
     fn people(&self, item: Id) -> Result<Vec<PersonView>>;
     /// Items whose metadata was never filled (`metadata_at` is NULL) or is older than `before`,
+    /// the never filled ones first and of them the newest (a series before what lies in it), then
     /// oldest first. `kinds` as `item.kind` texts (e.g. `movie`).
     fn pending_meta(&self, kinds: &[&str], before: i64, limit: u32) -> Result<Vec<Id>>;
     /// Replaces the locked fields (the user edits and locks).

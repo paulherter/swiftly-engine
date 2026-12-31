@@ -154,6 +154,10 @@ describe('audio choice needs a stream', () => {
     expect(needsHlsFor('needs_player', streams, 2)).toBe(false);
     expect(hlsPath('i1', 's1', 'f1', 2)).toContain('AudioStreamIndex=2');
   });
+  it('gives a chosen limit to picture and sound in full, also above what a line gets', () => {
+    const rate = (kbps: number) => new URL(hlsPath('i1', 's1', 'f1', 1, 'transcode', 0, kbps, true), 'http://x').searchParams.get('VideoBitrate');
+    expect([rate(40_000), rate(4000)]).toEqual(['39808000', '3808000']);
+  });
   it('converts for the line the plan was made for, and never copies then', () => {
     const at = (kbps?: number, method = 'transcode') => new URL(hlsPath('i1', 's1', 'f1', 1, method, 0, kbps), 'http://x').searchParams;
     expect(at(4000).get('VideoCodec')).toBe('h264');

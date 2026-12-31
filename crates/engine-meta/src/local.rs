@@ -160,3 +160,17 @@ pub fn pick_images(
     }
     out
 }
+
+/// The tag of a picture file: another one as soon as its size or its time is.
+pub fn picture_tag(path: &Path, meta: &fs::Metadata) -> String {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let mut h = blake3::Hasher::new();
+    h.update(path.as_os_str().as_encoded_bytes());
+    h.update(&mtime.to_le_bytes());
+    h.update(&meta.len().to_le_bytes());
+    h.finalize().to_hex().chars().take(16).collect()
+}

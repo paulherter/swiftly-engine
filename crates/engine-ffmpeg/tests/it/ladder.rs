@@ -47,7 +47,9 @@ fn software_snapshot() {
 fn qsv_and_vaapi_snapshots() {
     let q = line(&spec(Hw::Qsv, true, "/m/a.mkv"), Level::P720, Hw::Qsv);
     assert!(q.contains("-hwaccel qsv"), "{q}");
-    assert!(q.contains("-vf vpp_qsv=w=-1:h=720:format=nv12 -c:v h264_qsv -preset medium"));
+    assert!(
+        q.contains("-vf vpp_qsv=w=-1:h=720:format=nv12 -c:v h264_qsv -preset medium -forced_idr 1")
+    );
     assert!(q.ends_with(TAIL));
     let v = line(&spec(Hw::Vaapi, false, "/m/a.mkv"), Level::P720, Hw::Vaapi);
     assert!(!v.contains("-hwaccel"), "{v}");
@@ -84,7 +86,7 @@ fn hdr_source_with_a_proven_qsv_method_maps_on_the_gpu() {
     let l = line(&hdr(Hw::Qsv, true, ToneMap::QsvVpp), Level::P720, Hw::Qsv);
     assert!(l.contains("-hwaccel qsv"), "{l}");
     assert!(
-        l.contains("-vf vpp_qsv=w=-1:h=720:format=nv12:tonemap=1:out_color_matrix=bt709"),
+        l.contains("-vf vpp_qsv=w=-1:h=720:format=p010,vpp_qsv=format=nv12:tonemap=1:out_color_matrix=bt709"),
         "{l}"
     );
     // Software decode: scale on the CPU, upload 10-bit, map on the GPU.

@@ -16,6 +16,7 @@ mod browse;
 mod collections;
 pub mod conditions;
 mod find;
+mod fit;
 mod follow;
 pub mod identity;
 mod invite;

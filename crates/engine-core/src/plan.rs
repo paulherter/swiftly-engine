@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use engine_domain::{EngineError, Id, ItemKind, Result, StreamKind, StreamRow, Tier1Info};
 use swiftly_proto::v1::play::{Capabilities, PlanSubtitle, PlayMethod, Reason, SubtitleDelivery};
 
+use crate::conditions;
 use crate::library::SourceView;
 use crate::play::{PlayExtra, ProgressKind, ProgressReport, StreamPlan};
 use crate::{Core, Session};
@@ -222,6 +223,15 @@ impl PlaybackDecider for DirectPlayDecider {
 impl DirectPlayDecider {
     /// `convert`: who asks can convert sound afterwards (the ladder with ffmpeg).
     fn decide_with(&self, i: &PlanInput<'_>, convert: bool) -> Decision {
+        // A file nobody knows the weight of counts as too heavy for a limit such files exceed.
+        let heavy = i
+            .caps
+            .max_bitrate
+            .and_then(|max| conditions::rate_of(i.source).filter(|r| r.over(max)))
+            .map(|r| match r.bps() {
+                Some(_) => Reason::BitrateTooHigh,
+                None => Reason::BitrateUnknown,
+            });
         if !i.source.disc_parts.is_empty() {
             // A DVD folder is several files and plays only through the transcoder.
             return Decision {
@@ -244,18 +254,21 @@ impl DirectPlayDecider {
         let Some(info) = &i.source.info else {
             // Nothing read yet: the extension is all we know.
             reasons.push(Reason::NotProbed);
-            if caps.containers.contains(&ext) {
-                return Decision {
-                    method: PlayMethod::DirectPlay,
-                    reasons,
-                    audio_index: i.audio_index,
-                    subtitle: None,
-                };
+            let opens = caps.containers.contains(&ext);
+            if !opens {
+                reasons.push(Reason::ContainerUnsupported);
             }
-            reasons.push(Reason::ContainerUnsupported);
-            reasons.push(Reason::NoTranscoder);
+            reasons.extend(heavy);
+            let as_it_is = opens && (heavy.is_none() || !convert);
+            if !as_it_is || heavy.is_some() {
+                reasons.push(Reason::NoTranscoder);
+            }
             return Decision {
-                method: PlayMethod::NeedsPlayer,
+                method: if as_it_is {
+                    PlayMethod::DirectPlay
+                } else {
+                    PlayMethod::NeedsPlayer
+                },
                 reasons,
                 audio_index: i.audio_index,
                 subtitle: None,
@@ -300,13 +313,14 @@ impl DirectPlayDecider {
         {
             reasons.push(Reason::AudioCodecUnsupported);
         }
-        if let (Some(max), Some(b)) = (caps.max_bitrate, info.bitrate)
-            && b > 0
-            && b as u64 > max
-        {
-            reasons.push(Reason::BitrateTooHigh);
+        // Only the line is too slow and nobody can convert: the file plays as it is (it may buffer),
+        // and the reasons say so.
+        let only_heavy = heavy.is_some() && reasons.is_empty() && !convert;
+        reasons.extend(heavy);
+        if only_heavy {
+            reasons.push(Reason::NoTranscoder);
         }
-        if reasons.is_empty() {
+        if reasons.is_empty() || only_heavy {
             Decision {
                 method: PlayMethod::DirectPlay,
                 reasons,
@@ -333,12 +347,38 @@ pub struct LadderDecider {
     pub transcoder: bool,
 }
 
-const VIDEO_BLOCKERS: [Reason; 4] = [
+const VIDEO_BLOCKERS: [Reason; 3] = [
     Reason::VideoCodecUnsupported,
     Reason::ResolutionTooHigh,
     Reason::HdrUnsupported,
-    Reason::BitrateTooHigh,
 ];
+
+/// The word of a reason on the wire.
+pub fn reason_word(r: Reason) -> &'static str {
+    match r {
+        Reason::ContainerUnsupported => "container_unsupported",
+        Reason::VideoCodecUnsupported => "video_codec_unsupported",
+        Reason::AudioCodecUnsupported => "audio_codec_unsupported",
+        Reason::ResolutionTooHigh => "resolution_too_high",
+        Reason::BitrateTooHigh => "bitrate_too_high",
+        Reason::HdrUnsupported => "hdr_unsupported",
+        Reason::NoTranscoder => "no_transcoder",
+        Reason::TranscodingOff => "transcoding_off",
+        Reason::TranscodingNotAllowed => "transcoding_not_allowed",
+        Reason::AudioTrackSelected => "audio_track_selected",
+        Reason::SubtitleExtraction => "subtitle_extraction",
+        Reason::SubtitleBurnIn => "subtitle_burn_in",
+        Reason::NotProbed => "not_probed",
+        Reason::BitrateUnknown => "bitrate_unknown",
+        Reason::DolbyVisionUnconvertible => "dolby_vision_unconvertible",
+        Reason::Unknown => "unknown",
+    }
+}
+
+/// The file is (or counts as) too heavy for the limit.
+fn is_heavy(r: &Reason) -> bool {
+    matches!(r, Reason::BitrateTooHigh | Reason::BitrateUnknown)
+}
 
 /// The chosen subtitle stream, when the request chose one that exists.
 fn chosen_subtitle<'a>(i: &PlanInput<'a>) -> Option<&'a StreamRow> {
@@ -477,16 +517,6 @@ impl PlaybackDecider for LadderDecider {
             };
         }
         let mut d = DirectPlayDecider.decide_with(i, self.transcoder);
-        // Only the measured line is too slow and nothing may re-encode: play the file as it is
-        // (it may buffer) instead of refusing a file the client decodes, as Jellyfin does.
-        let only_bitrate = d.reasons.contains(&Reason::BitrateTooHigh)
-            && d.reasons
-                .iter()
-                .all(|r| matches!(r, Reason::BitrateTooHigh | Reason::NoTranscoder));
-        if only_bitrate && (!self.transcoder || !i.video_transcode_allowed) {
-            d.method = PlayMethod::DirectPlay;
-            d.reasons = vec![Reason::BitrateTooHigh, Reason::TranscodingOff];
-        }
         if !self.transcoder {
             if d.method == PlayMethod::DirectPlay && audio_switch(i, &d) {
                 // The plain file would play another track than the one decided.
@@ -496,12 +526,35 @@ impl PlaybackDecider for LadderDecider {
             }
             return d;
         }
+        // Why no picture may be converted here (`None`: it may).
+        let fixed = if !i.video_transcode_allowed {
+            Some(Reason::TranscodingOff)
+        } else {
+            crate::transcode::is_dv5(i.source).then_some(Reason::DolbyVisionUnconvertible)
+        };
+        d.reasons.retain(|r| *r != Reason::NoTranscoder);
+        let heavy = d.reasons.iter().any(is_heavy);
+        if let Some(why) = fixed
+            && heavy
+        {
+            // The limit cannot be kept, and the answer says why. That alone refuses no file the
+            // client decodes: it plays as it is (it may buffer), as Jellyfin does.
+            if d.reasons
+                .iter()
+                .all(|r| is_heavy(r) || *r == Reason::NotProbed)
+            {
+                d.method = PlayMethod::DirectPlay;
+            }
+            d.reasons.push(why);
+        }
         let sub = chosen_subtitle(i).and_then(|st| subtitle_need(i, st));
         if d.method == PlayMethod::DirectPlay {
             if sub == Some(Reason::SubtitleBurnIn) {
-                if !i.video_transcode_allowed {
+                if let Some(why) = fixed {
                     // Burning in needs a re-encode: play the file as it is, without that subtitle.
-                    d.reasons.push(Reason::TranscodingOff);
+                    if !d.reasons.contains(&why) {
+                        d.reasons.push(why);
+                    }
                     return d;
                 }
                 d.method = PlayMethod::Transcode;
@@ -512,12 +565,9 @@ impl PlaybackDecider for LadderDecider {
             }
             return d;
         }
-        d.reasons.retain(|r| *r != Reason::NoTranscoder);
         // A too-high bitrate alone is no reason to refuse when video may not be re-encoded.
-        let video_bad = d.reasons.iter().any(|r| {
-            VIDEO_BLOCKERS.contains(r)
-                && (i.video_transcode_allowed || *r != Reason::BitrateTooHigh)
-        });
+        let video_bad =
+            d.reasons.iter().any(|r| VIDEO_BLOCKERS.contains(r)) || (heavy && fixed.is_none());
         let audio_bad = d.reasons.contains(&Reason::AudioCodecUnsupported);
         let unprobed = d.reasons.contains(&Reason::NotProbed);
         d.method = if video_bad || unprobed || sub == Some(Reason::SubtitleBurnIn) {
@@ -530,10 +580,14 @@ impl PlaybackDecider for LadderDecider {
         if let Some(r) = sub {
             d.reasons.push(r);
         }
-        if d.method == PlayMethod::Transcode && !i.video_transcode_allowed {
-            // Master switch off: nothing here may re-encode video. The client gets the reason.
+        if d.method == PlayMethod::Transcode
+            && let Some(why) = fixed
+        {
+            // Nothing here may re-encode this picture. The client gets the reason.
             d.method = PlayMethod::NeedsPlayer;
-            d.reasons.push(Reason::TranscodingOff);
+            if !d.reasons.contains(&why) {
+                d.reasons.push(why);
+            }
         }
         d
     }
@@ -543,6 +597,8 @@ pub(crate) struct PlanState {
     decider: Arc<dyn PlaybackDecider>,
     sessions: Mutex<HashMap<String, PlaySession>>,
     caps: Mutex<CapsCache>,
+    /// The newest play decisions of both APIs, for the admin (`tcswitch`).
+    pub(crate) decisions: crate::tcswitch::Decisions,
     key: [u8; 32],
 }
 
@@ -562,6 +618,7 @@ impl PlanState {
             decider: Arc::new(DirectPlayDecider),
             sessions: Mutex::new(HashMap::new()),
             caps: Mutex::new((0, HashMap::new())),
+            decisions: Mutex::default(),
             key: blake3::derive_key("swiftly-engine play-url v1", &seed),
         }
     }
@@ -884,6 +941,50 @@ impl Core {
         p.own_audio.is_some()
     }
 
+    /// Remembers a plan for the admin's list ([`Core::note_decision`]). `premade`: it is served from a
+    /// copy that was made before; `limit` as the plan was decided with.
+    pub fn note_planned(
+        &self,
+        s: &Session,
+        session: &PlaySession,
+        (d, source): (&Decision, &SourceView),
+        premade: bool,
+        limit_asked: Option<u64>,
+        limit: Option<u64>,
+    ) {
+        use crate::tcswitch::{Decided, method};
+        let mut reasons: Vec<&'static str> = d.reasons.iter().map(|r| reason_word(*r)).collect();
+        if reasons.is_empty() {
+            reasons.push(if limit.is_some_and(|l| l > 0) {
+                "fits_limit"
+            } else {
+                "no_limit"
+            });
+        }
+        let how = match d.method {
+            _ if premade => method::PREMADE,
+            PlayMethod::DirectPlay => method::ORIGINAL,
+            PlayMethod::DirectStream => method::REPACKED,
+            PlayMethod::RemuxAudio => method::SOUND_CONVERTED,
+            PlayMethod::Transcode => method::PICTURE_CONVERTED,
+            PlayMethod::NeedsPlayer | PlayMethod::Unknown => method::REFUSED,
+        };
+        self.note_decision(
+            s,
+            Decided {
+                api: "swiftly",
+                play_session: &session.id,
+                item: session.item,
+                source,
+                method: how,
+                limit_asked,
+                limit,
+                reasons,
+                conversion_on: self.transcoding_enabled(),
+            },
+        );
+    }
+
     /// Decides the method for the session's file.
     pub fn decide_plan(
         &self,
@@ -954,6 +1055,9 @@ impl Core {
         if_none_match: Option<&str>,
     ) -> Result<StreamPlan> {
         let (session, s) = self.verify_signed(play_session_id, sig)?;
+        if session.method == Some(PlayMethod::Transcode) {
+            self.note_original_taken(&s, session.item);
+        }
         self.stream(&s, session.item, Some(session.file), range, if_none_match)
     }
 
@@ -1087,16 +1191,9 @@ impl Core {
     }
 }
 
-/// Bit rate of one file in bit/s: the probed one, else size over duration.
+/// Bit rate of one file in bit/s: the probed one, else size over duration ([`conditions::rate_of`]).
 pub(crate) fn source_bps(v: &SourceView) -> Option<u64> {
-    let info = v.info.as_ref()?;
-    info.bitrate
-        .filter(|b| *b > 0)
-        .and_then(|b| u64::try_from(b).ok())
-        .or_else(|| {
-            let secs = u64::try_from(info.duration_ms.filter(|d| *d > 0)? / 1000).ok()?;
-            v.file.size.checked_mul(8)?.checked_div(secs.max(1))
-        })
+    conditions::rate_of(v).and_then(conditions::Rate::bps)
 }
 
 /// Which of an item's files plays under a limit of `max` bit/s: the first one when it fits (what
@@ -1157,6 +1254,9 @@ mod tests {
         assert_eq!(fitting_index(&[], 3_000_000), 0);
     }
 }
+
+#[cfg(test)]
+mod matrix;
 
 #[cfg(test)]
 mod ladder_tests {

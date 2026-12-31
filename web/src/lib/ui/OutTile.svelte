@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { RequestStateName } from '../api/types';
+  import type { NotOut, RequestStateName } from '../api/types';
   import { hold } from '../parts/hold';
-  import { hueOf, kindWord, markOf } from '../requests';
+  import { hueOf, isShared, kindWord, markOf } from '../requests';
   import { meetOutside, titleHref } from '../title/outside';
   import AskBadge from './AskBadge.svelte';
   import { poster } from './poster';
@@ -9,10 +9,10 @@
 
   // A title from outside the library: where its request stands, or a plus. Without a picture it carries its name.
   type Title = { kind: 'movie' | 'tv'; tmdbId: number; title: string; year?: number | null; poster?: string | null };
-  type Props = { title: Title; /** on the server already: no sign */ here?: boolean; request?: { id?: string; state: RequestStateName; progress?: number | null; error?: string | null; is4k?: boolean } | null; menu?: (el: HTMLElement) => void };
+  type Props = { title: Title; /** on the server already: no sign */ here?: boolean; request?: { id?: string; state: RequestStateName; progress?: number | null; error?: string | null; is4k?: boolean; notOut?: NotOut | null; seasons?: unknown[] } | null; menu?: (el: HTMLElement) => void };
   let { title: c, here = false, request, menu }: Props = $props();
-  const st = $derived(request ? markOf(request) : null);
-  const part = $derived(request?.state === 'processing' && request.progress ? Math.min(100, request.progress) / 100 : 0);
+  const st = $derived(request ? markOf({ ...request, shared: isShared(request) }) : null);
+  const part = $derived(request?.state === 'processing' && request.progress && !isShared(request) ? Math.min(100, request.progress) / 100 : 0);
   const href = $derived(titleHref(c, request?.id));
 </script>
 

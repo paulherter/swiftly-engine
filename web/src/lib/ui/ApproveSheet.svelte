@@ -7,7 +7,7 @@
   import { openMenu } from '../parts/menu';
   import Row from '../parts/Row.svelte';
   import Sheet from '../parts/Sheet.svelte';
-  import { approveBody, kindWord, seasonPicks, serversFor, standardWords, type SeasonPick } from '../requests';
+  import { approveBody, kindWord, seasonPicks, serversFor, standardWords, wholeOnly, type SeasonPick } from '../requests';
   import PickRow from './PickRow.svelte';
   import SeasonRows from './SeasonRows.svelte';
 
@@ -31,7 +31,7 @@
   onMount(() => {
     if (request.kind === 'tv') {
       Promise.resolve(detail ?? v1.discoverDetail('tv', request.tmdbId)).then(
-        (d) => (list = seasonPicks(d).map((s) => (own.has(s.number) && s.mark === 'asked' ? { ...s, mark: '' as const } : s))),
+        (d) => (list = wholeOnly(d) ? [] : seasonPicks(d).map((s) => (own.has(s.number) && s.mark === 'asked' ? { ...s, mark: '' as const } : s))),
         () => (list = request.seasons.map((s) => ({ number: s.season, episodes: s.episodes, have: 0, mark: '' })))
       );
     }

@@ -37,3 +37,6 @@ pub use tonemap::{CpuFilters, ToneMap};
 pub const INIT_INDEX: i64 = -1;
 /// Target segment length in seconds.
 pub const SEGMENT_SECS: u32 = 6;
+/// Length of the pieces of a converted picture: the first one is on its way in a third of the time, after a
+/// start, a jump and a change of quality alike. The encoder sets its own key frames, so any length fits.
+pub const ENCODE_SEGMENT_SECS: u32 = 2;

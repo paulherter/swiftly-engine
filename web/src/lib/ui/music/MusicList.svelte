@@ -18,6 +18,7 @@
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { music } from '#lib/state/music-player.svelte';
+  import { LongList } from '#lib/state/long-list.svelte';
   import { Pager } from '#lib/state/pager.svelte';
   import SelectButton from '#lib/ui/SelectButton.svelte';
   import StateView from '#lib/ui/StateView.svelte';
@@ -57,6 +58,7 @@
   $effect(() => void (frame.title = title));
   const first = $derived(list.items.map((c) => c.album?.cover ?? c.artist?.cover).find(Boolean));
   stands(() => (list.view.kind === 'loading' ? undefined : first ? { kind: 'glow', cover: first } : { kind: 'plain' }));
+  const long = new LongList(() => list.items.length, '.s-tile');
   let end: HTMLElement | undefined = $state();
   $effect(() => {
     void list.items.length;
@@ -81,7 +83,9 @@
       {#if list.sorts.length > 1}<SelectButton label={t('Sortieren')} value={list.sorts.find((s) => s.id === list.sort)?.label ?? ''} n="sort" entries={list.sorts} selected={list.sort} onselect={order} />{/if}
       {#if genreRadioShown(genre, list.total)}<Chip n="sparkle" onclick={radio}>{t('Mix starten')}</Chip>{/if}
     </div>
-    <div class="s-tiles">{#each list.items as c (c.id)}<MusicTile album={c.album} artist={c.artist} />{/each}</div>
+    <div class="s-tiles s-long" bind:this={long.el} style:min-height="{long.height}px" style:padding-top="{long.part.before}px" style:padding-bottom="{long.part.after}px" onfocusin={long.onfocus} onfocusout={long.onfocus} role="presentation">
+      {#each long.places as i (i === null ? '' : list.items[i].id)}{#if i === null}<div style:height="{long.part.between}px" style:grid-column="1 / -1" role="presentation"></div>{:else}<MusicTile album={list.items[i].album} artist={list.items[i].artist} />{/if}{/each}
+    </div>
     <div bind:this={end}></div>
     {#if list.tail === 'failed'}<button type="button" class="s-again" onclick={() => void list.loadMore()}>{t('Mehr laden')}</button>{/if}
   {:else}

@@ -515,6 +515,9 @@ pub struct RowItem {
     /// The request behind `status`, only for who may open it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// What was asked for is not out yet, with the day when that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_out: Option<super::NotOut>,
     /// The viewer keeps it on the watchlist.
     pub on_watchlist: bool,
 }
@@ -1037,6 +1040,7 @@ impl Requests {
             backdrop: r.backdrop,
             status: status_of(m.in_library, m.request.as_ref().map(|q| q.state)),
             in_library_item_id,
+            not_out: m.request.as_ref().and_then(|q| q.not_out.clone()),
             request_id: m.request.and_then(|q| q.id),
             on_watchlist: m.on_watchlist,
         })

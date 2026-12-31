@@ -110,6 +110,15 @@ impl StreamRow {
         matches!(self.field_order.as_deref(), Some("tt" | "bb" | "tb" | "bt"))
     }
 
+    /// Width and height as shown: a clip that is stored lying down is encoded upright.
+    pub fn upright(&self) -> (Option<u32>, Option<u32>) {
+        if matches!(self.rotation, Some(90 | 270)) {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+
     /// Display aspect ratio as `n:d` in lowest terms from the size and the sample aspect ratio;
     /// `None` without a size.
     pub fn display_aspect(&self) -> Option<String> {

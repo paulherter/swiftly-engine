@@ -14,8 +14,7 @@ it('says what a job does and did', () => {
   expect(taskLine(task({ state: 'running', progress: { done: 31, total: 100 }, last: last({ ok: false }) }))).toBe('Läuft gerade · 31 %');
   expect(failed(task({ state: 'running', last: last({ ok: false }) }))).toBe(false);
 });
-it('groups them, unknown kinds under maintenance, and hides the job of a hidden feature', () => {
+it('groups them, unknown kinds under maintenance', () => {
   const l = [task({ key: 'a', categoryKey: undefined }), task({ key: 'optimize', categoryKey: 'media' }), task({})];
-  expect(taskGroups(l, false).map(([g, x]) => [g, x.map((y) => y.key)])).toEqual([['Mediatheken', ['scan']], ['Wartung', ['a']]]);
-  expect(taskGroups(l, true).map(([g]) => g)).toEqual(['Mediatheken', 'Medien', 'Wartung']);
+  expect(taskGroups(l).map(([g, x]) => [g, x.map((y) => y.key)])).toEqual([['Mediatheken', ['scan']], ['Medien', ['optimize']], ['Wartung', ['a']]]);
 });

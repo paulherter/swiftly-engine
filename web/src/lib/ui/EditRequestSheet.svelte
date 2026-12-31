@@ -5,7 +5,7 @@
   import type { DiscoverDetail, RequestRow } from '../api/types';
   import { t } from '../i18n';
   import Sheet from '../parts/Sheet.svelte';
-  import { editBody, seasonPicks, serversFor, standardWords, type SeasonPick } from '../requests';
+  import { editBody, seasonPicks, serversFor, standardWords, wholeOnly, type SeasonPick } from '../requests';
   import PickRow from './PickRow.svelte';
   import SeasonRows from './SeasonRows.svelte';
 
@@ -13,6 +13,7 @@
   let { request, detail, done, close }: { request: RequestRow; detail?: DiscoverDetail; done: (row: RequestRow) => void; close: () => void } = $props();
   const own = new Set(request.seasons.map((s) => s.season));
   let list = $state<SeasonPick[]>([]);
+  const whole = wholeOnly(detail);
   let picked = $state<number[]>([...own]);
   let service = $state<ArrOption | null>(null);
   let profileId = $state<number | null>(request.profileId ?? null);
@@ -22,7 +23,7 @@
 
   // The choices come from the catalogue and from Radarr/Sonarr (managers only). What is out of reach stays away; the rest can be saved.
   onMount(() => {
-    if (request.kind === 'tv') {
+    if (request.kind === 'tv' && !whole) {
       const bare = request.seasons.map((s): SeasonPick => ({ number: s.season, episodes: s.episodes, have: 0, mark: '' }));
       Promise.resolve(detail ?? v1.discoverDetail('tv', request.tmdbId)).then(
         // What this request itself asks for can be taken out again.
@@ -55,7 +56,7 @@
   }
 </script>
 
-<Sheet title={request.kind === 'tv' ? t('Welche Staffeln?') : t('Anfrage bearbeiten')} {close}>
+<Sheet title={request.kind === 'tv' && !whole ? t('Welche Staffeln?') : t('Anfrage bearbeiten')} {close}>
   <SeasonRows {list} bind:picked />
   {#if service?.profiles.length}<PickRow title={t('Qualität')} value={profileId} list={[...(request.profileId == null ? [[null, usual.profile] as [null, string]] : []), ...service.profiles.map((p): [number, string] => [p.id, p.name])]} change={(v) => (profileId = v)} />{/if}
   {#if service?.rootFolders.length}<PickRow title={t('Ordner')} value={rootFolder} list={[...(request.rootFolder == null ? [[null, usual.root] as [null, string]] : []), ...service.rootFolders.map((r): [string, string] => [r.path, r.path])]} change={(v) => (rootFolder = v)} />{/if}

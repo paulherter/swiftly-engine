@@ -80,7 +80,7 @@
 {@render rail(t('Alben'), all.filter((r) => r.kind === 'album'))}
 {@render rail(t('Live & Sammlungen'), all.filter((r) => r.kind === 'live'))}
 {@render rail(t('Singles & EPs'), all.filter((r) => r.kind === 'small'))}
-{#if asks && out.partial && out.albums.length}<p class="wquiet">{t('Gerade sind nur die bekanntesten Alben zu sehen.')}</p>{/if}
+{#if asks && out.partial && !out.filling && out.albums.length}<p class="wquiet">{t('Gerade sind nur die bekanntesten Alben zu sehen.')}</p>{/if}
 {#if alikeOut.length}<Rail title={t('Ähnliche Künstler')} shape="cover">{#each alikeOut as a (a.mbid)}<ArtistTile artist={a} />{/each}</Rail>
 {:else if alike.length && (!asks || near)}<Rail title={t('Ähnliche Künstler')} shape="cover">{#each alike as a (a.id)}<MusicTile artist={a} />{/each}</Rail>{/if}
 

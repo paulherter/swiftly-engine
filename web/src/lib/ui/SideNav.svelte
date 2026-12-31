@@ -194,7 +194,9 @@
   }
 
   .nav a:active,
-  .marks > a:active {
+  .marks > a:active,
+  .nav a[data-going],
+  .marks > a[data-going] {
     background: var(--color-overlay-focus);
     transition-duration: 0s;
   }

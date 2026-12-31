@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { PLAYER_URL } from '#lib/links';
   import { page } from '$app/state';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
@@ -48,6 +48,8 @@
   import Volume from '#lib/player/ui/Volume.svelte';
   import NextCard from '#lib/player/ui/NextCard.svelte';
   import type { QualityLevel } from '#lib/player/engine/types';
+  import { askedLimit, converts, fileKbps, forRate, onlyRate, levelFor, readQuality, running, stepLevel, stepName, stepsBelow, writeQuality, type Quality } from '#lib/player/quality';
+  import { AUTO_TOP, startKbps, isLiveConversion, ladderTop, ladderUrl, limitedUrl, room, warmLadder } from '#lib/player/live-ladder';
   import { SKIP_S, audioFile, audioRoute, awayWaitMs, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, mayRenew, needsHlsFor, placeFile, planLimit, planNeedsPlayer, ranDry, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedNumber, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
   import { NativeEngine, ownHlsPlayer } from '#lib/player/engine/native';
   import { SideAudio, type SideState } from '#lib/player/engine/sideaudio';
@@ -186,6 +188,18 @@
   let levels = $state<QualityLevel[]>([]);
   let curLevel = $state(-1);
   let autoLevel = $state(true);
+  // What the person chose (`Quality`), and which files the server converts for them: known from a plan, or asked once when the menu opens.
+  let quality = $state(readQuality());
+  let smaller = $state<Record<string, boolean>>({});
+  // The film is converted while it plays and its list knows several qualities: a change needs no new start. `held` = the step that was chosen in it.
+  let converting = $state(false);
+  let held = $state<number | undefined>();
+  // Another quality of the same film is on its way, and the one that runs goes on until it is there; `ranIn` is what was chosen for that one.
+  let runsOn = false;
+  let ranIn: Quality;
+  // The one that runs broke meanwhile: it has given its place on the server to the new one. Only counts when that one does not come.
+  let broke = false;
+  const ownHls = () => ownHlsPlayer(video ?? document.createElement('video'));
 
   let lastReport = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -229,16 +243,21 @@
     // Where a session ends that nobody will watch: before the first picture the title keeps the place it had.
     const keep = started ? at : (wanted ?? storedMs(item));
     notice = '';
+    let opened: PlanResponse | undefined;
     try {
       [caps, lineKbps] = await Promise.all([browserCapabilities(), lineNow()]);
       if (my !== loadToken) return;
       const part = into ? { fileId: into.fileId, atMs: Math.max(0, at - into.offsetMs) } : partAt(parts, at);
-      const p = await v1.plan({ itemId: item.id, fileId: part?.fileId ?? fileId, capabilities: caps, startMs: part?.atMs ?? at, audioIndex, subtitleIndex: undefined, maxBitrateKbps: lineKbps });
+      const p = await v1.plan({ itemId: item.id, fileId: part?.fileId ?? fileId, capabilities: caps, startMs: part?.atMs ?? at, audioIndex, subtitleIndex: undefined, maxBitrateKbps: askedLimit(quality, lineKbps) });
       // The answer came too late: the server has already opened this session, so it is ended here.
       if (my !== loadToken) return dropSession(p.playSessionId, keep);
-      session = p.playSessionId;
+      opened = p;
+      // While a film runs on, its reports are its own until the new session has taken over.
+      if (!runsOn) session = p.playSessionId;
       // Converted because of the line: that is not decided on an old number twice.
-      if (p.method === 'transcode' && p.reasons.includes('bitrate_too_high')) forgetLineSpeed();
+      if (quality === undefined && forRate(p)) forgetLineSpeed();
+      const can = converts(p);
+      if (can !== undefined) smaller[p.fileId] = can;
       if (p.parts?.length && !parts.length) {
         parts = p.parts;
         if (fileId) {
@@ -267,16 +286,20 @@
         else if (showable.some((s) => s.index === start)) subIndex = start;
         else subIndex = defaultSubtitle(showable, prefs, audioTracks.find((a) => a.index === playing)?.language);
       }
-      levels = [];
+      const ladder = !p.ladderUrl || audioIndex !== undefined ? await liveLadder(p) : undefined;
+      if (my !== loadToken) return tooLate(p, keep);
       // A slow line with a pre-made ladder: one master (original + optimized), the player's ABR switches.
       // A chosen audio track is not in the ladder (it carries the default one), so then the plan decides alone.
       if (p.ladderUrl && audioIndex === undefined) {
         p.hls = p.ladderUrl;
+      } else if (ladder) {
+        p.hls = ladder;
       } else if (needsHlsFor(p.method, p.streams, audioIndex)) {
         // Safari's own player opens every list at its beginning and jumps then: there the place would start ffmpeg twice.
-        const begins = ownHlsPlayer(video ?? document.createElement('video')) ? undefined : p.startMs;
-        p.hls = hlsPath(item.id, p.playSessionId, p.fileId, audioIndex ?? p.audioIndex, p.method, begins, planLimit(p.url));
+        const begins = ownHls() ? undefined : p.startMs;
+        p.hls = hlsPath(item.id, p.playSessionId, p.fileId, audioIndex ?? p.audioIndex, p.method, begins, planLimit(p.url), !!quality);
       } else if (planNeedsPlayer(p, audioIndex)) {
+        if (runsOn) throw new Error('not playable');
         view = { kind: 'unsupported', reason: unsupportedReason(p.reasons), causes: unsupportedCauses(p.reasons), plan: p };
         return;
       }
@@ -284,8 +307,10 @@
         // The first open of a file can take the engine half a minute (it reads the whole file for its cut
         // points); Safari's and hls.js' own playlist wait is shorter and ends in an error. Ask once here,
         // without a time limit, so the player gets an answer that is already there.
-        const warm = await fetch(engineUrl(p.hls ?? p.url), { credentials: 'same-origin' }).catch(() => null);
-        if (my !== loadToken) return;
+        const warm = ladder
+          ? await warmLadder(engineUrl(ladder), quality === 0 ? Infinity : (quality ?? startKbps(lineKbps)), runsOn && !castHere ? p.startMs / 1000 + 1 : undefined)
+          : await fetch(engineUrl(p.hls ?? p.url), { credentials: 'same-origin' }).catch(() => null);
+        if (my !== loadToken) return tooLate(p, keep);
         if (!warm || warm.status === 429) {
           // The next try opens a session of its own: this one ends here, or it holds a place on the server.
           stoppedSession = p.playSessionId;
@@ -295,11 +320,28 @@
         if (!warm) throw new ApiError('offline', 'The server did not answer.');
         if (warm.status === 429) throw new ApiError('server', 'busy', 'rate_limited', Number(warm.headers.get('retry-after')) || 0);
       }
+      // The film went on while this was made ready.
+      if (runsOn && !castHere && video && loaded?.fileId === p.fileId) {
+        p.startMs = Math.round(video.currentTime * 1000);
+        holdAfterMove = video.paused;
+      }
+      session = p.playSessionId;
+      converting = !!ladder;
+      held = undefined;
       planAudio = p.audioIndex;
       renewing = false;
       view = { kind: 'ready', plan: p, path: p.hls || isHls(p.url) ? 'hls' : 'direct' };
     } catch (e) {
       if (my !== loadToken) return;
+      if (runsOn) {
+        // What runs is not given up for a quality that cannot be had.
+        const full = e instanceof ApiError && (e.code === 'rate_limited' || e.code === 'overloaded');
+        if (opened) tooLate(opened, keep);
+        quality = ranIn;
+        stay();
+        void toast(full ? t('Der Server ist gerade ausgelastet. Versuch es gleich noch mal.') : t('Das hat nicht geklappt'), 'warn');
+        return;
+      }
       if (e instanceof ApiError && (e.code === 'rate_limited' || e.code === 'overloaded')) {
         // A full server is not an error yet: wait what it said (5 times at most), then ask again by itself.
         const next = busyNext(view, e.retryAfter);
@@ -322,6 +364,46 @@
       }
       view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e), number: numberOf(e) };
     }
+  }
+
+  /** Ends a session that was opened and will not play: another choice has replaced it, or it cannot be had. */
+  function tooLate(p: PlanResponse, at: number) {
+    if (stoppedSession !== p.playSessionId) dropSession(p.playSessionId, at);
+  }
+  /** The film that runs stays, and whatever was on its way is given up. */
+  function stay() {
+    if (!runsOn || view.kind !== 'ready') return;
+    runsOn = false;
+    loadToken++;
+    moveToken++;
+    attached = view.plan;
+    holdAfterMove = false;
+    waiting = !castHere && !!video && !video.paused && video.readyState < 3;
+    if (broke) failed();
+    else engine?.hold(false);
+  }
+
+  /** The list of qualities for a film that is converted while it plays; undefined = the plan is something else. */
+  async function liveLadder(p: PlanResponse): Promise<string | undefined> {
+    if (!isLiveConversion(p) || live) return undefined;
+    const limit = planLimit(p.url);
+    const asked = askedLimit(quality, lineKbps);
+    const own = ownHls();
+    // Safari's own player cannot be held on a level: there the chosen one is the best.
+    if (own && quality) return ladderUrl(p.url, limit ?? quality, own);
+    // The server allows less than what was asked for: that is the best there is.
+    if (limit && asked && limit < asked) return ladderUrl(p.url, limit, own);
+    // Nobody named a limit: the server keeps the list near what the file needs by itself.
+    if (!limit) return ladderUrl(p.url, AUTO_TOP, own);
+    const f = files.find((x) => x.id === p.fileId);
+    const want = room(quality, onlyRate(p) ? fileKbps(f, p.durationMs) : undefined);
+    let allowed = Math.min(limit, quality ? Infinity : AUTO_TOP);
+    if (want > limit) {
+      // How high the server would go for this person, asked within the same session.
+      const more = await v1.plan({ itemId: id, fileId: p.fileId, playSessionId: p.playSessionId, capabilities: caps!, startMs: p.startMs, audioIndex, maxBitrateKbps: want, probe: true }).catch(() => null);
+      if (more && isLiveConversion(more)) allowed = planLimit(more.url) ?? want;
+    }
+    return ladderUrl(p.url, ladderTop(quality, allowed), own);
   }
 
   /**
@@ -362,6 +444,7 @@
     session = '';
     const my = ++loadToken;
     moveToken++;
+    runsOn = false;
     clearTimeout(retryTimer);
     engine?.unload();
     attached = null;
@@ -525,7 +608,7 @@
     // Untracked: only a new plan may load again. Reading the capabilities here once loaded the old file a second time
     // while the next plan was on its way.
     untrack(() => {
-      if (castHere) return void castLoad(p, from + p.startMs);
+      if (castHere) return void ((levels = []), castLoad(p, from + p.startMs));
       moving = false;
       loadHere(p, p.startMs, hold);
     });
@@ -537,7 +620,15 @@
       engine = new NativeEngine(video);
       engine.on((e) => {
         if (e.type === 'quality') {
+          // A ladder of prepared versions starts at the chosen limit; later the person picks from the ladder itself.
+          const first = !levels.length && e.levels.length > 1;
           levels = e.levels;
+          if (first && (quality || (converting && quality === 0))) {
+            engine?.setQuality(levelFor(levels, quality || Infinity));
+            // The level event for this comes with its first picture.
+            autoLevel = false;
+            return;
+          }
           curLevel = e.current;
           autoLevel = e.auto;
           return;
@@ -547,6 +638,8 @@
         else failed();
       });
     }
+    // The list that ran may have named its levels until now.
+    levels = [];
     // A live channel starts at the live edge (-1), a recording at its start.
     void engine.load(engineUrl(p.hls ?? p.url), live ? -1 : startMs / 1000, lineKbps).then(() => {
       // Jumped into another file while paused: stay paused.
@@ -647,6 +740,52 @@
     picked = false;
     await replan();
   }
+  /** Goes on with another limit from the same place, with the same sound and subtitle. False: it did not come to that. */
+  async function limitTo(q: Quality): Promise<boolean> {
+    // Pressed again while it is on its way: whether it comes says the first one.
+    if (q === quality) return !runsOn;
+    if (!runsOn) ranIn = quality;
+    quality = q;
+    if (view.kind === 'ready') {
+      const p = view.plan;
+      const carried = !!lineKbps && !!sourceKbps && lineKbps >= sourceKbps;
+      // Another level of the list that runs: nothing is loaded anew. Not for the original, which automatic takes too where the line carries it.
+      if (converting && !casting && !ownHls() && q !== 0 && !(q === undefined && carried && onlyRate(p))) {
+        const n = q === undefined ? -1 : stepLevel(levels, q);
+        if (q === undefined || n >= 0) {
+          stay();
+          engine?.setQuality(n);
+          held = q;
+          return true;
+        }
+      }
+      // The original runs and stays: only what is remembered changes.
+      if (p.method !== 'transcode' && !(q ?? (lineKbps && !carried && sourceKbps))) {
+        stay();
+        return true;
+      }
+    }
+    return (await replan(undefined, undefined, view.kind === 'ready' && (started || casting))) && view.kind === 'ready' && quality === q;
+  }
+  /** Picked by hand: kept for the next titles too, once it runs. */
+  async function pickQuality(kbps: Quality) {
+    if (await limitTo(kbps)) writeQuality(kbps);
+  }
+  /**
+   * Whether a smaller step would do anything: only a plan says so (the switch of the server, the right of the person). Asked within the
+   * session that runs, which stays as it is (`probe`).
+   */
+  async function askSmaller() {
+    if (live || casting || view.kind !== 'ready' || !session || !caps) return;
+    const p = view.plan;
+    const steps = stepsBelow(sourceKbps);
+    if (!steps.length || p.fileId in smaller) return;
+    try {
+      smaller[p.fileId] = converts(await v1.plan({ itemId: id, fileId: p.fileId, playSessionId: p.playSessionId, capabilities: caps, startMs: p.startMs, audioIndex, maxBitrateKbps: steps.at(-1), probe: true })) === true;
+    } catch {
+      // No answer: no steps, and the next opening asks again.
+    }
+  }
   /** The place the server keeps for a title. */
   const storedMs = (it: Item | null) => it?.userData?.positionMs ?? 0;
   /** Ends a session on the engine: the stop report and its encode. */
@@ -700,7 +839,9 @@
   /** The picture failed: before the first frame, one quiet retry with a fresh session, later a new session; after that the error. */
   function failed() {
     // While another file or session is on its way, the old address may fail as it likes.
-    if (view.kind !== 'ready' || moving || renew()) return;
+    if (view.kind !== 'ready' || moving) return;
+    if (runsOn) return void (broke = true);
+    if (renew()) return;
     if (!live && !started && !retried) {
       retried = true;
       const at = base + view.plan.startMs;
@@ -726,14 +867,29 @@
   }
   /** The part the page is in; the loaded file knows it even where the lengths do not. */
   const partHere = () => (view.kind === 'ready' ? parts.find((x) => x.fileId === (view as Extract<PlayerView, { kind: 'ready' }>).plan.fileId) : undefined);
-  async function replan(at = casting ? Math.round(time) : place(), into = partHere()) {
+  /** `on`: what runs goes on until the new one is there. True when no other change came in between. */
+  async function replan(at = casting ? Math.round(time) : place(), into = partHere(), on = false): Promise<boolean> {
     const my = ++moveToken;
+    runsOn = on;
+    broke = false;
+    // A person has one place for a conversion: what is loaded plays on, and the new one gets the place. A late piece would start the old one again.
+    engine?.hold(true);
     // Another sound or version for a film that stands: it stays standing. (`goPart` says so itself.)
     if (!moving && started && view.kind === 'ready') holdAfterMove = casting ? false : !!video?.paused;
     attached = null;
     waiting = true;
-    await endStream();
+    // Safari's own player cannot be told to stop loading. There the server gives the place to the new one, and the old one ends once it is let go.
+    const old = view.kind === 'ready' ? view.plan : undefined;
+    const late = !!old?.hls && !casting && ownHls() && (into?.fileId ?? fileId ?? old.fileId) === old.fileId;
+    if (!late) await endStream();
     if (my === moveToken && !gone) await plan(at, into);
+    if (late && !(view.kind === 'ready' && view.plan.playSessionId === old.playSessionId)) {
+      await tick();
+      void v1.stopEncoding(old.playSessionId).catch(() => {});
+    }
+    if (my !== moveToken) return false;
+    runsOn = false;
+    return true;
   }
   /** Goes on in another file of the film, at the place `at` (ms of the whole film). `hold` = stay paused there. */
   async function goPart(at: number, hold: boolean, into = parts.find((x) => x.fileId === partAt(parts, at)?.fileId)) {
@@ -782,7 +938,8 @@
     const shown = subIndex !== null ? p.streams.find((s) => s.kind === 'subtitle' && s.index === subIndex) : undefined;
     return buildCastMedia({
       playable,
-      url: p.url,
+      // The step that was chosen in the running list; the plan still names the one it began with.
+      url: held ? limitedUrl(p.url, held) : p.url,
       title: heading.title,
       subtitle: heading.sub,
       startMs,
@@ -1132,10 +1289,12 @@
 
   const left = $derived(Math.max(0, (duration - time / 1000) * 1000));
   const files = $derived(item?.files ?? []);
+  const sourceKbps = $derived(view.kind === 'ready' ? fileKbps(files.find((f) => f.id === (view as Extract<PlayerView, { kind: 'ready' }>).plan.fileId), view.plan.durationMs) : undefined);
 
   // ---- menus ----
   function openMenuAt(from: Menu) {
     menuLevel = menuLevel === from ? null : from;
+    if (menuLevel === 'options') void askSmaller();
     wake(true);
   }
 
@@ -1149,6 +1308,13 @@
     const levelPick = (l: QualityLevel, n: number) => ({ id: `q:${n}`, label: levelName(l), detail: `${(l.bitrateKbps / 1000).toFixed(1)} Mbit/s`, on: !autoLevel && n === curLevel });
     const method = view.kind === 'ready' ? view.plan.method : 'direct_play';
     const browserPicks = view.kind === 'ready' && !!view.plan.ladderUrl && view.plan.hls === view.plan.ladderUrl && levels.length < 2;
+    const way = method === 'direct_play' ? 'Direct Play' : method === 'transcode' ? 'Transcode' : 'Direct Stream';
+    const now = view.kind === 'ready' ? (held ?? running(view.plan)) : 0;
+    const steps = view.kind === 'ready' && smaller[view.plan.fileId] ? stepsBelow(sourceKbps) : [];
+    // By itself: only where the server has something to choose from.
+    const auto = steps.length > 0 && quality === undefined;
+    const runs = converting && levels[curLevel] ? stepName(levels[curLevel].bitrateKbps) : now === 0 ? t('Original') : now ? stepName(now) : undefined;
+    const on = (k: number) => !auto && now === k;
     return {
       tab: 'subs',
       live,
@@ -1163,9 +1329,16 @@
       sideOffer: sideOffer ? { on: sideAudioSetting() } : null,
       // The files of a film in parts are no versions: the player goes through them by itself.
       versions: (parts.length ? [] : files).map((f) => ({ id: `f:${f.id}`, label: f.name, detail: [f.container?.toUpperCase(), size(f.size)].filter(Boolean).join(' · '), on: f.id === (fileId ?? files[0]?.id) })),
-      levels: levels.map(levelPick),
+      levels: converting ? [] : levels.map(levelPick),
       autoLevel: { id: 'q:-1', label: t('Automatisch'), detail: levelName(levels[curLevel]), on: autoLevel },
-      qualityValue: levels.length > 1 ? (autoLevel ? t('Automatisch') : levelName(levels[curLevel])) : browserPicks ? t('Automatisch') : method === 'direct_play' ? 'Direct Play' : method === 'transcode' ? 'Transcode' : 'Direct Stream',
+      steps: browserPicks
+        ? [{ id: 'q:-1', label: t('Automatisch'), on: true }]
+        : [
+            ...(steps.length ? [{ id: 'limit:auto', label: t('Automatisch'), detail: auto ? runs : undefined, on: auto }] : []),
+            { id: 'limit:0', label: t('Original'), detail: on(0) ? way : undefined, on: on(0) },
+            ...steps.map((s) => ({ id: `limit:${s}`, label: stepName(s), on: on(s) }))
+          ],
+      qualityValue: auto ? t('Automatisch') : !converting && levels.length > 1 ? (autoLevel ? t('Automatisch') : levelName(levels[curLevel])) : browserPicks ? t('Automatisch') : now === 0 ? t('Original') : steps.includes(now ?? -1) ? stepName(now!) : way,
       decimal: lang === 'de' ? ',' : '.'
     };
   });
@@ -1184,6 +1357,7 @@
     else if (k === 'subbg') (subLook = withGround(subLook, v as SubGround), writeSubLook(subLook), void saveAccountLook({ look: { background: subLook.background } }));
     else if (k === 'subpos') (subLook = { ...subLook, position: v as SubLook['position'] }, writeSubLook(subLook), void saveAccountLook({ look: { position: subLook.position } }), engine?.setSubPosition(subLook.position));
     else if (k === 'q') engine?.setQuality(Number(v));
+    else if (k === 'limit') void pickQuality(v === 'auto' ? undefined : Number(v));
     else if (k === 'f') void pickFile(v);
     else if (k === 'chapter') jumpToChapter(Number(v));
   }
@@ -1592,8 +1766,8 @@
   {:else if view.kind === 'unsupported'}
     {@const off = view.reason === 'transcoding_off'}
     {@const turnOn = off && account.user?.isAdmin === true}
-    <StatusPage title={t('Das spielt dein Browser nicht ab')} text={off || view.reason === 'transcoding_not_allowed' ? `${off ? t('Umwandeln ist auf diesem Server aus.') : t('Dein Konto darf auf diesem Server nicht umwandeln.')} ${t('Die Swiftly Player App spielt es ab.')}` : t('Die Swiftly Player App spielt es ab.')} number={unsupportedNumber(view.reason)} n="nomonitor">
-      {#if turnOn}<Btn compact href={resolve('/settings/convert')}>{t('Umwandeln einschalten')}</Btn>{/if}
+    <StatusPage title={t('Das spielt dein Browser nicht ab')} text={off || view.reason === 'transcoding_not_allowed' ? `${off ? t('Transcoding ist auf diesem Server aus.') : t('Dein Konto darf auf diesem Server kein Transcoding nutzen.')} ${t('Die Swiftly Player App spielt es ab.')}` : t('Die Swiftly Player App spielt es ab.')} number={unsupportedNumber(view.reason)} n="nomonitor">
+      {#if turnOn}<Btn compact href={resolve('/settings/convert')}>{t('Transcoding einschalten')}</Btn>{/if}
       {#if PLAYER_URL}<Btn kind={turnOn ? 'side' : 'main'} compact n="out" href={PLAYER_URL}>{t('Swiftly Player holen')}</Btn>{/if}
       <Btn kind="side" compact onclick={close}>{t('Schließen')}</Btn>
     </StatusPage>

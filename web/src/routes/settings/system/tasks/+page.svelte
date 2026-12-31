@@ -11,7 +11,6 @@
   import { clockMinutes, clockText, timeLine } from '#lib/settings/person-rules';
   import { failed, share, taskGroups, taskLine, taskName } from '#lib/settings/task-rules';
   import Wait from '#lib/settings/Wait.svelte';
-  import { features } from '#lib/state/features.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
 
   let view = $state<Load<AdminTask[]>>(loading);
@@ -68,7 +67,7 @@
 <Wait {view} again={() => void load()}>
   {#snippet children(list)}
     {#if night}<Cells><Cell n="moon" title={t('Nachtfenster')} value={timeLine(night)} end={night.fixed ? undefined : 'go'} onclick={night.fixed ? undefined : () => (moving = true)} /></Cells>{/if}
-    {#each taskGroups(list, features.on('optimized-versions')) as [title, items] (title)}
+    {#each taskGroups(list) as [title, items] (title)}
       <Cells {title}>
         {#each items as x (x.key)}
           {@const on = x.state === 'running'}

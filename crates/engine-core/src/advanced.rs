@@ -1,7 +1,6 @@
 //! The hidden "Advanced" switch of the beta.
 //!
-//! The beta ships without a long tail of settings: scrobbling, optimized
-//! versions, books and photos, channel packs, deleting files, request overrides
+//! The beta ships without a long tail of settings: scrobbling, books and photos, channel packs, deleting files, request overrides
 //! and webhooks. Each is a [`Feature`]. A feature is *on* when the admin turned
 //! on `advanced.features` (one setting, admin only, never listed on a settings page), or when the
 //! install already used it before the switch existed (`advanced.keep`, written once by
@@ -21,11 +20,15 @@ use crate::settings::Key;
 /// feature and no API key opens it.
 pub const DELETE_FILES_RELEASED: bool = false;
 
+/// Features that were hidden once and are there for everyone now. Their name stays in the list of `/system` and in what an
+/// older install kept.
+const SHOWN: &[Feature] = &[Feature::Optimized];
+
 /// One group of settings and routes the beta hides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Feature {
     Scrobbling,
-    /// Pre-made mobile copies ("optimized versions").
+    /// Smaller copies made ahead ("optimized versions"); always shown, see [`SHOWN`].
     Optimized,
     /// Books, audiobooks and photo libraries.
     Books,
@@ -125,7 +128,7 @@ impl Core {
 
     /// Whether the admin page and the admin routes of `f` are shown.
     pub fn feature_on(&self, f: Feature) -> bool {
-        self.has(f) && (self.advanced_on() || self.kept().contains(&f))
+        self.has(f) && (SHOWN.contains(&f) || self.advanced_on() || self.kept().contains(&f))
     }
 
     /// Whether this version has `f` at all.
@@ -142,7 +145,9 @@ impl Core {
                 .filter(|f| self.has(*f))
                 .collect();
         }
-        self.kept().into_iter().filter(|f| self.has(*f)).collect()
+        let mut on = self.kept();
+        on.extend(SHOWN);
+        on.into_iter().filter(|f| self.has(*f)).collect()
     }
 
     /// Administrators only: the one switch that brings every hidden feature back.
@@ -265,9 +270,13 @@ mod tests {
                 .is_empty()
         );
         for feat in Feature::ALL {
-            assert!(!c.feature_on(*feat), "{feat:?}");
+            assert_eq!(c.feature_on(*feat), SHOWN.contains(feat), "{feat:?}");
         }
-        assert!(c.features_on().is_empty());
+        assert_eq!(c.features_on(), SHOWN);
+        assert!(
+            !c.settings().get_bool(Key::OptimizeEnabled).unwrap(),
+            "shown, but nothing is prepared"
+        );
         assert_eq!(
             SettingRepo::get(&f, "advanced.keep").unwrap(),
             Some(json!(""))
@@ -279,9 +288,12 @@ mod tests {
         let (f, c) = core();
         SettingRepo::set(&f, "advanced.keep", json!("music-pages,books"), 1).unwrap();
         assert!(Feature::from_name("music-pages").is_none());
-        assert_eq!(c.features_on(), [Feature::Books]);
+        assert_eq!(c.features_on(), [Feature::Optimized, Feature::Books]);
         c.keep_feature(Feature::Hooks).unwrap();
-        assert_eq!(c.features_on(), [Feature::Books, Feature::Hooks]);
+        assert_eq!(
+            c.features_on(),
+            [Feature::Optimized, Feature::Books, Feature::Hooks]
+        );
         c.settings()
             .set_bool(Key::AdvancedFeatures, true, 1)
             .unwrap();
@@ -355,7 +367,7 @@ mod tests {
                 .is_empty()
         );
         let on: Vec<_> = c.features_on().iter().map(|f| f.name()).collect();
-        assert_eq!(on, ["books", "channel-packs"]);
+        assert_eq!(on, ["optimized-versions", "books", "channel-packs"]);
         assert!(c.feature_on(Feature::ChannelPacks));
     }
 
@@ -388,7 +400,7 @@ mod tests {
             !c.feature_on(Feature::DeleteFiles),
             "kept by an older version"
         );
-        assert_eq!(c.features_on(), [Feature::Books]);
+        assert_eq!(c.features_on(), [Feature::Optimized, Feature::Books]);
         c.settings()
             .set_bool(Key::AdvancedFeatures, true, 1)
             .unwrap();

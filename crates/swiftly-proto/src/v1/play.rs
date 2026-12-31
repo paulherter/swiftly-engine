@@ -107,6 +107,11 @@ pub enum Reason {
     SubtitleBurnIn,
     /// The file has not been read yet: nothing is known about its streams.
     NotProbed,
+    /// Nobody knows what the file weighs and a limit is set that such a picture usually exceeds: it
+    /// is treated like one that is too heavy.
+    BitrateUnknown,
+    /// Dolby Vision profile 5: the picture cannot be converted without wrong colors.
+    DolbyVisionUnconvertible,
     #[serde(other)]
     Unknown,
 }
@@ -164,6 +169,10 @@ pub struct PlanRequest {
     /// optimized version (an HLS ladder) when the file has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bitrate_kbps: Option<u32>,
+    /// Only asked, nothing will be played for it: the answer is the same, and the session stays as
+    /// its last real plan left it. Needs `play_session_id`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub probe: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -299,7 +299,7 @@ async fn an_artist_page_lists_albums_newest_first() {
     assert_eq!(d.artist.name, "Radiohead");
     assert_eq!(d.albums.len(), 2);
     assert_eq!(d.albums[0].title, "A Moon Shaped Pool");
-    let q = m.requests()[1].url.query().unwrap().to_owned();
+    let q = m.requests()[0].url.query().unwrap().to_owned();
     assert!(q.contains(&format!("artist={ARTIST}")));
 }
 
@@ -331,8 +331,8 @@ async fn an_artist_page_reads_every_page_of_the_discography() {
         d.albums[2].release_date, None,
         "a bare year is no full date"
     );
-    assert!(m.requests()[2].url.query().unwrap().contains("offset=2"));
-    assert_eq!(m.requests().len(), 3, "artist, page 1, page 2");
+    assert!(m.requests()[1].url.query().unwrap().contains("offset=2"));
+    assert_eq!(m.requests().len(), 3, "page 1, page 2, artist");
 }
 
 #[tokio::test]
@@ -398,7 +398,7 @@ async fn an_artist_page_waits_out_one_short_slow_down_and_keeps_the_release_kind
 #[tokio::test]
 async fn an_artist_page_passes_a_lasting_slow_down_on() {
     use engine_domain::music_requests::MusicCatalog;
-    let m = Arc::new(MockTransport::new().route(&format!("/ws/2/artist/{ARTIST}"), 503, ""));
+    let m = Arc::new(MockTransport::new().route("/ws/2/release-group", 503, ""));
     assert!(matches!(
         search(&m).artist_detail(ARTIST).await,
         Err(EngineError::Busy { .. })
@@ -495,4 +495,128 @@ async fn a_search_goes_ahead_of_the_artists_that_are_being_read() {
     for r in reads {
         assert_eq!(r.await.unwrap().unwrap().unwrap().albums.len(), 2);
     }
+}
+
+/// One page of a discography that names its artist, as MusicBrainz does; `all`: how many there are.
+fn named(from: u32, n: u32, all: u32) -> String {
+    let who = json!([
+        {"name": "Guest", "artist": {"id": GROUP, "name": "Guest"}},
+        {"name": "RH", "artist": {"id": ARTIST, "name": "Radiohead", "country": "GB", "disambiguation": "English band"}}
+    ]);
+    let list: Vec<_> = (from..from + n)
+        .map(|i| {
+            json!({"id": format!("9c9f1380-2516-4fc9-a3e6-{i:012}"), "title": format!("Single {i}"),
+                   "primary-type": "Single", "artist-credit": who})
+        })
+        .collect();
+    json!({"release-group-count": all, "release-groups": list}).to_string()
+}
+
+#[tokio::test]
+async fn an_artist_whose_own_address_fails_still_has_a_page() {
+    use engine_domain::music_requests::MusicCatalog;
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/artist/{ARTIST}"), 503, "")
+            .route("/ws/2/release-group", 200, &named(0, 2, 2)),
+    );
+    let d = search(&m).artist_detail(ARTIST).await.unwrap().unwrap();
+    assert_eq!(
+        (d.artist.name.as_str(), d.artist.country.as_deref()),
+        ("Radiohead", Some("GB")),
+        "their own name, not the one on the cover and not the guest's"
+    );
+    assert_eq!(d.albums.len(), 2);
+}
+
+#[tokio::test]
+async fn a_discography_that_broke_off_is_not_taken_for_all_of_it() {
+    use engine_domain::music_requests::MusicAlbumInfo;
+    let m = Arc::new(
+        MockTransport::new()
+            .route(
+                &format!("/ws/2/artist/{ARTIST}"),
+                200,
+                &json!({"id": ARTIST, "name": "Radiohead"}).to_string(),
+            )
+            .route("/ws/2/release-group", 200, &named(0, 100, 142))
+            .route("/ws/2/release-group", 500, ""),
+    );
+    let r = search(&m).artist_albums(ARTIST).await;
+    assert!(
+        r.is_err(),
+        "{} albums went for all",
+        r.unwrap().unwrap().albums.len()
+    );
+}
+
+#[tokio::test]
+async fn the_first_albums_come_at_once_and_the_rest_is_there_at_the_next_look() {
+    use engine_domain::music_requests::MusicCatalog;
+    let dir = tempfile::tempdir().unwrap();
+    let on = |m: &Arc<MockTransport>, per_second| {
+        MusicSearch::new(MusicBrainzClient::with_rate(
+            Shared(Arc::clone(m)),
+            per_second,
+        ))
+        .with_shelf(dir.path().to_path_buf())
+    };
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/release-group", 200, &named(0, 100, 142))
+            .route("/ws/2/release-group", 200, &named(100, 42, 142)),
+    );
+    // Two calls a second: the second page takes half a second.
+    let s = on(&m, 2);
+    let first = s.artist_so_far(ARTIST).await.unwrap().unwrap();
+    assert_eq!(first.detail.artist.name, "Radiohead");
+    assert_eq!(
+        (first.detail.albums.len(), first.whole, first.reading),
+        (100, false, true)
+    );
+    let all = s.artist_detail(ARTIST).await.unwrap().unwrap();
+    assert_eq!(all.albums.len(), 142);
+    let next = s.artist_so_far(ARTIST).await.unwrap().unwrap();
+    assert_eq!(
+        (next.detail, next.whole, next.reading),
+        (all.clone(), true, false)
+    );
+    // Also after a restart, and nobody is asked.
+    let down = Arc::new(MockTransport::new().route("/ws/2/release-group", 503, ""));
+    let kept = on(&down, 1000)
+        .artist_so_far(ARTIST)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((kept.detail, kept.whole), (all.clone(), true));
+    assert!(down.requests().is_empty());
+    // Old: it stands while MusicBrainz is asked, and when that does not answer.
+    let file = dir.path().join(format!("{ARTIST}.json"));
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    v["at"] = json!(1);
+    std::fs::write(&file, v.to_string()).unwrap();
+    let s = on(&down, 1000);
+    let old = s.artist_so_far(ARTIST).await.unwrap().unwrap();
+    assert_eq!((old.detail, old.whole), (all.clone(), true));
+    assert_eq!(s.artist_detail(ARTIST).await.unwrap().unwrap(), all);
+    assert!(!down.requests().is_empty());
+}
+
+#[tokio::test]
+async fn albums_of_a_reading_that_broke_off_are_shown_as_some_and_read_again_later() {
+    use engine_domain::music_requests::MusicCatalog;
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/release-group", 200, &named(0, 100, 142))
+            .route("/ws/2/release-group", 500, ""),
+    );
+    let s = search(&m);
+    let _ = s.artist_detail(ARTIST).await;
+    let n = m.requests().len();
+    for _ in 0..3 {
+        let some = s.artist_so_far(ARTIST).await.unwrap().unwrap();
+        assert_eq!((some.detail.albums.len(), some.whole), (100, false));
+    }
+    assert_eq!(m.requests().len(), n, "left alone for a moment");
+    assert!(s.artist_so_far("../../secret").await.unwrap().is_none());
 }

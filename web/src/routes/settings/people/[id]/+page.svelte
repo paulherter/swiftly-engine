@@ -97,7 +97,7 @@
   </div>
   <Cells title={t('Darf')}>
     {@render may('enableMediaPlayback', 'playO', t('Abspielen'))}
-    {@render may('enableTranscoding', 'sync', t('Umwandeln'))}
+    {@render may('enableTranscoding', 'sync', t('Transcoding'))}
     {@render may('enableRemoteAccess', 'globe', t('Von unterwegs schauen'))}
     {#if p.isAdmin}<Cell n="livetv" title={t('Live TV')} on disabled onclick={() => undefined} />{:else}{@render may('enableLiveTvAccess', 'livetv', t('Live TV'))}{/if}
     {@render may('enableContentDownloading', 'down2', t('Herunterladen'))}

@@ -16,7 +16,9 @@ use engine_domain::{EngineError, Result};
 use serde::{Deserialize, Serialize};
 
 use super::MusicRequests;
+use super::one_song::{Single, TOOK_ANOTHER};
 use super::shelf::Shelf;
+use super::stuck::NOTHING_FOUND;
 use crate::Actor;
 use crate::arr::{ArrError, ArrStatus, Named, RootFolder};
 use crate::crypto::Seal;
@@ -30,7 +32,7 @@ use crate::net::parse_base_url;
 const KEY: &str = "music_requests.lidarr";
 const STATE_KEY: &str = "music_requests.lidarr.state";
 const AAD: &[u8] = b"music-lidarr";
-const NOTE_MAX: usize = 300;
+pub(super) const NOTE_MAX: usize = 300;
 /// So many requests one read brings, and Lidarr is asked about in one round.
 const BATCH: u32 = 200;
 /// A request that was just sent is not called "dropped by Lidarr" before this much time passed.
@@ -57,6 +59,10 @@ pub(super) struct LidarrWiring {
     pub waits: Arc<Mutex<HashMap<engine_domain::Id, (u32, i64)>>>,
     /// When Lidarr was last asked whether an album is one to wait for (`stuck`).
     pub looked: Arc<Mutex<HashMap<engine_domain::Id, i64>>>,
+    /// When a download Lidarr did not take was last looked at (`one_song`), by its id.
+    pub sorted: Arc<Mutex<HashMap<String, i64>>>,
+    /// The song a request waits for: asked for once while Lidarr has the same files of the single (`one_song`).
+    pub singles: Arc<Mutex<HashMap<engine_domain::Id, Single>>>,
     /// Whose turn it is when more requests are open than Lidarr is asked about in one round.
     pub turn: Arc<AtomicUsize>,
     /// Serializes read-modify-write of the job state.
@@ -74,6 +80,10 @@ pub(super) struct Part {
     pub brought_nothing: bool,
     /// How often we searched again since the send, and when last (Unix ms).
     pub again: Option<(u32, i64)>,
+    /// What came was not the song: what is said when nothing better comes.
+    pub why: Option<String>,
+    /// The song may be here already, and that was not looked at yet. Since when (Unix ms).
+    pub look: Option<i64>,
 }
 
 /// What Lidarr does for one request, so that a delete ends exactly that.
@@ -108,6 +118,20 @@ struct Job {
     /// Deleted: when Lidarr was first told to end it (Unix ms).
     #[serde(default)]
     stopped_at: Option<i64>,
+    /// We gave the song of a single its file: with it the request is done, whatever else is on that edition.
+    #[serde(default)]
+    song: bool,
+    /// The place (edition, track) Lidarr was told to put a file for the song in. It may do so long after we stopped waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<(i64, i64)>,
+    /// Why the last file that came was not the song, and how many were not.
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    turned: u32,
+    /// The song may be in the library already: nothing is searched before that was looked at. Since when (Unix ms).
+    #[serde(default)]
+    look: Option<i64>,
 }
 
 impl Job {
@@ -225,7 +249,7 @@ pub(super) struct Stored {
     key: String,
     quality_profile_id: i64,
     metadata_profile_id: i64,
-    root_folder: String,
+    pub(super) root_folder: String,
     monitor: String,
     monitor_new_items: String,
     enabled: bool,
@@ -316,7 +340,7 @@ fn pick(opt: Option<String>, allowed: &[&str], field: &'static str) -> Result<St
 
 /// A path of Lidarr's from below its root folder; under another root its last two folders and the
 /// name. Lidarr on Windows writes backslashes.
-fn below(root: &str, path: &str) -> PathBuf {
+pub(super) fn below(root: &str, path: &str) -> PathBuf {
     let windows = root.contains('\\') && !root.starts_with('/');
     let plain = |t: &str| {
         if windows {
@@ -353,6 +377,8 @@ impl MusicRequests {
             backoff: Arc::new(Mutex::new((0, 0))),
             waits: Arc::default(),
             looked: Arc::default(),
+            sorted: Arc::default(),
+            singles: Arc::default(),
             turn: Arc::default(),
             lock: Arc::default(),
         });
@@ -670,6 +696,7 @@ impl MusicRequests {
             Err(e) => return ok(self.fail(r, &user_text(&e))?),
         };
         let whole = r.kind != MusicRequestKind::Album;
+        let look = (!whole && self.song_may_be_here(&w, &r)).then(|| self.now());
         let opens = self.opens(&w, id, &cfg.url, &r.mbid, whole);
         // Also by a request that is gone by now.
         let begun = self.l_state()?.adding.into_values();
@@ -687,6 +714,7 @@ impl MusicRequests {
                         root_folder: cfg.root_folder.clone(),
                         asked: self.asked_for()?,
                         begun,
+                        search: look.is_none(),
                     },
                     opens,
                 )
@@ -731,6 +759,11 @@ impl MusicRequests {
                     grabs: None,
                     again: None,
                     stopped_at: None,
+                    song: false,
+                    place: None,
+                    why: None,
+                    turned: 0,
+                    look,
                 };
                 self.l_edit(&w, |s| s.note(id, job))?;
                 let mut r = r;
@@ -822,6 +855,11 @@ impl MusicRequests {
                 grabs: None,
                 again: None,
                 stopped_at: None,
+                song: false,
+                place: None,
+                why: None,
+                turned: 0,
+                look: None,
             };
             me.l_edit(&w, |s| s.note(id, job)).is_ok()
         })
@@ -835,6 +873,7 @@ impl MusicRequests {
     ) -> Result<Option<MusicRequest>> {
         if r.kind != MusicRequestKind::Album
             || self.shelf(w.avail.as_ref(), &r.mbid).await? != Shelf::Whole
+            || self.may_be_other(w, r)?
         {
             return Ok(None);
         }
@@ -876,6 +915,10 @@ impl MusicRequests {
             let key = r.id.to_string();
             !ours.contains(&key) && (r.state != RequestState::Failed || there.contains_key(&key))
         });
+        {
+            let mut singles = w.singles.lock().unwrap_or_else(|e| e.into_inner());
+            singles.retain(|id, _| open.iter().any(|r| r.id == *id));
+        }
         if open.is_empty() {
             return Ok(0);
         }
@@ -904,7 +947,10 @@ impl MusicRequests {
         for (i, r) in open.into_iter().enumerate() {
             let turn = all <= some || (i + all - from) % all < some;
             let ask = turn && (r.state != RequestState::Failed || given_up.contains(&r.id));
-            let api = api.as_deref().filter(|_| ask);
+            // It stopped answering in this round: the others do not ask it too, each of which would double the pause.
+            let api = api
+                .as_deref()
+                .filter(|_| ask && !Self::blocked(&w, self.now()));
             if self.sync_one(&w, api, r).await? {
                 changed += 1;
             }
@@ -929,9 +975,30 @@ impl MusicRequests {
                 let mut shelf = self.shelf(w.avail.as_ref(), &r.mbid).await?;
                 let (whole, gone) = match shelf {
                     Shelf::Whole => (true, false),
-                    _ => self.album_in_lidarr(w, api, &r).await,
+                    _ => {
+                        let (whole, gone) = self.album_in_lidarr(w, api, &r).await;
+                        // One song was asked for: an edition with more on it is not waited for.
+                        let song = self.song_is_taken(w, api, &r).await?;
+                        (whole || song, gone)
+                    }
                 };
-                if whole && shelf == Shelf::Nothing && self.name_loaded(w, api, &r).await? {
+                let mut seen = true;
+                if whole {
+                    match self.other_version_came(w, api, &r).await? {
+                        Some(true) if r.state == RequestState::Processing => {
+                            let note = format!("{NOTHING_FOUND} {TOOK_ANOTHER}");
+                            return self.note_nothing(r, Some(&note));
+                        }
+                        // Given up: it stays so, with its reason.
+                        Some(true) => return Ok(false),
+                        // Only Lidarr knows, and is asked again later.
+                        None if self.may_be_other(w, &r)? => return Ok(false),
+                        // It could not be looked at: what Lidarr has is not linked blindly.
+                        None => seen = false,
+                        Some(false) => {}
+                    }
+                }
+                if whole && shelf == Shelf::Nothing && seen && self.name_loaded(w, api, &r).await? {
                     shelf = Shelf::Later;
                 }
                 // Lidarr may take an edition with fewer tracks than the usual one.
@@ -1022,8 +1089,26 @@ impl MusicRequests {
         let (Some(api), Ok((cfg, _))) = (api, self.live_config(w)) else {
             return Ok(false);
         };
+        // Beside the song its single may have others: only the song is what was asked for.
+        if let Some(job) = self.l_state()?.jobs.get(&r.id.to_string())
+            && let Some((file, recording)) = self.song_in_place(w, Some(api), job).await
+            && !recording.is_empty()
+        {
+            let ours = w.avail.files_ending(&[below(&cfg.root_folder, &file)])?;
+            return match ours.as_deref() {
+                Some([one]) => self.song_came(w, r, one, &recording),
+                _ => Ok(false),
+            };
+        }
+        let mut song = None;
         let files = match api.album_progress(&r.mbid).await {
-            Ok(Some(p)) => api.album_files(p.id).await,
+            Ok(Some(p)) => match api.song_there(p.id).await {
+                Ok(s) => {
+                    song = s;
+                    api.album_files(p.id).await
+                }
+                Err(e) => Err(e),
+            },
             Ok(None) => return Ok(false),
             Err(e) => Err(e),
         };
@@ -1041,6 +1126,10 @@ impl MusicRequests {
         let Some(ours) = w.avail.files_ending(&tails)? else {
             return Ok(false);
         };
+        // The file of a single may name the album in its tags, which is not to become the single.
+        if let (Some(recording), [one]) = (&song, &ours[..]) {
+            return self.song_came(w, r, one, recording);
+        }
         w.avail.link_imported(&ours, r.kind, &r.mbid, self.now())
     }
 
@@ -1067,7 +1156,7 @@ impl MusicRequests {
     }
 
     /// Only a Lidarr that does not answer pauses the rest; an error about one album does not.
-    fn sync_failed(&self, w: &LidarrWiring, e: &ArrError) {
+    pub(super) fn sync_failed(&self, w: &LidarrWiring, e: &ArrError) {
         if matches!(e, ArrError::Network(_)) {
             Self::note_fail(w, self.now());
         }
@@ -1105,7 +1194,127 @@ impl MusicRequests {
             artist: j.artist.as_ref().map(|a| a.id),
             brought_nothing: j.grabs.as_ref().is_some_and(Vec::is_empty),
             again: j.again,
+            why: j.why.clone(),
+            look: j.look,
         }))
+    }
+
+    /// Did this download come because of the request? What our search brought did, and whatever comes for an album nobody
+    /// watched before.
+    pub(super) fn lidarr_ours(&self, id: engine_domain::Id, download: &str) -> Result<bool> {
+        let st = self.l_state()?;
+        Ok(st
+            .jobs
+            .get(&id.to_string())
+            .is_some_and(|j| j.switched_on || j.grabs.iter().flatten().any(|g| g == download)))
+    }
+
+    pub(super) fn lidarr_song_taken(&self, w: &LidarrWiring, id: engine_domain::Id) -> Result<()> {
+        self.l_edit(w, |s| {
+            if let Some(j) = s.jobs.get_mut(&id.to_string()) {
+                (j.song, j.why) = (true, None);
+            }
+        })
+    }
+
+    /// Lidarr is told to put a file in this place next, or has one there.
+    pub(super) fn lidarr_song_place(
+        &self,
+        w: &LidarrWiring,
+        id: engine_domain::Id,
+        place: (i64, i64),
+    ) -> Result<()> {
+        self.l_edit(w, |s| {
+            if let Some(j) = s.jobs.get_mut(&id.to_string()) {
+                j.place = Some(place);
+            }
+        })
+    }
+
+    /// What came was not the song. Answers how often that was so since the send.
+    pub(super) fn lidarr_song_refused(
+        &self,
+        w: &LidarrWiring,
+        id: engine_domain::Id,
+        why: &str,
+    ) -> Result<u32> {
+        let now = self.now();
+        self.l_edit(w, |s| {
+            s.jobs.get_mut(&id.to_string()).map_or(u32::MAX, |j| {
+                j.why = Some(why.to_owned());
+                j.place = None;
+                j.turned = j.turned.saturating_add(1);
+                // The search is over and brought nothing: from here on it is looked for now and then.
+                j.grabs = Some(Vec::new());
+                j.again = Some((j.again.map_or(0, |(n, _)| n), now));
+                j.turned
+            })
+        })
+    }
+
+    /// A search that goes on at once, after a file that was not the song.
+    pub(super) fn lidarr_searches(
+        &self,
+        w: &LidarrWiring,
+        id: engine_domain::Id,
+        search: Option<i64>,
+    ) -> Result<()> {
+        self.l_edit(w, |s| {
+            if let Some(j) = s.jobs.get_mut(&id.to_string()).filter(|_| search.is_some()) {
+                (j.search, j.grabs) = (search, None);
+            }
+        })
+    }
+
+    /// The song is not here yet: `search` looks for it.
+    pub(super) fn lidarr_looked(
+        &self,
+        w: &LidarrWiring,
+        id: engine_domain::Id,
+        search: Option<i64>,
+    ) -> Result<()> {
+        self.l_edit(w, |s| {
+            if let Some(j) = s.jobs.get_mut(&id.to_string()) {
+                (j.look, j.search) = (None, search);
+            }
+        })
+    }
+
+    /// The song has the file we gave it, also when Lidarr took it only after we stopped waiting.
+    async fn song_is_taken(
+        &self,
+        w: &LidarrWiring,
+        api: Option<&dyn LidarrApi>,
+        r: &MusicRequest,
+    ) -> Result<bool> {
+        let mut jobs = self.l_state()?.jobs;
+        let Some(job) = jobs.remove(&r.id.to_string()) else {
+            return Ok(false);
+        };
+        if job.song {
+            return Ok(true);
+        }
+        let there = self.song_in_place(w, api, &job).await.is_some();
+        if there {
+            self.lidarr_song_taken(w, r.id)?;
+        }
+        Ok(there)
+    }
+
+    /// The file in the place we chose for the song, and its recording.
+    async fn song_in_place(
+        &self,
+        w: &LidarrWiring,
+        api: Option<&dyn LidarrApi>,
+        job: &Job,
+    ) -> Option<(String, String)> {
+        let ((release, track), api) = job.place.zip(api)?;
+        // The numbers are those of one Lidarr.
+        let (cfg, _) = self.live_config(w).ok()?;
+        if cfg.url != job.url {
+            return None;
+        }
+        api.song_at(release, track).await.ok().flatten()
     }
 
     /// We searched once more: what this search brings is ours too.
@@ -1339,6 +1548,11 @@ impl MusicRequests {
             grabs: None,
             again: None,
             stopped_at: None,
+            song: false,
+            place: None,
+            why: None,
+            turned: 0,
+            look: None,
         });
         self.l_edit(w, |s| {
             // Asked for again and answered meanwhile: then it belongs to that one.
@@ -1495,7 +1709,21 @@ impl MusicRequests {
 
 #[cfg(test)]
 mod tests {
-    use super::below;
+    use super::{Job, below};
+
+    #[test]
+    fn jobs_go_from_version_to_version() {
+        // As Beta 5 saved it, and what it reads of ours: it leaves out what it does not know.
+        let old = serde_json::json!({"url": "http://l", "mbid": "m", "album": 7, "artist": null, "of": 8, "artist_on": null,
+            "settled": true, "search": 90, "switched_on": true, "grabs": null, "again": null, "stopped_at": null});
+        let mut job: Job = serde_json::from_value(old).unwrap();
+        assert!(!job.song && job.place.is_none());
+        assert!(serde_json::to_value(&job).unwrap().get("place").is_none());
+        job.place = Some((70, 700));
+        let v = serde_json::to_value(&job).unwrap();
+        let back: Job = serde_json::from_value(v).unwrap();
+        assert_eq!((back.album, back.place), (7, Some((70, 700))));
+    }
 
     #[test]
     fn a_path_counts_from_below_the_root_folder() {

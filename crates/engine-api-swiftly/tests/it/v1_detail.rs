@@ -342,3 +342,66 @@ fn ids_names(v: &Value) -> Vec<String> {
         .map(|i| i["Name"].as_str().unwrap().to_owned())
         .collect()
 }
+
+/// The score and the age rating stand in every row and on every page, here and in the Jellyfin routes.
+#[tokio::test]
+async fn rating_and_age_rating_come_with_every_title() {
+    let w = world();
+    let t = w.login("alice").await;
+    let all = [
+        (w.movie, "FSK 16", 7.8),
+        (w.series, "FSK 12", 8.4),
+        (w.season1, "FSK 12", 6.1),
+        (w.ep1, "FSK 6", 9.1),
+    ];
+    for (id, age, score) in all {
+        w.repos
+            .edit_item(id, |i| {
+                (i.official_rating, i.community_rating) = (Some(age.into()), Some(score));
+            })
+            .unwrap();
+    }
+    let v1 = |uri: String| {
+        let (w, t) = (&w, &t);
+        async move {
+            let r = w.send(get(&uri).token(t)).await;
+            assert_eq!(r.status, StatusCode::OK, "{uri}");
+            r.json()
+        }
+    };
+    let row = |v: &Value, id: Id| {
+        let list = v.as_array().unwrap().iter();
+        list.clone()
+            .find(|i| i["id"] == id.to_string() || i["Id"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} is missing in {v}"))
+            .clone()
+    };
+    let shows = |v: &Value, age: &str, score: f64, what: &str| {
+        let of = |a: &str, b: &str| v.get(a).or_else(|| v.get(b)).cloned().unwrap_or_default();
+        assert_eq!(of("officialRating", "OfficialRating"), age, "{what}");
+        let got = of("communityRating", "CommunityRating").as_f64();
+        assert!(
+            got.is_some_and(|g| (g - score).abs() < 0.01),
+            "{what}: {got:?}"
+        );
+    };
+    let latest = v1("/items/latest?limit=50".into()).await;
+    let jf_all = format!("/Users/{}/Items?Recursive=true&Limit=100", w.alice);
+    let jf_all = jf(&w, &t, &jf_all).await;
+    // What Swiftly Player asks for its start page: every row in one call, an episode with its series.
+    let ids: Vec<String> = all.iter().map(|a| a.0.to_string()).collect();
+    let ids = ids.join(",");
+    let asked = jf(&w, &t, &format!("/Users/{}/Items?Ids={ids}", w.alice)).await;
+    let episode = row(&asked["Items"], w.ep1);
+    assert_eq!(episode["SeriesId"], w.series.to_string());
+    for (id, age, score) in all {
+        shows(&v1(format!("/items/{id}")).await, age, score, "v1 page");
+        let page = jf(&w, &t, &format!("/Users/{}/Items/{id}", w.alice)).await;
+        shows(&page, age, score, "Jellyfin page");
+        shows(&row(&jf_all["Items"], id), age, score, "Jellyfin list");
+        shows(&row(&asked["Items"], id), age, score, "Jellyfin by ids");
+    }
+    for (id, age, score) in &all[..2] {
+        shows(&row(&latest["items"], *id), age, *score, "v1 latest");
+    }
+}

@@ -10,6 +10,37 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_FFPROBE: &str = "/usr/lib/jellyfin-ffmpeg/ffprobe";
 pub const DEFAULT_FFMPEG: &str = "/usr/lib/jellyfin-ffmpeg/ffmpeg";
 
+/// A yes/no value as people write it, the same for every switch: `1`, `true`, `yes`, `on` or `0`,
+/// `false`, `no`, `off`. Anything else is neither.
+pub fn yes_or_no(text: &str) -> Option<bool> {
+    let is = |words: [&str; 4]| words.iter().any(|w| text.trim().eq_ignore_ascii_case(w));
+    if is(["1", "true", "yes", "on"]) {
+        return Some(true);
+    }
+    is(["0", "false", "no", "off"]).then_some(false)
+}
+
+/// [`yes_or_no`] of a variable that no field of [`Config`] holds.
+pub fn variable(name: &str) -> Option<bool> {
+    yes_or_no(&std::env::var(name).ok()?)
+}
+
+fn switch<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Bool(bool),
+        Number(i64),
+        Text(String),
+    }
+    let text = match Written::deserialize(de)? {
+        Written::Bool(b) => return Ok(b),
+        Written::Number(n) => n.to_string(),
+        Written::Text(t) => t,
+    };
+    yes_or_no(&text).ok_or_else(|| serde::de::Error::custom(format!("{text:?} is not yes or no")))
+}
+
 /// A secret value: no `Serialize`, and `Debug` prints `***`.
 #[derive(Clone, Default, Deserialize)]
 #[serde(transparent)]
@@ -81,20 +112,23 @@ pub struct Config {
     /// fetch posters without auth keep working). Set false to demand a token, header, cookie or `api_key`;
     /// the login screen's avatars stay open either way. Only read at the first start that sees `false`:
     /// it is copied into the settings (`images.anonymous`), which decide from then on.
+    #[serde(deserialize_with = "switch")]
     pub anonymous_images: bool,
     /// `SWIFTLY_ALLOW_SETUP` (default true): false switches the first-run setup routes off (404),
     /// for installs that are provisioned from the environment.
+    #[serde(deserialize_with = "switch")]
     pub allow_setup: bool,
     /// `SWIFTLY_DISCOVERY` (default true): answer "who is JellyfinServer?" on UDP 7359.
+    #[serde(deserialize_with = "switch")]
     pub discovery: bool,
     /// `SWIFTLY_MUSIC` (default false; `1` or `true`): Soulseek and Usenet for music requests, and AcoustID. Off = nothing of
     /// it is there or runs; what is stored stays as it is. Music requests over Lidarr, the own music library with its loudness,
     /// the music pages of the browser and the music apps never depend on it.
-    #[serde(deserialize_with = "figment::util::bool_from_str_or_int")]
+    #[serde(deserialize_with = "switch")]
     pub music: bool,
     /// `SWIFTLY_PURGE_MISSING` (default false; `1` or `true`): the nightly care deletes titles whose files are gone for 30 days,
     /// with their places in collections, edits and matches. Off = they stay hidden and come back as they were.
-    #[serde(deserialize_with = "figment::util::bool_from_str_or_int")]
+    #[serde(deserialize_with = "switch")]
     pub purge_missing: bool,
     /// `SWIFTLY_LIVETV_PRESETS`: comma list of built-in channel list ids (for example
     /// `oeffentlich-rechtlich`) that are switched on at start. Idempotent, never switches one off.
@@ -104,6 +138,7 @@ pub struct Config {
     pub plugins_dev_dir: Option<PathBuf>,
     /// `SWIFTLY_UPDATE_CHECK` (default true): look once a day for a newer version. Off = no request
     /// to GitHub at all.
+    #[serde(deserialize_with = "switch")]
     pub update_check: bool,
     /// `SWIFTLY_UPDATE_SOURCE`, from the environment only: the releases list address instead of
     /// GitHub's (the lab and the tests).
@@ -272,6 +307,47 @@ mod music_tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("engine.toml"), "music = \"maybe\"").unwrap();
         assert!(Config::load_from(d.path()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    /// Every switch of the settings takes every way to say yes and no.
+    #[test]
+    fn every_switch_takes_every_yes_and_no() {
+        let said = |text: &str| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("engine.toml"), text).unwrap();
+            Config::load_from(d.path())
+        };
+        type Get = fn(&Config) -> bool;
+        let all: [(&str, Get); 6] = [
+            ("anonymous_images", |c| c.anonymous_images),
+            ("allow_setup", |c| c.allow_setup),
+            ("discovery", |c| c.discovery),
+            ("music", |c| c.music),
+            ("purge_missing", |c| c.purge_missing),
+            ("update_check", |c| c.update_check),
+        ];
+        for (name, get) in all {
+            for (word, want) in [
+                ("true", true),
+                ("1", true),
+                ("\"on\"", true),
+                ("\"Yes\"", true),
+                ("false", false),
+                ("0", false),
+                ("\"OFF\"", false),
+                ("\"no\"", false),
+            ] {
+                let c = said(&format!("{name} = {word}"))
+                    .unwrap_or_else(|e| panic!("{name} = {word}: {e}"));
+                assert_eq!(get(&c), want, "{name} = {word}");
+            }
+            assert!(said(&format!("{name} = \"maybe\"")).is_err(), "{name}");
+        }
     }
 }
 

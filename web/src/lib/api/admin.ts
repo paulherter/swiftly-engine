@@ -97,7 +97,11 @@ export interface TranscodingView {
   enabled: boolean; available: boolean; hwaccel: string | null;
   limits: { maxConcurrent: number; maxPerUser: number; minFreeGb: number; hevcOutput: boolean; effectiveMaxConcurrent: number | null; effectiveMaxPerUser: number | null; appliesAtNextStart: boolean };
   foreignClientSeen: boolean; hint: boolean; nowTranscoding: NowJob[];
+  /** The newest decisions about films, newest first; an older server has none. */
+  playDecisions?: PlayDecision[];
 }
+/** `method` and `reasons` are words of docs/API.md; new ones may come. */
+export interface PlayDecision { at: number; user: string | null; app: string | null; title: string | null; method: string; reasons: string[]; originalTaken: boolean }
 export type TranscodingPatch = Partial<{ enabled: boolean; maxConcurrent: number; maxPerUser: number; minFreeGb: number; hevcOutput: boolean }>;
 export type Support = 'yes' | 'listed' | 'no';
 export interface DeviceReport {
@@ -110,7 +114,7 @@ export interface HardwareView {
   available: boolean; testing: boolean; active: string | null; appliesAtNextStart: boolean;
   report: { devices: DeviceReport[]; ffmpegVersion: string; probedAt: number; hint: string | null } | null;
 }
-export interface OptimizedVersion { fileId: string; itemId: string; state: 'ready' | 'failed'; levels: number[] | number; bytes: number; createdAt: number; lastUsedAt: number | null; error: string | null }
+export interface OptimizedVersion { fileId: string; itemId: string; state: 'ready' | 'failed'; /** picture heights */ levels: number[]; bytes: number; createdAt: number; lastUsedAt: number | null; error: string | null }
 export interface OptimizedView { enabled: boolean; capPercent: number; capBytes: number; usedBytes: number; freeBytes: number; slowUsers: string[]; runNowUntil: number | null; versions: OptimizedVersion[] }
 /** `available: false`: this server has no update service; the other fields are absent then. */
 export interface UpdateInfo {
@@ -320,7 +324,7 @@ export const admin = {
   hardware: () => call<HardwareView>('GET', '/admin/transcoding/hardware'),
   hardwareTest: () => call<HardwareView>('POST', '/admin/transcoding/hardware/test'),
   optimized: () => call<OptimizedView>('GET', '/admin/optimized'),
-  patchOptimized: (p: Partial<{ enabled: boolean; capPercent: number }>) => call<OptimizedView>('PATCH', '/admin/optimized', p),
+  patchOptimized: (p: Partial<{ enabled: boolean; capPercent: number; slowUsers: string[] }>) => call<OptimizedView>('PATCH', '/admin/optimized', p),
   optimizedRunNow: () => call<OptimizedView>('POST', '/admin/optimized/run-now'),
   optimizedDelete: (fileId: string) => call<unknown>('DELETE', `/admin/optimized/${fileId}`),
   server: () => call<ServerInfo>('GET', '/admin/server'),

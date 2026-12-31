@@ -51,6 +51,15 @@ struct Failing {
     message: Option<String>,
 }
 
+/// The seasons of a show the request still waits for; none for a film, and for a show without a list.
+fn awaited(r: &Request) -> Vec<u32> {
+    r.seasons
+        .iter()
+        .filter(|s| s.state != RequestState::Available)
+        .map(|s| s.season)
+        .collect()
+}
+
 fn with_msg(head: &str, m: Option<&str>) -> String {
     match m {
         Some(m) if !m.is_empty() => format!("{head}: {m}"),
@@ -299,7 +308,7 @@ impl Requests {
             // The next release came and went between two looks: only the library is late.
             if let Some(id) = r.arr_id {
                 let there = match (r.kind, r.tvdb_id) {
-                    (RequestKind::Movie, _) => api.not_stuck(id).await,
+                    (RequestKind::Movie, _) => api.not_stuck(id, &[]).await,
                     // Any episode of a season that is still waited for.
                     (RequestKind::Tv, Some(tvdb)) => api.files(id, tvdb).await.map(|have| {
                         r.seasons.iter().any(|s| {
@@ -378,7 +387,8 @@ impl Requests {
                 // A file the service already holds means only the library is late; a title not out
                 // yet is waited for on purpose.
                 if let Some(id) = r.arr_id
-                    && api.not_stuck(id).await.unwrap_or(true)
+                    && (self.not_out_yet(&r)
+                        || api.not_stuck(id, &awaited(&r)).await.unwrap_or(true))
                 {
                     self.stuck_touch(r.id);
                     return Ok(hint_gone);
@@ -436,8 +446,18 @@ impl Requests {
         if api.at_work(number).await.ok()? != AtWork::Nothing {
             return None;
         }
-        let nothing = !api.not_stuck(number).await.ok()?;
+        let nothing = !api.not_stuck(number, &awaited(r)).await.ok()?;
         self.rt().searched.insert(r.id, now);
+        if r.kind == RequestKind::Movie {
+            let held = if nothing {
+                Ok(None)
+            } else {
+                api.held_until(number, &super::rows::day_of(now)).await
+            };
+            if let Ok(held) = held {
+                self.note_held(r, held);
+            }
+        }
         if nothing && r.error.is_none() {
             tracing::info!(request = %r.id, number, "the search for a request is over, nothing was taken");
         }
@@ -446,11 +466,15 @@ impl Requests {
 
     /// Why the service took nothing, asked once after each send, and only once the request says that nothing was found.
     async fn why_nothing(&self, r: &Request, api: &dyn ArrApi) -> Option<String> {
-        if r.kind != RequestKind::Movie || r.error.as_deref() != Some(NOTHING_FOUND) {
+        if r.error.as_deref() != Some(NOTHING_FOUND) || r.progress.is_some() {
             return None;
         }
         let number = r.arr_id?;
         let now = self.now();
+        let service = match r.kind {
+            RequestKind::Movie => "Radarr",
+            RequestKind::Tv => "Sonarr",
+        };
         {
             let mut rt = self.rt();
             if now - rt.explained.1 < EXPLAIN_MS || !rt.explained.0.insert(r.id) {
@@ -458,15 +482,31 @@ impl Requests {
             }
             rt.explained.1 = now;
         }
-        match api.offers(number).await {
+        let season = match r.kind {
+            RequestKind::Movie => None,
+            // One search by hand for each send: the first season that found nothing speaks for the others.
+            RequestKind::Tv => {
+                let mut first = None;
+                for s in awaited(r) {
+                    if matches!(api.not_stuck(number, &[s]).await, Ok(false)) {
+                        first = Some(s);
+                        break;
+                    }
+                }
+                Some(first?)
+            }
+        };
+        match api.offers(number, season).await {
             Ok(Offers::Refused(why)) => {
                 let why = why.join("; ");
                 tracing::info!(request = %r.id, number, reason = %why, "the service refuses every release it finds");
-                Some(format!("Radarr sagt: {why}"))
+                Some(format!("{service} sagt: {why}"))
             }
             Ok(Offers::Good) => {
                 tracing::info!(request = %r.id, number, "a search by hand finds a release, the automatic one took none");
-                Some("Bei der Suche von Hand zeigt Radarr aber etwas an.".into())
+                Some(format!(
+                    "Bei der Suche von Hand zeigt {service} aber etwas an."
+                ))
             }
             Ok(Offers::Nothing) => {
                 tracing::info!(request = %r.id, number, "a search by hand finds no release either");

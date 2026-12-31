@@ -290,10 +290,12 @@ fn warm_makes_each_width_once_and_a_later_request_is_a_cache_hit() {
     let targets = [
         WarmTarget {
             path: src.clone(),
+            tag: String::new(),
             widths: vec![320, 64],
         },
         WarmTarget {
             path: d.path().join("gone.png"),
+            tag: String::new(),
             widths: vec![320],
         },
     ];
@@ -328,6 +330,7 @@ fn a_restart_does_not_walk_sources_that_were_warmed_before() {
     let cache = d.path().join("cache");
     let targets = [WarmTarget {
         path: src.clone(),
+        tag: String::new(),
         widths: vec![320, 64],
     }];
     let first = ImageService::new(&cache, 1).warm(&targets, &|| true);
@@ -356,6 +359,7 @@ fn warm_stops_when_the_pause_hook_says_stop() {
     let calls = std::cell::Cell::new(0);
     let targets = [WarmTarget {
         path: src,
+        tag: String::new(),
         widths: vec![100, 200, 300],
     }];
     let rep = svc.warm(&targets, &|| {
@@ -374,10 +378,12 @@ fn warm_makes_the_small_sizes_of_every_picture_before_the_first_large_one() {
     let targets = [
         WarmTarget {
             path: wide,
+            tag: String::new(),
             widths: vec![64, 480, 1280],
         },
         WarmTarget {
             path: poster.clone(),
+            tag: String::new(),
             widths: vec![320],
         },
     ];
@@ -412,6 +418,7 @@ fn warm_reads_a_picture_once_for_all_its_small_sizes() {
     let rep = svc.warm(
         &[WarmTarget {
             path: src.clone(),
+            tag: String::new(),
             widths: vec![64, 200, 320],
         }],
         &|| {
@@ -439,6 +446,7 @@ fn a_picture_that_changes_while_it_is_warmed_is_read_again() {
     svc.warm(
         &[WarmTarget {
             path: src.clone(),
+            tag: String::new(),
             widths: vec![64, 320],
         }],
         &|| {
@@ -534,6 +542,7 @@ async fn a_black_box_left_in_the_cache_by_an_older_version_is_not_served() {
     // What rc.1.160 left behind for this very request.
     let old = key_of(
         &req,
+        mtime_ns(&req.path),
         20,
         20,
         Plan {
@@ -565,5 +574,98 @@ async fn a_picture_that_only_could_be_see_through_stays_a_small_jpeg() {
     assert_eq!(svc.renders_done(), 1);
     // A picture without the channel keeps the entry older versions made.
     let plain = Request::new(png(d.path(), "p.png", 8, 8), OutFormat::Jpeg);
-    assert!(!plan(&plain).keep_alpha);
+    assert!(!plan(&plain, has_alpha(&plain.path)).keep_alpha);
+}
+
+/// With the tag of the database a copy is found by name alone: the original is opened once, also
+/// over a restart, and a new tag (the scan saw another file) makes a new copy.
+#[tokio::test]
+async fn a_known_picture_is_not_opened_again() {
+    let d = tempfile::tempdir().unwrap();
+    let p = png(d.path(), "a.png", 400, 600);
+    let cache = d.path().join("cache");
+    let ask = |tag: &str, format, width| {
+        let mut r = Request::new(p.clone(), format);
+        r.tag = tag.to_owned();
+        r.max_width = Some(width);
+        r
+    };
+    let svc = ImageService::new(&cache, 2);
+    assert!(svc.recall(&ask("one", OutFormat::Webp, 100)).is_none());
+    let first = svc.render(ask("one", OutFormat::Webp, 100)).await.unwrap();
+    assert_eq!((svc.renders_done(), svc.originals_opened()), (1, 1));
+    // Without the tag the old way: the same copy, but the file is looked at.
+    let mut plain = ask("", OutFormat::Webp, 100);
+    assert_eq!(svc.render(plain.clone()).await.unwrap(), first);
+    assert_eq!((svc.renders_done(), svc.originals_opened()), (1, 2));
+    // JPEG asks for see-through parts, which nobody looked for yet.
+    let jpeg = svc.render(ask("one", OutFormat::Jpeg, 100)).await.unwrap();
+    assert_eq!((svc.renders_done(), svc.originals_opened()), (2, 3));
+
+    let away = d.path().join("away.png");
+    fs::rename(&p, &away).unwrap();
+    for svc in [svc.clone(), ImageService::new(&cache, 2)] {
+        let opened = svc.originals_opened();
+        for _ in 0..3 {
+            let webp = svc.render(ask("one", OutFormat::Webp, 100)).await.unwrap();
+            assert_eq!(webp, first);
+            let again = svc.render(ask("one", OutFormat::Jpeg, 100)).await.unwrap();
+            assert_eq!(again, jpeg);
+        }
+        assert_eq!(svc.originals_opened(), opened, "the original was touched");
+        assert!(svc.knows(&p, "one") && !svc.knows(&p, "two"));
+    }
+    plain.max_width = Some(100);
+    assert!(svc.render(plain).await.is_err());
+
+    png(d.path(), "a.png", 500, 500);
+    let new = svc.render(ask("two", OutFormat::Webp, 100)).await.unwrap();
+    assert_ne!(new.etag, first.etag);
+    let dims = dimensions(&new.path).unwrap();
+    assert_eq!(dims, (100, 100));
+}
+
+/// The list of known originals survives a line cut off by a crash.
+#[test]
+fn a_cut_line_loses_one_picture_only() {
+    let d = tempfile::tempdir().unwrap();
+    let facts = |w| known::Facts {
+        mtime_ns: 7,
+        w,
+        h: 3,
+        alpha: None,
+    };
+    let list = known::Known::new(d.path());
+    list.put(Path::new("/a"), "t", facts(1));
+    list.put(Path::new("/b"), "t", facts(2));
+    let file = d.path().join("originals.tsv");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, &text[..text.len() - 6]).unwrap();
+    let list = known::Known::new(d.path());
+    assert_eq!(list.get(Path::new("/b"), "t"), None);
+    list.put(Path::new("/c"), "t", facts(4));
+    let list = known::Known::new(d.path());
+    for (path, w) in [("/a", 1), ("/c", 4)] {
+        assert_eq!(list.get(Path::new(path), "t"), Some(facts(w)), "{path}");
+    }
+}
+
+/// The warm-up after a restart asks for no file at all when the tags are known.
+#[test]
+fn a_warmed_picture_with_a_tag_needs_no_look_at_the_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let src = png(d.path(), "poster.png", 800, 600);
+    let cache = d.path().join("cache");
+    let targets = [WarmTarget {
+        path: src.clone(),
+        tag: "one".into(),
+        widths: vec![320, 64],
+    }];
+    assert_eq!(
+        ImageService::new(&cache, 1).warm(&targets, &|| true).made,
+        2
+    );
+    fs::remove_file(&src).unwrap();
+    let again = ImageService::new(&cache, 1).warm(&targets, &|| panic!("opens something"));
+    assert_eq!((again.made, again.cached, again.failed), (0, 2, 0));
 }

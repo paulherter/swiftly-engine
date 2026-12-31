@@ -114,7 +114,10 @@ impl MusicRequests {
                     requested: asked,
                     library_album_id: release
                         .filter(|_| whole)
-                        .and_then(|r| self.avail.as_ref()?.album_item(&r.mbid).ok().flatten())
+                        .and_then(|r| {
+                            let own = self.avail.as_ref()?.album_item(&r.mbid).ok().flatten();
+                            own.or_else(|| self.single_item(&r.mbid))
+                        })
                         .map(|i| i.to_string()),
                     here,
                 }

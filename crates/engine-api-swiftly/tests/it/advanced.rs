@@ -13,7 +13,6 @@ use crate::common::{get, world, world_beta};
 /// One GET per hidden feature (paths without an id that exist as soon as the feature is on).
 const HIDDEN: &[(&str, &str)] = &[
     ("scrobbling", "/admin/scrobbling"),
-    ("optimized-versions", "/admin/optimized"),
     ("books", "/books"),
     ("channel-packs", "/admin/livetv/presets"),
     ("wish-cleanup", "/admin/request-cleanup"),
@@ -50,7 +49,7 @@ async fn hidden_routes_answer_404_while_advanced_is_off_and_work_when_it_is_on()
     );
     let r = w.send(get("/admin/advanced").token(&root)).await;
     assert_eq!(r.json()["enabled"], false);
-    assert_eq!(r.json()["features"], json!([]));
+    assert_eq!(r.json()["features"], json!(["optimized-versions"]));
     assert_eq!(w.send(put(&root, true)).await.status, StatusCode::OK);
 
     let mut still = Vec::new();
@@ -66,7 +65,6 @@ async fn hidden_routes_answer_404_while_advanced_is_off_and_work_when_it_is_on()
         still,
         [
             "/admin/scrobbling",
-            "/admin/optimized",
             "/admin/livetv/presets",
             "/admin/request-cleanup",
             "/admin/hooks/inbound"
@@ -92,9 +90,13 @@ async fn the_system_features_list_a_hidden_feature_only_while_it_is_on() {
             .collect()
     };
     let off = names(w.send(get("/system")).await);
-    for n in ["books", "scrobbling", "optimized-versions", "hooks"] {
+    for n in ["books", "scrobbling", "hooks"] {
         assert!(!off.iter().any(|f| f == n), "{n} listed while hidden");
     }
+    assert!(
+        off.iter().any(|f| f == "optimized-versions"),
+        "the smaller copies are no longer hidden"
+    );
     assert!(off.iter().any(|f| f == "livetv"), "Live TV stays");
     assert!(!off.iter().any(|f| f == "syncplay"), "SyncPlay is gone");
     let r = w
@@ -107,7 +109,7 @@ async fn the_system_features_list_a_hidden_feature_only_while_it_is_on() {
         .await;
     assert_eq!(r.status, StatusCode::OK);
     let on = names(w.send(get("/system")).await);
-    for n in ["books", "scrobbling", "optimized-versions", "hooks"] {
+    for n in ["books", "scrobbling", "hooks"] {
         assert!(on.iter().any(|f| f == n), "{n} missing: {on:?}");
     }
 }
@@ -138,7 +140,7 @@ async fn an_install_that_already_used_a_feature_keeps_it_after_the_upgrade() {
         StatusCode::NOT_FOUND
     );
     // What it did not use stays hidden, and so does a rule this version does not have (see request_cleanup.rs).
-    for p in ["/admin/request-cleanup", "/books", "/admin/optimized"] {
+    for p in ["/admin/request-cleanup", "/books"] {
         assert_eq!(
             w.send(get(p).token(&root)).await.status,
             StatusCode::NOT_FOUND,
@@ -147,7 +149,10 @@ async fn an_install_that_already_used_a_feature_keeps_it_after_the_upgrade() {
     }
     let r = w.send(get("/admin/advanced").token(&root)).await;
     assert_eq!(r.json()["enabled"], false);
-    assert_eq!(r.json()["features"], json!(["wish-overrides"]));
+    assert_eq!(
+        r.json()["features"],
+        json!(["optimized-versions", "wish-overrides"])
+    );
 }
 
 #[tokio::test]

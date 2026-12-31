@@ -7,7 +7,7 @@ use engine_domain::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ids::new_id;
-use crate::sql::{DbResult, get_id, idb};
+use crate::sql::{DbResult, get_id, get_opt_id, idb};
 use crate::sync::Tx;
 
 fn locked(c: &Connection, item: Id) -> Result<Vec<String>> {
@@ -814,6 +814,10 @@ pub fn delete_collection(tx: &mut Tx<'_>, id: Id) -> Result<()> {
     Ok(())
 }
 
+/// What was never filled first, the newest before the older: a title that just arrived does not wait
+/// behind the first run over a whole library. A series and a season that were never filled come right
+/// before what lies in them (an episode is matched through its series). Then the rest, longest ago
+/// first.
 pub fn pending(c: &Connection, kinds: &[&str], before: i64, limit: u32) -> Result<Vec<Id>> {
     if kinds.is_empty() {
         return Ok(Vec::new());
@@ -823,14 +827,53 @@ pub fn pending(c: &Connection, kinds: &[&str], before: i64, limit: u32) -> Resul
     let list = serde_json::to_string(kinds).map_err(|e| EngineError::Db(e.to_string()))?;
     let mut stmt = c
         .prepare_cached(
-            "SELECT id FROM item WHERE (metadata_at IS NULL OR metadata_at < ?1) AND missing_since IS NULL \
-             AND kind IN (SELECT value FROM json_each(?2)) ORDER BY COALESCE(metadata_at, 0), rowid LIMIT ?3",
+            "SELECT id, CASE WHEN metadata_at IS NULL THEN parent_id END FROM item \
+             WHERE (metadata_at IS NULL OR metadata_at < ?1) AND missing_since IS NULL \
+             AND kind IN (SELECT value FROM json_each(?2)) \
+             ORDER BY COALESCE(metadata_at, 0), CASE WHEN metadata_at IS NULL THEN -rowid ELSE rowid END LIMIT ?3",
         )
         .db()?;
-    stmt.query_map(params![before, list, i64::from(limit)], |r| get_id(r, 0))
+    let rows: Vec<(Id, Option<Id>)> = stmt
+        .query_map(params![before, list, i64::from(limit)], |r| {
+            Ok((get_id(r, 0)?, get_opt_id(r, 1)?))
+        })
         .db()?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .db()
+        .collect::<std::result::Result<_, _>>()
+        .db()?;
+    let mut above = c
+        .prepare_cached(
+            "SELECT parent_id FROM item WHERE id = ?1 AND metadata_at IS NULL AND missing_since IS NULL \
+             AND kind IN (SELECT value FROM json_each(?2))",
+        )
+        .db()?;
+    let mut out = Vec::with_capacity(rows.len());
+    let mut seen: std::collections::HashSet<Id> = std::collections::HashSet::new();
+    let mut filled: std::collections::HashSet<Id> = std::collections::HashSet::new();
+    for (id, mut parent) in rows {
+        if out.len() >= limit as usize {
+            break;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut line = vec![id];
+        while let Some(p) = parent.filter(|p| !seen.contains(p) && !filled.contains(p)) {
+            let found: Option<Option<Id>> = above
+                .query_row(params![idb(&p), list], |r| get_opt_id(r, 0))
+                .optional()
+                .db()?;
+            let Some(next) = found else {
+                filled.insert(p);
+                break;
+            };
+            seen.insert(p);
+            line.push(p);
+            parent = next;
+        }
+        out.extend(line.into_iter().rev());
+    }
+    out.truncate(limit as usize);
+    Ok(out)
 }
 
 pub fn set_locked(tx: &mut Tx<'_>, item: Id, fields: &[String]) -> Result<()> {

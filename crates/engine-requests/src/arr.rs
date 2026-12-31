@@ -281,9 +281,14 @@ pub trait ArrApi: Send + Sync {
     /// True when an empty queue is no sign of trouble: the service already holds a file (Radarr
     /// `hasFile`, Sonarr `statistics.episodeFileCount`), also before the library scanned it, or the
     /// title is not out yet (Radarr `isAvailable` false, Sonarr no monitored episode aired). A title
-    /// the service does not know is `false`.
-    fn not_stuck(&self, _id: i64) -> Fut<'_, bool> {
+    /// the service does not know is `false`. Of a show only the `seasons` count, each for itself; none = all of it.
+    fn not_stuck<'a>(&'a self, _id: i64, _seasons: &'a [u32]) -> Fut<'a, bool> {
         Box::pin(async { Ok(false) })
+    }
+    /// Is film number `number` held back until its release, by the service's own word? Then the day of that, when one ahead of
+    /// `today` (`yyyy-mm-dd`) is known. Only Radarr answers.
+    fn held_until<'a>(&'a self, _number: i64, _today: &'a str) -> Fut<'a, Option<Option<String>>> {
+        Box::pin(async { Ok(None) })
     }
     /// The number the title `title_id` (TMDB id of a film, TVDB id of a show) has here; `None`: the service does not have it.
     /// Reads only.
@@ -350,9 +355,9 @@ pub trait ArrApi: Send + Sync {
     fn searches(&self, _number: i64) -> Fut<'_, Vec<Search>> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
-    /// What a search by hand shows for number `number`. The service asks its indexers for this, so it is asked rarely. Only
-    /// Radarr answers.
-    fn offers(&self, _number: i64) -> Fut<'_, Offers> {
+    /// What a search by hand shows for number `number`, of a show for one season. The service asks its indexers for this, so it is
+    /// asked rarely.
+    fn offers(&self, _number: i64, _season: Option<u32>) -> Fut<'_, Offers> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
     /// Every row of the queue as it is, whatever title it belongs to.
@@ -400,6 +405,20 @@ pub enum Offers {
     Refused(Vec<String>),
 }
 
+/// Reasons that speak of another title or season, or of a release the service could not read: the indexer answered with more than
+/// was asked for.
+const NOT_IT: [&str; 9] = [
+    "unknown movie",
+    "wrong movie",
+    "unknown series",
+    "wrong series",
+    "wrong season",
+    "wrong episode",
+    "episode wasn't requested",
+    "unable to parse",
+    "unable to identify",
+];
+
 /// The answer of `/release`. Radarr names a reason as a text, newer versions as `{reason, type}`.
 fn parse_offers(v: &Value) -> Result<Offers, ArrError> {
     let reasons = |r: &Value| -> Vec<String> {
@@ -420,10 +439,9 @@ fn parse_offers(v: &Value) -> Result<Offers, ArrError> {
             return Ok(Offers::Good);
         }
         let why = reasons(r);
-        // Another film the indexer answered with.
         let other = |t: &String| {
             let t = t.to_lowercase();
-            t.starts_with("unknown movie") || t.starts_with("wrong movie")
+            NOT_IT.iter().any(|n| t.starts_with(n))
         };
         if why.is_empty() || why.iter().any(other) {
             continue;
@@ -1216,7 +1234,27 @@ impl<T: HttpTransport + 'static> ArrApi for RadarrClient<T> {
             parse_failed_history(&v, "movieId", after)
         })
     }
-    fn not_stuck(&self, id: i64) -> Fut<'_, bool> {
+    fn held_until<'a>(&'a self, number: i64, today: &'a str) -> Fut<'a, Option<Option<String>>> {
+        Box::pin(async move {
+            let v = self.h.get(&format!("/movie/{number}"), &[]).await?;
+            let is = |k: &str| v.get(k).and_then(Value::as_bool);
+            if is("isAvailable") != Some(false) || is("hasFile") != Some(false) {
+                return Ok(None);
+            }
+            let days: &[&str] = match v.get("minimumAvailability").and_then(Value::as_str) {
+                Some("inCinemas") => &["inCinemas"],
+                _ => &["digitalRelease", "physicalRelease"],
+            };
+            let day = |k: &&str| v.get(*k)?.as_str()?.get(..10).map(str::to_owned);
+            Ok(Some(
+                days.iter()
+                    .filter_map(day)
+                    .filter(|d| d.as_str() > today)
+                    .min(),
+            ))
+        })
+    }
+    fn not_stuck<'a>(&'a self, id: i64, _: &'a [u32]) -> Fut<'a, bool> {
         Box::pin(async move {
             match self.h.get(&format!("/movie/{id}"), &[]).await {
                 Ok(v) => Ok(v.get("hasFile").and_then(Value::as_bool) == Some(true)
@@ -1276,7 +1314,7 @@ impl<T: HttpTransport + 'static> ArrApi for RadarrClient<T> {
     fn searches(&self, number: i64) -> Fut<'_, Vec<Search>> {
         Box::pin(async move { self.h.searches(&files::RADARR, number).await })
     }
-    fn offers(&self, number: i64) -> Fut<'_, Offers> {
+    fn offers(&self, number: i64, _: Option<u32>) -> Fut<'_, Offers> {
         Box::pin(async move {
             let n = number.to_string();
             parse_offers(&self.h.get("/release", &[("movieId", n.as_str())]).await?)
@@ -1600,19 +1638,45 @@ impl<T: HttpTransport + 'static> ArrApi for SonarrClient<T> {
             parse_failed_history(&v, "seriesId", after)
         })
     }
-    fn not_stuck(&self, id: i64) -> Fut<'_, bool> {
+    fn offers(&self, number: i64, season: Option<u32>) -> Fut<'_, Offers> {
+        Box::pin(async move {
+            // Without a season Sonarr would answer with the newest releases of everything.
+            let (n, s) = (
+                number.to_string(),
+                season.ok_or(ArrError::Unsupported)?.to_string(),
+            );
+            let of = [("seriesId", n.as_str()), ("seasonNumber", s.as_str())];
+            parse_offers(&self.h.get("/release", &of).await?)
+        })
+    }
+    fn not_stuck<'a>(&'a self, id: i64, seasons: &'a [u32]) -> Fut<'a, bool> {
         Box::pin(async move {
             match self.h.get(&format!("/series/{id}"), &[]).await {
                 // Sonarr's episodeCount counts monitored episodes that aired or have a file.
                 Ok(v) => {
-                    let n = |k: &str| {
-                        v.pointer(&format!("/statistics/{k}"))
-                            .and_then(Value::as_i64)
+                    let fine = |of: &Value| {
+                        let n = |k: &str| {
+                            of.pointer(&format!("/statistics/{k}"))
+                                .and_then(Value::as_i64)
+                        };
+                        n("episodeFileCount").is_some_and(|n| n > 0) || n("episodeCount") == Some(0)
                     };
-                    Ok(
-                        n("episodeFileCount").is_some_and(|n| n > 0)
-                            || n("episodeCount") == Some(0),
-                    )
+                    let all = v.get("seasons").and_then(Value::as_array);
+                    // A season Sonarr says nothing of (it has not heard of it yet): the show as a whole counts.
+                    let of = |n: &u32| {
+                        all.into_iter()
+                            .flatten()
+                            .find(|s| {
+                                s.get("seasonNumber").and_then(Value::as_u64) == Some((*n).into())
+                            })
+                            .filter(|s| s.get("statistics").is_some())
+                            .unwrap_or(&v)
+                    };
+                    Ok(if seasons.is_empty() {
+                        fine(&v)
+                    } else {
+                        seasons.iter().all(|n| fine(of(n)))
+                    })
                 }
                 Err(ArrError::NotFound) => Ok(false),
                 Err(e) => Err(e),

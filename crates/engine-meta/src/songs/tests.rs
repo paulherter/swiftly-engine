@@ -117,7 +117,10 @@ fn one_song_is_one_line_and_one_band_does_not_fill_a_chart() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(titles(&chart_of(&heard)), ["Eins", "Vier", "Zwei"]);
+    assert_eq!(
+        titles(&chart_of(&heard, &HashMap::new(), &HashMap::new())),
+        ["Eins", "Vier", "Zwei"]
+    );
 }
 
 #[tokio::test]
@@ -510,4 +513,154 @@ async fn the_address_without_terms_is_only_asked_when_the_owner_switched_it_on()
     let m = Arc::new(MockTransport::new());
     assert!(!songs(&m, dir.path()).knows_similar());
     assert!(songs(&m, dir.path()).with_similar(true).knows_similar());
+}
+
+/// `n` plays each of `who`, with the cover of release `cover`.
+fn covered(n: u32, title: &str, who: &str, artist: u32, count: u64, cover: Option<u32>) -> Value {
+    let mut v = line(Some(n), title, who, &[artist], count);
+    if let Some(c) = cover {
+        v["caa_id"] = json!(44);
+        v["caa_release_mbid"] = json!(id(c));
+    }
+    v
+}
+
+fn fans_of(list: &[(u32, u64, u64)]) -> String {
+    json!(
+        list.iter()
+            .map(|(n, plays, people)| json!({"recording_mbid": id(*n), "total_listen_count": plays, "total_user_count": people}))
+            .collect::<Vec<_>>()
+    )
+    .to_string()
+}
+
+const WHO: &str = "/1/metadata/artist/";
+
+/// The fans of one band and its members fill the statistics; everybody else is heard by more people.
+fn fan_week() -> MockTransport {
+    MockTransport::new()
+        .route(
+            STATS,
+            200,
+            &stats(&[
+                covered(1, "Band A", "Band", 9, 9000, Some(50)),
+                covered(2, "Band B", "Band", 9, 8000, None),
+                covered(3, "Solo A", "Mia", 8, 7000, None),
+                covered(4, "Solo B", "Mia", 8, 6900, None),
+                covered(5, "Solo C", "Ida", 7, 6800, None),
+                covered(6, "Hit", "Pola", 6, 500, Some(51)),
+                covered(7, "Song", "Jo", 5, 400, Some(52)),
+            ]),
+        )
+        // MusicBrainz sheds its searches.
+        .route(RECS, 503, "")
+}
+
+#[tokio::test]
+async fn a_chart_shows_the_covers_the_statistics_name_without_musicbrainz() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = songs(&Arc::new(fan_week()), dir.path())
+        .charts(ChartRange::Week)
+        .await
+        .unwrap();
+    let hit = c.iter().find(|s| s.title == "Hit").unwrap();
+    let v = serde_json::to_value(hit).unwrap();
+    assert_eq!(v["cover"], json!(id(51)));
+}
+
+#[tokio::test]
+async fn a_chart_goes_by_people_and_counts_a_band_and_its_members_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = |n: u32| json!({"artist_mbid": id(n), "rels": {"wikidata": format!("https://www.wikidata.org/wiki/Q{n}")}});
+    let member = |of: &str, left: bool| {
+        let mut c = json!({"rank": "normal", "mainsnak": {"datavalue": {"value": {"id": of}}}});
+        if left {
+            c["qualifiers"] = json!({"P582": [{}]});
+        }
+        json!({"claims": {"P463": [c]}})
+    };
+    let m = Arc::new(
+        fan_week()
+            // Of 5 nobody counted the people yet: it is played like the others of nobody known.
+            .route(
+                COUNT,
+                200,
+                &fans_of(&[
+                    (1, 90_000, 300),
+                    (2, 90_000, 300),
+                    (3, 90_000, 300),
+                    (4, 90_000, 300),
+                    (5, 90_000, 300),
+                    (6, 9000, 3000),
+                    (7, 9000, 3000),
+                ]),
+            )
+            .route(
+                WHO,
+                200,
+                &json!([entry(9), entry(8), entry(7), entry(6), entry(5)]).to_string(),
+            )
+            .route(
+                "/w/api.php",
+                200,
+                &json!({"entities": {
+                    "Q9": {"claims": {}}, "Q8": member("Q9", false), "Q7": member("Q9", false),
+                    // Left the band: counts for herself.
+                    "Q6": member("Q9", true), "Q5": member("Q77", false),
+                }})
+                .to_string(),
+            ),
+    );
+    let c = songs(&m, dir.path())
+        .charts(ChartRange::Week)
+        .await
+        .unwrap();
+    assert_eq!(titles(&c), ["Hit", "Song", "Band A", "Band B"]);
+    // Who plays where is kept: the chart of the month asks only for itself.
+    let n = m.requests().iter().filter(|r| r.url.path() == WHO).count();
+    songs(&m, dir.path())
+        .charts(ChartRange::Month)
+        .await
+        .unwrap();
+    assert_eq!(
+        m.requests().iter().filter(|r| r.url.path() == WHO).count(),
+        n
+    );
+}
+
+#[tokio::test]
+async fn wikidata_is_asked_about_ten_people_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let week: Vec<_> = (1..=24)
+        .map(|n| {
+            covered(
+                n,
+                &format!("Song {n}"),
+                "Jo",
+                100 + n,
+                1000 - u64::from(n),
+                None,
+            )
+        })
+        .collect();
+    let who: Vec<_> = (101..=124u32)
+        .map(|n| json!({"artist_mbid": id(n), "rels": {"wikidata": format!("https://www.wikidata.org/wiki/Q{n}")}}))
+        .collect();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(STATS, 200, &stats(&week))
+            .route(WHO, 200, &json!(who).to_string())
+            .route("/w/api.php", 200, r#"{"entities":{}}"#),
+    );
+    let _ = songs(&m, dir.path()).charts(ChartRange::Week).await;
+    let few: Vec<usize> = m
+        .requests()
+        .iter()
+        .filter_map(|r| {
+            let mut q = r.url.query_pairs();
+            q.find(|(k, _)| k == "ids")
+                .map(|(_, v)| v.split('|').count())
+        })
+        .collect();
+    assert_eq!(few, [10, 10, 4]);
 }

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RequestStateName } from './api/types';
 
 vi.mock('./parts/ask', () => ({ ask: vi.fn(async () => false) }));
-import { askedWord, maySearchAgain, mayTakeBack, sureToTakeBack, takeBackWord } from './music-asked';
+import { askedWord, maySearchAgain, mayTakeBack, sureToTakeBack, takeBackWord, whyNot } from './music-asked';
+import { t } from './i18n';
 import { ask } from './parts/ask';
 
 const ALL: RequestStateName[] = ['pending', 'approved', 'processing', 'partially_available', 'available', 'declined', 'failed'];
@@ -33,5 +34,16 @@ describe('a request for music', () => {
     expect(maySearchAgain(row('processing', 'x', 'nobody_has_it'), boss)).toBe(true);
     expect(maySearchAgain(row('failed', 'me', 'no_single_songs'), boss)).toBe(false);
     expect(ALL.some((s) => maySearchAgain(row(s), { id: 'me' }))).toBe(false);
+  });
+  it('says why nothing comes, never only that it searches', () => {
+    const none = row('processing', 'me', 'nobody_has_it');
+    expect(whyNot(none)).toBe('Nobody offers this right now. The server keeps looking.');
+    const live = 'Es kam nur eine andere Fassung.';
+    expect(whyNot({ ...none, error: `Die Suche hat nichts Passendes gefunden. ${live}` })).toBe(`${t(live)} The server keeps looking.`);
+    expect(t(live)).not.toBe(live);
+    const took = 'Lidarr hat eine andere Fassung einsortiert.';
+    expect(whyNot({ ...none, error: `Die Suche hat nichts Passendes gefunden. ${took}` })).toBe('Lidarr took another version.');
+    expect(whyNot({ ...row('processing'), error: 'Der Download hakt: No space left' })).toMatch(/: No space left$/);
+    expect(whyNot(row('processing'))).toBe('');
   });
 });

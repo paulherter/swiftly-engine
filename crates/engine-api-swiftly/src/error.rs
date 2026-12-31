@@ -199,7 +199,7 @@ pub fn reason_sentence(r: swiftly_proto::v1::play::Reason) -> &'static str {
         R::HdrUnsupported => "Dieses Gerät zeigt kein HDR.",
         R::NoTranscoder => "Der Server kann dieses Video nicht umwandeln, weil ffmpeg fehlt.",
         R::TranscodingOff => {
-            "Das Video müsste umgewandelt werden, das ist auf diesem Server ausgeschaltet. Ein Admin kann es unter Einstellungen \u{203a} Umwandeln anschalten."
+            "Das Video müsste umgewandelt werden, das ist auf diesem Server ausgeschaltet. Ein Admin kann es unter Einstellungen \u{203a} Transcoding anschalten."
         }
         R::TranscodingNotAllowed => {
             "Das Video müsste umgewandelt werden, das darf dein Konto auf diesem Server nicht. Ein Admin kann es bei deiner Person erlauben."
@@ -209,6 +209,12 @@ pub fn reason_sentence(r: swiftly_proto::v1::play::Reason) -> &'static str {
         R::SubtitleBurnIn => "Der Untertitel wird ins Bild eingebrannt.",
         R::NotProbed => {
             "Der Server hat diese Datei noch nicht gelesen. Versuch es gleich noch mal."
+        }
+        R::BitrateUnknown => {
+            "Wie viel Datenrate die Datei braucht, steht nicht fest. Sie gilt als zu groß für die gewählte Qualität."
+        }
+        R::DolbyVisionUnconvertible => {
+            "Dieses Dolby-Vision-Video lässt sich nicht ohne falsche Farben umwandeln."
         }
         R::Unknown => "Das Video lässt sich so nicht abspielen.",
     }

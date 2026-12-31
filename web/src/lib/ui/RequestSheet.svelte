@@ -10,7 +10,7 @@
   import ErrorCode from '../parts/ErrorCode.svelte';
   import Row from '../parts/Row.svelte';
   import Sheet from '../parts/Sheet.svelte';
-  import { askNow, askError, askWord, firstOpen, isOpen, seasonPicks, serversFor, standardWords } from '../requests';
+  import { askNow, askError, askWord, firstOpen, isOpen, seasonPicks, serversFor, standardWords, wholeOnly } from '../requests';
   import { loading, settle, type Load } from '../state/load';
   import PickRow from './PickRow.svelte';
   import SeasonRows from './SeasonRows.svelte';
@@ -42,8 +42,7 @@
 
   const data = $derived(view.kind === 'ready' ? view.data : null);
   const list = $derived(data ? seasonPicks(data.d) : []);
-  // The admin's switch "no single seasons": the whole series is asked for.
-  const whole = $derived(card.kind === 'tv' && (list.length === 0 || data?.d.options?.partialSeasons === false));
+  const whole = $derived(card.kind === 'tv' && (list.length === 0 || wholeOnly(data?.d)));
   const service = $derived(data ? serversFor({ kind: card.kind, is4k }, data.servers)[0] : undefined);
   const usual = $derived(standardWords(service));
   const may4k = $derived(!!data?.rights?.request4k && (data.servers.length === 0 || serversFor({ kind: card.kind, is4k: true }, data.servers).length > 0));

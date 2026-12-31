@@ -45,6 +45,11 @@ export class Elsewhere {
   }
   readonly missing: SeasonPick[] = $derived(this.#known && this.#place?.kind === 'tv' ? missingSeasons(this.#known.d, this.#own ?? [], this.#landing) : []);
 
+  /** A season that was fulfilled just now and is awaited in the library. */
+  lands(season: number): boolean {
+    return this.#landing.includes(season);
+  }
+
   /** The request that speaks for the title, or for one season of it. */
   requestOf(season?: number): RequestRow | null {
     const k = this.#known;

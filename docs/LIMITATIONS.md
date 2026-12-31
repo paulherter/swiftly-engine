@@ -48,7 +48,7 @@ that comes later. How to update and go back: [README](../README.md#updating).
 
 ## Hidden in the beta
 
-Scrobbling, optimized versions, channel packs (watching Live TV stays), request override rules, the automatic request, incoming
+Scrobbling, channel packs (watching Live TV stays), request override rules, the automatic request, incoming
 webhooks and scheduled calls are off and hidden: no page in the settings, and their routes answer 404. The fixed limits for video conversion
 are hidden too; the server sets them by the hardware. All of them come back with Settings > System > Hidden features
 (see the [FAQ](FAQ.md#where-are-scrobbling-and-the-other-extras)). An install
@@ -100,6 +100,12 @@ and music requests through Lidarr do not need any of that.
 **Playback**
 
 - Dolby Vision profile 5 is refused. HEVC output only on request. Burned-in subtitles need a video conversion: a bitmap track the app cannot draw (PGS, VobSub, DVB), a text track the app cannot show, or any embedded text track the app asks to burn in. With conversion off (or without ffmpeg) the plan answers `needs_transcode` with a text and the video plays without the track. Subtitle files next to the video cannot be burned in. Real-run proof is a generated VobSub track on software and VAAPI encodes; PGS and DVB share the same overlay path but were not run on a real disc rip.
+- The chosen quality is a limit for the whole stream, picture and sound. The picture gets smaller with it: 4K stays 4K only from about 25 Mbit/s, from about 5 Mbit/s it is at most 1080p, from about 2 Mbit/s 720p, below that 480p. A film with a lot of movement can go over the limit for a few seconds; over the film it stays below.
+- A film whose bit rate nobody can tell (no value in the file, no length) counts as heavy as films of its size usually are at most: 20 Mbit/s for 1080p, 60 for 4K. With a limit below that it is converted, although it may be lighter.
+- HDR on a card without a way of its own for HDR (AMD): the processor reads the film and turns the colours into SDR, the card only packs the picture. A 4K HDR film then needs clearly more of the processor than on an Intel chip.
+- A single film of more than about 12 hours cannot be converted: the list of its cuts is longer than Linux lets a program be told.
+- A graphics card that stops answering in the middle of a film (the driver hangs, ffmpeg neither ends nor writes) is not left for the processor by itself: the film stops with an error. A card that refuses with an error is.
+- When the server is ended the hard way while it checks a graphics card (power cut, out of memory), a healthy card stays off as well, because nobody can tell it from a crash of the driver. "Check again" on the page Transcoding brings it back; the button is there while video conversion is on.
 - A client that sends only a bearer token cannot use the original level of a bandwidth ladder; the web interface is not affected.
 
 **Jellyfin compatibility**

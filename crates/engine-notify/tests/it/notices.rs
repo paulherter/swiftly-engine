@@ -36,6 +36,8 @@ struct World {
     owner_only_asks: Mutex<bool>,
     /// Why a request failed.
     error: Mutex<Option<String>>,
+    /// The day the requested title comes out.
+    not_out: Mutex<Option<String>>,
 }
 
 struct Facts(Arc<World>);
@@ -83,6 +85,7 @@ impl Lookup for Facts {
                 own.unwrap_or_else(|| "Path is invalid".into())
             }),
             from_watchlist: false,
+            not_out: self.0.not_out.lock().unwrap().clone(),
         })
     }
     fn issue(&self, _i: Id, _c: IssueChange, _k: Option<Id>) -> Option<IssueBrief> {

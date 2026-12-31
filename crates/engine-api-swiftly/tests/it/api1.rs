@@ -728,6 +728,8 @@ async fn every_error_code_has_a_sentence_for_people() {
         Reason::SubtitleExtraction,
         Reason::SubtitleBurnIn,
         Reason::NotProbed,
+        Reason::BitrateUnknown,
+        Reason::DolbyVisionUnconvertible,
         Reason::Unknown,
     ] {
         plain(&format!("{r:?}"), reason_sentence(r));

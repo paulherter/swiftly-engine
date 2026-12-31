@@ -493,6 +493,7 @@ async fn an_artist_shows_the_credit_of_a_filled_picture_and_text_only_while_they
             license: "CC BY-SA 4.0".into(),
             text: text.into(),
         }),
+        ..ArtistProfileState::default()
     };
     SettingRepo::set(
         &w.repos,

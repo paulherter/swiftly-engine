@@ -9,7 +9,8 @@ use engine_domain::requests::{RequestEvent, RequestState};
 use engine_domain::{Id, Result};
 
 use super::MusicRequests;
-use super::lidarr::{LidarrWiring, Part};
+use super::lidarr::{LidarrWiring, NOTE_MAX, Part};
+use super::one_song::Sorted;
 use crate::Actor;
 use crate::lidarr::{LidarrApi, Queued};
 
@@ -29,8 +30,10 @@ const AGAIN_FIRST_MS: i64 = 6 * 3_600_000;
 const AGAIN_MAX_MS: i64 = 7 * 86_400_000;
 
 /// On a request that is still `processing`. The words of films, which every client knows.
-const NOTHING_FOUND: &str = "Die Suche hat nichts Passendes gefunden.";
+pub(super) const NOTHING_FOUND: &str = "Die Suche hat nichts Passendes gefunden.";
 const GAVE_UP: &str = "Kein Download gefunden.";
+/// It is loaded, and Lidarr did not take it. With its words behind it, as with films.
+const HANGS: &str = "Der Download hakt";
 
 type Alive = BTreeMap<String, i64>;
 
@@ -50,18 +53,26 @@ fn day(ms: i64) -> String {
 
 /// Nobody has it: said to everybody, with nothing of the service in it.
 pub(super) fn says_nothing(r: &MusicRequest) -> bool {
-    matches!(
-        (r.state, r.error.as_deref()),
-        (RequestState::Processing, Some(NOTHING_FOUND)) | (RequestState::Failed, Some(GAVE_UP))
-    )
+    match (r.state, r.error.as_deref()) {
+        // With the reason behind it, when a file came that was not the song.
+        (RequestState::Processing, Some(e)) => e.starts_with(NOTHING_FOUND),
+        (RequestState::Failed, Some(e)) => e == GAVE_UP,
+        _ => false,
+    }
 }
 
 impl Part {
-    fn loads(&self, queue: &[Queued]) -> bool {
-        queue.iter().any(|q| match self.artist {
+    fn rows<'a>(&self, queue: &'a [Queued]) -> Vec<&'a Queued> {
+        let mine = |q: &&Queued| match self.artist {
             Some(a) => q.artist == a,
             None => q.album == self.album,
-        })
+        };
+        queue.iter().filter(mine).collect()
+    }
+
+    /// Something is on its way. What Lidarr has loaded and did not take is not.
+    fn loads(&self, queue: &[Queued]) -> bool {
+        self.rows(queue).iter().any(|q| q.stuck.is_none())
     }
 
     /// Lidarr itself never searches again for an album: it only hears of what comes out new, and of that nothing while
@@ -147,6 +158,12 @@ impl MusicRequests {
         if r.state != RequestState::Processing {
             return Ok(false);
         }
+        if let Some(since) = part.look
+            && !part.loads(queue)
+            && part.rows(queue).is_empty()
+        {
+            return self.look_first(w, api, &r, part.album, since).await;
+        }
         if part.loads(queue) {
             let fresh = alive.get(&key).is_some_and(|t| now - t < ALIVE_REFRESH_MS);
             if !fresh {
@@ -157,6 +174,43 @@ impl MusicRequests {
         // The first look after the send, a restart or an older version starts the count.
         let since = *alive.entry(key.clone()).or_insert(now);
         let over = now - since >= self.stuck_ms();
+        if let Some(q) = part.rows(queue).first() {
+            let said = |t: String| {
+                if t.is_empty() {
+                    format!("{HANGS}.")
+                } else {
+                    format!("{HANGS}: {t}").chars().take(NOTE_MAX).collect()
+                }
+            };
+            let found = if part.artist.is_some() {
+                Sorted::Waits(q.stuck.clone().unwrap_or_default())
+            } else {
+                self.sort_song(w, api, &r, q, queue).await?
+            };
+            // Meanwhile somebody may have decided on it.
+            let r = self.c.repo.get(id)?;
+            if r.state != RequestState::Processing {
+                return Ok(matches!(found, Sorted::Done));
+            }
+            return match found {
+                Sorted::Done => Ok(true),
+                Sorted::Taken => {
+                    alive.insert(key, now);
+                    self.note_nothing(r, None)
+                }
+                Sorted::Refused(why) => {
+                    alive.insert(key, now);
+                    self.note_nothing(r, Some(&why))
+                }
+                Sorted::Waits(why) => self.note_nothing(r, Some(&said(why))),
+                Sorted::Later if over => {
+                    alive.remove(&key);
+                    let note = r.error.clone().unwrap_or_else(|| format!("{HANGS}."));
+                    self.give_up(r, note)
+                }
+                Sorted::Later => Ok(false),
+            };
+        }
         let quiet = part.brought_nothing && now - since >= SEARCH_MS && r.error.is_none();
         let again = *may_search && !over && part.search_due(since, now);
         if !over && !((quiet || again) && Self::look_due(w, id, now)) {
@@ -190,12 +244,16 @@ impl MusicRequests {
             }
         }
         if !over {
-            return self.note_nothing(r, Some(NOTHING_FOUND));
+            let why = part.why.as_deref().unwrap_or(NOTHING_FOUND);
+            return self.note_nothing(r, Some(why));
         }
         alive.remove(&key);
-        let mut r = r;
+        self.give_up(r, GAVE_UP.into())
+    }
+
+    fn give_up(&self, mut r: MusicRequest, note: String) -> Result<bool> {
         self.step(&mut r, &RequestEvent::SendFailed)?;
-        r.error = Some(GAVE_UP.into());
+        r.error = Some(note);
         self.keep(&r)
     }
 
@@ -236,7 +294,7 @@ impl MusicRequests {
         true
     }
 
-    fn note_nothing(&self, mut r: MusicRequest, note: Option<&str>) -> Result<bool> {
+    pub(super) fn note_nothing(&self, mut r: MusicRequest, note: Option<&str>) -> Result<bool> {
         if r.error.as_deref() == note {
             return Ok(false);
         }

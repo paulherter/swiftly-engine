@@ -443,7 +443,8 @@ async fn sound_the_app_plays_is_copied_beside_a_converted_picture() {
         let mut ends = 0.0;
         for n in [0, 1] {
             let part = a.jump(id, &url, n).await;
-            let picture = first_picture(&part) - f64::from(n) * 6.0;
+            let picture =
+                first_picture(&part) - f64::from(n) * f64::from(engine_ffmpeg::ENCODE_SEGMENT_SECS);
             let f = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(f.path(), &part).unwrap();
             let is = sound_packets(f.path());

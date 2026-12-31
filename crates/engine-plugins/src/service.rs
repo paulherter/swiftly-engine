@@ -24,7 +24,7 @@ use swiftly_net::Url;
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::Refusal;
-use crate::host::{Doer, Happened, Job, Kv, Level, Limits, Runtime, Why};
+use crate::host::{Doer, Happened, Job, Kv, Level, Limits, Runtime, Turn, Why};
 use crate::manifest::{FieldKind, Manifest};
 use crate::names::is_ours;
 use crate::net::Allowed;
@@ -44,6 +44,8 @@ pub const MAX_FILE: usize = 4 << 20;
 const MAX_PLUGINS: usize = 20;
 /// Plugins that compute at the same time.
 const AT_ONCE: usize = 2;
+/// Plugins that wait for an answer from the net beside them.
+const WAITING: usize = 6;
 const LOG_KEPT: usize = 100;
 /// Files that wait for the administrator's yes, and how long.
 const MAX_ASKED: usize = 3;
@@ -151,7 +153,8 @@ struct Inner {
     /// The lists of the sources as they were read last.
     lists: Mutex<HashMap<String, (i64, crate::source::List)>>,
     runtime: OnceLock<std::result::Result<Runtime, String>>,
-    at_once: Semaphore,
+    at_once: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
     closed: AtomicBool,
 }
 
@@ -223,7 +226,8 @@ impl Plugins {
                 memo: Mutex::default(),
                 lists: Mutex::default(),
                 runtime: OnceLock::new(),
-                at_once: Semaphore::new(AT_ONCE),
+                at_once: Arc::new(Semaphore::new(AT_ONCE)),
+                waiting: Arc::new(Semaphore::new(WAITING)),
                 closed: AtomicBool::new(false),
             }),
         }
@@ -691,8 +695,8 @@ impl Plugins {
         std::fs::write(self.file(id, RUNNING), text).is_ok()
     }
 
-    /// The server ends in good order: nothing starts any more, and a translation it does not wait
-    /// for is no crash.
+    /// The server ends in good order: nothing starts any more, and a translation or an event it does
+    /// not wait for is no crash.
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::Release);
         let ids: Vec<String> = {
@@ -703,6 +707,9 @@ impl Plugins {
         for id in &ids {
             self.go_off(id);
             let _ = std::fs::remove_file(self.file(id, LOADING));
+            if let (before, true) = self.ends(id) {
+                self.note_ends(id, before, false);
+            }
         }
     }
 
@@ -845,8 +852,14 @@ impl Plugins {
         let mut strikes = 0;
         let mut hour = (Instant::now(), Duration::ZERO);
         while let Some(happened) = rx.recv().await {
-            let Ok(_turn) = self.inner.at_once.acquire().await else {
+            let computing = Arc::clone(&self.inner.at_once);
+            let Ok(place) = Arc::clone(&computing).acquire_owned().await else {
                 return;
+            };
+            let turn = Turn {
+                computing,
+                waiting: Arc::clone(&self.inner.waiting),
+                place: Some(place),
             };
             if !on.load(Ordering::Acquire) {
                 return;
@@ -873,10 +886,16 @@ impl Plugins {
             let mut run = tokio::task::spawn_blocking(move || {
                 let r = me.runtime().map_err(|_| Why::Load)?;
                 let (limits, doer) = (me.inner.c.limits.clone(), Arc::clone(&me.inner.c.doer));
-                if !me.note_ends(&of, me.ends(&of).0, true) {
+                let before = me.ends(&of).0;
+                if !me.note_ends(&of, before, true) {
                     return Err(Why::Folder);
                 }
-                let report = r.run(&m, job, limits, doer, rt);
+                // After the note: `close` looks for it once, and nothing starts behind its back.
+                if me.inner.closed.load(Ordering::Acquire) {
+                    me.note_ends(&of, before, false);
+                    return Err(Why::Server);
+                }
+                let report = r.run_in_turn(&m, job, limits, doer, rt, Some(turn));
                 let _ = std::fs::remove_file(me.file(&of, RUNNING));
                 Ok(report)
             });

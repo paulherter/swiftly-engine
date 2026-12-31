@@ -6,6 +6,10 @@
 //!   the input file may not exceed 64 MiB.
 //! - Resizes run in `spawn_blocking` behind a semaphore of cores/2.
 //! - The cache key is `blake3(path, mtime, w, h, fill, quality, format, CACHE_VERSION)`.
+//! - What the key needs of an original is kept ([`known::Known`]): a finished copy is found without
+//!   touching the original, which may lie on a disk that sleeps.
+
+mod known;
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,6 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::{DynamicImage, ImageFormat, ImageReader};
 use tokio::sync::Semaphore;
+
+use known::{Facts, Known};
 
 /// Widths the web (and the Player's image requests) really ask, by picture kind: tiles 320/480,
 /// episode stills 320, cast 200, person page 320, next-episode card 600, backdrop colour probe 64,
@@ -36,11 +42,17 @@ const WARM_LARGE: u32 = 1000;
 /// The file in the cache folder that lists the sources whose warm-up sizes are all made.
 const WARM_LEDGER: &str = "warm-done.tsv";
 
-/// `path<TAB>mtime_ns<TAB>len<TAB>widths`: a changed file or a changed width plan is a new key.
+/// `path<TAB>tag<TAB>widths`: a changed picture or a changed width plan is a new key. Without a tag
+/// `path<TAB>mtime_ns<TAB>len<TAB>widths`, read from the file.
 fn ledger_key(t: &WarmTarget) -> Option<String> {
     let p = t.path.to_str()?;
     if p.contains(['\t', '\n']) {
         return None;
+    }
+    let widths: Vec<String> = t.widths.iter().map(u32::to_string).collect();
+    let widths = widths.join(",");
+    if !t.tag.is_empty() {
+        return Some(format!("{p}\t{}\t{widths}", t.tag));
     }
     let m = fs::metadata(&t.path).ok()?;
     let mtime = m
@@ -49,8 +61,7 @@ fn ledger_key(t: &WarmTarget) -> Option<String> {
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_nanos();
-    let widths: Vec<String> = t.widths.iter().map(u32::to_string).collect();
-    Some(format!("{p}\t{mtime}\t{}\t{}", m.len(), widths.join(",")))
+    Some(format!("{p}\t{mtime}\t{}\t{widths}", m.len()))
 }
 
 fn load_ledger(path: &Path) -> std::collections::HashSet<String> {
@@ -63,6 +74,8 @@ fn load_ledger(path: &Path) -> std::collections::HashSet<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WarmTarget {
     pub path: PathBuf,
+    /// As [`Request::tag`].
+    pub tag: String,
     pub widths: Vec<u32>,
 }
 
@@ -176,6 +189,9 @@ impl OutFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub path: PathBuf,
+    /// The version of the picture as the database has it; another one after the scan saw a change.
+    /// Empty: not known, then the original is looked at every time.
+    pub tag: String,
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
     pub fill_width: Option<u32>,
@@ -191,6 +207,7 @@ impl Request {
     pub fn new(path: PathBuf, format: OutFormat) -> Self {
         Request {
             path,
+            tag: String::new(),
             max_width: None,
             max_height: None,
             fill_width: None,
@@ -296,15 +313,45 @@ struct Plan {
     keep_alpha: bool,
 }
 
-fn plan(req: &Request) -> Plan {
+fn plan(req: &Request, alpha: bool) -> Plan {
     let fmt = match req.format {
         OutFormat::Webp if !cfg!(feature = "webp") => OutFormat::Jpeg,
         f => f,
     };
     Plan {
         fmt,
-        keep_alpha: fmt == OutFormat::Jpeg && !req.strict && has_alpha(&req.path),
+        keep_alpha: alpha && asks_alpha(req),
     }
+}
+
+/// Whether the plan depends on see-through parts.
+fn asks_alpha(req: &Request) -> bool {
+    let jpeg =
+        req.format == OutFormat::Jpeg || (req.format == OutFormat::Webp && !cfg!(feature = "webp"));
+    jpeg && !req.strict
+}
+
+/// Looks at the original: the guards, and what the cache key needs of it.
+fn look(req: &Request) -> Result<Facts, ImageError> {
+    let (_, w, h) = open_checked(&req.path, MAX_RESIZE_PIXELS)?;
+    Ok(Facts {
+        mtime_ns: mtime_ns(&req.path),
+        w,
+        h,
+        alpha: asks_alpha(req).then(|| has_alpha(&req.path)),
+    })
+}
+
+/// Target size, plan and key of a request for an original with these facts. `None`: the request asks
+/// something the facts do not say.
+fn placed(req: &Request, f: &Facts) -> Option<((u32, u32), Plan, String)> {
+    let alpha = match f.alpha {
+        Some(a) => a,
+        None if asks_alpha(req) => return None,
+        None => false,
+    };
+    let (plan, (tw, th)) = (plan(req, alpha), target_size(req, f.w, f.h));
+    Some(((tw, th), plan, key_of(req, f.mtime_ns, tw, th, plan)))
 }
 
 /// Width and height from the header, after the guards.
@@ -367,13 +414,14 @@ fn mtime_ns(path: &Path) -> u128 {
 /// that end in the same file (`w=5000` and `w=99999`) share one cache entry (SEC-35).
 pub fn cache_key(req: &Request) -> String {
     let (tw, th) = dimensions(&req.path).map_or((0, 0), |(w, h)| target_size(req, w, h));
-    key_of(req, tw, th, plan(req))
+    let alpha = asks_alpha(req) && has_alpha(&req.path);
+    key_of(req, mtime_ns(&req.path), tw, th, plan(req, alpha))
 }
 
-fn key_of(req: &Request, tw: u32, th: u32, plan: Plan) -> String {
+fn key_of(req: &Request, mtime_ns: u128, tw: u32, th: u32, plan: Plan) -> String {
     let mut h = blake3::Hasher::new();
     h.update(req.path.as_os_str().as_encoded_bytes());
-    h.update(&mtime_ns(&req.path).to_le_bytes());
+    h.update(&mtime_ns.to_le_bytes());
     h.update(&tw.to_le_bytes());
     h.update(&th.to_le_bytes());
     h.update(&[clamp_quality(u32::from(req.quality))]);
@@ -543,14 +591,19 @@ pub struct ImageService {
     /// Bytes in the cache, `u64::MAX` = not counted yet.
     total: Arc<AtomicU64>,
     renders: Arc<AtomicU64>,
+    looks: Arc<AtomicU64>,
+    known: Arc<Known>,
     inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl ImageService {
     /// `permits` = parallel resizes; use [`default_permits`].
     pub fn new(cache_dir: impl Into<PathBuf>, permits: usize) -> Self {
+        let cache_dir = cache_dir.into();
         ImageService {
-            cache_dir: cache_dir.into(),
+            known: Arc::new(Known::new(&cache_dir)),
+            looks: Arc::new(AtomicU64::new(0)),
+            cache_dir,
             sem: Arc::new(Semaphore::new(permits.max(1))),
             wait: Duration::from_secs(5),
             max_bytes: DEFAULT_MAX_BYTES,
@@ -581,6 +634,39 @@ impl ImageService {
         self.renders.load(Ordering::SeqCst)
     }
 
+    /// How often an original was opened.
+    pub fn originals_opened(&self) -> u64 {
+        self.looks.load(Ordering::SeqCst)
+    }
+
+    /// Whether this version of a picture was rendered before, so its file need not be looked at to
+    /// know that it is there.
+    pub fn knows(&self, path: &Path, tag: &str) -> bool {
+        self.known.get(path, tag).is_some()
+    }
+
+    /// The finished copy for `req`, when there is one. The original is not touched.
+    pub fn recall(&self, req: &Request) -> Option<Rendered> {
+        let facts = self.known.get(&req.path, &req.tag)?;
+        let (_, plan, key) = placed(req, &facts)?;
+        let hit = cached(&self.cache_base(&key), plan)?;
+        Some(self.rendered(key, hit))
+    }
+
+    fn rendered(&self, key: String, (fmt, size): (OutFormat, u64)) -> Rendered {
+        Rendered {
+            path: self.cache_base(&key).with_extension(fmt.ext()),
+            content_type: fmt.content_type(),
+            size,
+            etag: key,
+        }
+    }
+
+    fn look(&self, req: &Request) -> Result<Facts, ImageError> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        look(req)
+    }
+
     #[doc(hidden)]
     #[allow(clippy::expect_used)]
     pub async fn hold_permit_for_test(&self) -> tokio::sync::OwnedSemaphorePermit {
@@ -598,35 +684,45 @@ impl ImageService {
     /// The resized file; made on first use, once per key even under parallel requests.
     pub async fn render(&self, req: Request) -> Result<Rendered, ImageError> {
         // The header check (format, 25 MP) comes before anything is cached or queued.
-        let r2 = req.clone();
-        let (w, h, plan) = tokio::task::spawn_blocking(move || {
-            open_checked(&r2.path, MAX_RESIZE_PIXELS).map(|(_, w, h)| (w, h, plan(&r2)))
+        let (this, r2) = (self.clone(), req.clone());
+        let looked = tokio::task::spawn_blocking(move || {
+            if let Some(hit) = this.recall(&r2) {
+                return Ok(Err(hit));
+            }
+            this.look(&r2).map(Ok)
         })
         .await
         .map_err(|e| ImageError::Io(e.to_string()))??;
-        let (tw, th) = target_size(&req, w, h);
-        let key = key_of(&req, tw, th, plan);
-        let base = self.cache_base(&key);
-        let done = |(fmt, size): (OutFormat, u64)| Rendered {
-            path: base.with_extension(fmt.ext()),
-            content_type: fmt.content_type(),
-            size,
-            etag: key.clone(),
+        let facts = match looked {
+            Ok(facts) => facts,
+            Err(hit) => return Ok(hit),
         };
+        let (size, plan, key) =
+            placed(&req, &facts).ok_or_else(|| ImageError::Io("no facts".into()))?;
+        let base = self.cache_base(&key);
         if let Some(hit) = cached(&base, plan) {
-            return Ok(done(hit));
+            self.learn(req, facts).await;
+            return Ok(self.rendered(key, hit));
         }
         let flight = {
             let mut m = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
             Arc::clone(m.entry(key.clone()).or_default())
         };
         let _one = flight.lock().await;
-        let result = self.render_locked(req, (tw, th), plan, base.clone()).await;
+        let result = self.render_locked(req.clone(), size, plan, base).await;
         self.inflight
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
-        Ok(done(result?))
+        let hit = result?;
+        self.learn(req, facts).await;
+        Ok(self.rendered(key, hit))
+    }
+
+    /// Notes the facts of an original whose copy is there now.
+    async fn learn(&self, req: Request, facts: Facts) {
+        let known = Arc::clone(&self.known);
+        let _ = tokio::task::spawn_blocking(move || known.put(&req.path, &req.tag, facts)).await;
     }
 
     async fn render_locked(
@@ -688,11 +784,15 @@ impl ImageService {
         req: &Request,
         src: &mut Option<Source>,
     ) -> Result<WarmOutcome, ImageError> {
-        let (_, w, h) = open_checked(&req.path, MAX_RESIZE_PIXELS)?;
-        let plan = plan(req);
-        let (tw, th) = target_size(req, w, h);
-        let base = self.cache_base(&key_of(req, tw, th, plan));
+        if self.recall(req).is_some() {
+            return Ok(WarmOutcome::Cached);
+        }
+        let facts = self.look(req)?;
+        let (target, plan, key) =
+            placed(req, &facts).ok_or_else(|| ImageError::Io("no facts".into()))?;
+        let base = self.cache_base(&key);
         if cached(&base, plan).is_some() {
+            self.known.put(&req.path, &req.tag, facts);
             return Ok(WarmOutcome::Cached);
         }
         let now = mtime_ns(&req.path);
@@ -700,7 +800,8 @@ impl ImageService {
             Some(s) => src.insert(s),
             None => src.insert(Source::read(&req.path)?),
         };
-        let (fmt, size) = make_file(req, src, (tw, th), plan, &base)?;
+        let (fmt, size) = make_file(req, src, target, plan, &base)?;
+        self.known.put(&req.path, &req.tag, facts);
         self.renders.fetch_add(1, Ordering::SeqCst);
         self.account_sync(size, &base.with_extension(fmt.ext()));
         Ok(WarmOutcome::Made)
@@ -736,6 +837,7 @@ impl ImageService {
                         return rep;
                     }
                     let mut req = Request::new(t.path.clone(), OutFormat::Webp);
+                    req.tag.clone_from(&t.tag);
                     req.max_width = Some(mw);
                     match self.warm_from(&req, &mut src) {
                         Ok(WarmOutcome::Made) => rep.made += 1,

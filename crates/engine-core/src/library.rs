@@ -634,14 +634,24 @@ impl TitleSeen {
 /// Furthest episode offset `latest` reads.
 const MAX_EPISODE_SCAN: u32 = 20_000;
 
-/// Keeps the pictures whose file is still there. A row can outlive its file (a cache that was
-/// emptied or moved, a database copied to another box); an `ImageTags` entry for it would answer
-/// 404 on every request. Rows stay in the database: the next metadata refresh replaces them, and
-/// a media share that is only offline comes back with its pictures.
-fn only_present(rows: Vec<ImageRow>) -> Vec<ImageRow> {
-    rows.into_iter()
-        .filter(|i| std::fs::metadata(&i.path).is_ok_and(|m| m.is_file()))
-        .collect()
+impl Core {
+    /// Keeps the pictures whose file is still there. A row can outlive its file (a cache that was
+    /// emptied or moved, a database copied to another box); an `ImageTags` entry for it would answer
+    /// 404 on every request. Rows stay in the database: the next metadata refresh replaces them, and
+    /// a media share that is only offline comes back with its pictures.
+    fn only_present(&self, mut rows: Vec<ImageRow>) -> Vec<ImageRow> {
+        rows.retain(|i| self.picture_there(i));
+        rows
+    }
+
+    /// A picture next to the media that was made small once is not looked for: its disk may sleep,
+    /// and the scan takes the row away when the file is gone.
+    fn picture_there(&self, i: &ImageRow) -> bool {
+        let path = std::path::Path::new(&i.path);
+        let ours = self.inner.image_dirs.iter().any(|d| path.starts_with(d));
+        (!ours && self.image_service().is_some_and(|s| s.knows(path, &i.tag)))
+            || std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    }
 }
 
 /// How a person stands to a title of the library.
@@ -2550,7 +2560,11 @@ impl Core {
         let items = self.r().images.list_warmable(ImageOwner::Item)?;
         let people = self.r().images.list_warmable(ImageOwner::Person)?;
         let mut out = warm_targets(&items, &people);
-        out.retain(|t| t.path.is_file());
+        let made = |t: &engine_images::WarmTarget| {
+            let svc = self.image_service();
+            svc.is_some_and(|s| s.knows(&t.path, &t.tag))
+        };
+        out.retain(|t| made(t) || t.path.is_file());
         Ok(out)
     }
 
@@ -2627,7 +2641,7 @@ impl Core {
             .images
             .primaries(ImageOwner::Item, ids)?
             .into_iter()
-            .find(|i| std::fs::metadata(&i.path).is_ok_and(|m| m.is_file())))
+            .find(|i| self.picture_there(i)))
     }
 
     /// The artist tag of a track's file when it differs from the album artist.
@@ -3053,7 +3067,7 @@ impl Core {
                 .images
                 .list_many(ImageOwner::Item, &pic_ids)?
                 .into_iter()
-                .map(|(k, v)| (k, only_present(v)))
+                .map(|(k, v)| (k, self.only_present(v)))
                 .collect()
         } else {
             HashMap::new()
@@ -3197,10 +3211,7 @@ impl Core {
                 for (id, _) in roots {
                     let cover = found
                         .get(&id)
-                        .and_then(|v| {
-                            v.iter()
-                                .find(|i| std::fs::metadata(&i.path).is_ok_and(|m| m.is_file()))
-                        })
+                        .and_then(|v| v.iter().find(|i| self.picture_there(i)))
                         .cloned();
                     borrowed.insert(id, cover);
                 }
@@ -3387,10 +3398,10 @@ impl Core {
                     trailers = trailers_from(&m.values(row.id, NetTrailer::VALUE_KIND)?);
                     people = m.people(row.id)?;
                     for p in people.iter().filter(|_| pictures) {
-                        if let Some(i) =
-                            only_present(self.r().images.list(ImageOwner::Person, p.person_id)?)
-                                .into_iter()
-                                .find(|i| i.kind == "primary")
+                        if let Some(i) = self
+                            .only_present(self.r().images.list(ImageOwner::Person, p.person_id)?)
+                            .into_iter()
+                            .find(|i| i.kind == "primary")
                         {
                             person_tags.insert(p.person_id, i.tag);
                         }
@@ -3907,6 +3918,7 @@ fn warm_targets(items: &[ImageRow], people: &[ImageRow]) -> Vec<engine_images::W
         let i = *at.entry(row.path.clone()).or_insert_with(|| {
             out.push(engine_images::WarmTarget {
                 path: std::path::PathBuf::from(&row.path),
+                tag: row.tag.clone(),
                 widths: Vec::new(),
             });
             out.len() - 1

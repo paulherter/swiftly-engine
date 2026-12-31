@@ -421,3 +421,46 @@ async fn kotlin_sdk_gets_12x_and_unknown_routes_404() {
         StatusCode::OK
     );
 }
+
+/// Jellyfin Web starts a film from its page with the chosen tracks as text (`"1"`, `"-1"`), and its
+/// play reports may carry them the same way. Jellyfin reads both; a 400 here means nothing plays.
+#[tokio::test]
+async fn whole_numbers_sent_as_text_are_numbers() {
+    let w = world();
+    let token = w.login("alice").await;
+    let post = |uri: String, body: serde_json::Value| {
+        w.send(get(&uri).method(Method::POST).token(&token).json(body))
+    };
+    let info = format!("/Items/{}/PlaybackInfo", w.movie);
+    let with = |audio: serde_json::Value, sub: serde_json::Value, start: serde_json::Value| {
+        json!({"UserId": w.alice.to_string(), "AudioStreamIndex": audio,
+               "SubtitleStreamIndex": sub, "StartTimeTicks": start,
+               "MaxStreamingBitrate": "120000000", "maxAudioChannels": "2"})
+    };
+    let text = post(info.clone(), with(json!("1"), json!("-1"), json!("0"))).await;
+    assert_eq!(text.status, StatusCode::OK);
+    let number = post(info.clone(), with(json!(1), json!(-1), json!(0))).await;
+    let streams = |r: &Resp| {
+        let s = &r.json()["MediaSources"][0];
+        (
+            s["DefaultAudioStreamIndex"].clone(),
+            s["DefaultSubtitleStreamIndex"].clone(),
+        )
+    };
+    assert_eq!(streams(&text), streams(&number), "the same choice");
+    // Empty is "not set"; a word is still refused.
+    let empty = post(info.clone(), with(json!(""), json!(""), json!(""))).await;
+    assert_eq!(empty.status, StatusCode::OK);
+    let word = post(info, with(json!("one"), json!(-1), json!(0))).await;
+    assert_eq!(word.status, StatusCode::BAD_REQUEST);
+
+    for uri in ["", "/Progress", "/Stopped"] {
+        let r = post(
+            format!("/Sessions/Playing{uri}"),
+            json!({"ItemId": w.movie.to_string(), "PositionTicks": "300000000",
+                   "AudioStreamIndex": "1", "SubtitleStreamIndex": "-1", "VolumeLevel": "100"}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT, "{uri}");
+    }
+}

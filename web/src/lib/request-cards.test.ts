@@ -37,6 +37,14 @@ describe('one card for each title', () => {
     expect(lines([r])[1]).toEqual([t('da'), [1]]);
     expect(lines([r])[0]![1]).toEqual([2]);
   });
+  it('of several seasons in one request none has the percent, and each says when it comes out', () => {
+    const r = R('a', 'processing', [1, 2, 3], { progress: 80 });
+    expect(lines([r])).toEqual([[t('angefragt'), [1, 2, 3]]]);
+    expect(askedCards([r])[0]!.progress).toBe(0);
+    const later = R('b', 'processing', [1, 2]);
+    later.seasons[1]!.notOut = { on: '2099-03-04' };
+    expect(lines([later])).toEqual([[t('wird gesucht'), [1]], ['from Mar 4, 2099', [2]]]);
+  });
   it('shows the percent of what loads', () => {
     expect(askedCards([R('a', 'available', [1]), R('b', 'processing', [2], { progress: 62 })])[0]!.progress).toBe(62);
     expect(askedCards([R('a', 'available', [1])])[0]!.progress).toBe(0);

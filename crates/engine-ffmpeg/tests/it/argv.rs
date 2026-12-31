@@ -35,9 +35,37 @@ fn line(s: &JobSpec) -> String {
         .join(" ")
 }
 
+/// 8 and 4 Mbit/s gave the very same 6.1 Mbit/s on an Intel N100: the chip drops `-maxrate` when no
+/// `-b:v` stands beside it.
+#[test]
+fn the_limit_reaches_the_graphics_chip() {
+    for (hw, max, avg) in [
+        (Hw::Qsv, 7_744_000, "6969600"),
+        (Hw::Qsv, 3_744_000, "3369600"),
+        (Hw::Vaapi, 3_744_000, "3369600"),
+        (Hw::Nvenc, 3_744_000, "3369600"),
+    ] {
+        for video in [
+            VideoMode::H264 {
+                max_bitrate: max,
+                max_height: None,
+            },
+            VideoMode::Hevc {
+                max_bitrate: max,
+                max_height: None,
+                ten_bit: false,
+            },
+        ] {
+            let l = line(&spec(video, AudioMode::Copy, hw, "/m/a.mkv"));
+            assert!(l.contains(&format!("-b:v {avg} -maxrate {max} ")), "{l}");
+            assert_eq!(l.contains("-rc_mode VBR"), hw == Hw::Vaapi, "{l}");
+        }
+    }
+}
+
 /// HW-2: the chain that ran on an AMD RX 9070 (VAAPI): decode, scale and encode stay in video
-/// memory, and the HDR source without a GPU tone mapper decodes on the CPU, tone maps there
-/// and uploads for the VAAPI encode.
+/// memory. An HDR source without a GPU tone mapper is read and made smaller there too; only the small
+/// picture comes down for the CPU filter and goes up again for the encode.
 #[test]
 fn vaapi_full_gpu_chain_and_cpu_tonemap_fallback() {
     let h = VideoMode::H264 {
@@ -56,9 +84,9 @@ fn vaapi_full_gpu_chain_and_cpu_tonemap_fallback() {
     }
     s.tone = Some(ToneMap::Zscale);
     let l = line(&s);
-    assert!(!l.contains("-hwaccel vaapi"), "{l}");
+    assert!(!l.contains("-hwaccel ") && !l.contains("hwdownload"), "{l}");
     assert!(
-        l.contains("scale=-2:720,zscale=") && l.contains("format=nv12,hwupload"),
+        l.contains("-vf scale=-2:720,zscale=") && l.contains("format=nv12,hwupload"),
         "{l}"
     );
     assert!(l.contains("-c:v h264_vaapi -color_primaries bt709"), "{l}");
@@ -444,7 +472,7 @@ mod tc3 {
                 Hw::Qsv,
                 ToneMap::QsvVpp,
                 true,
-                "vpp_qsv=w=-1:h=1080:format=nv12:tonemap=1:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709",
+                "vpp_qsv=w=-1:h=1080:format=p010,vpp_qsv=format=nv12:tonemap=1:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709",
             ),
             (
                 Hw::Vaapi,
@@ -477,6 +505,21 @@ mod tc3 {
             s.hw_decode = dec;
             s.tone = Some(t);
             assert_eq!(vf(&s), want, "{hw:?} {t:?}");
+            assert_eq!(line(&s).contains("-hwaccel "), dec, "{hw:?} {t:?}");
+        }
+    }
+
+    /// A card without its own way for HDR leaves the film to the CPU, also when the picture gets smaller.
+    #[test]
+    fn a_cpu_tone_map_stays_with_the_software_decoder() {
+        for height in [None, Some(1080)] {
+            for hw in [Hw::Vaapi, Hw::Qsv, Hw::Nvenc] {
+                let mut s = spec(h264(height), AudioMode::Copy, hw, "/m/a.mkv");
+                s.hw_decode = true;
+                s.tone = Some(ToneMap::Tonemapx);
+                let l = line(&s);
+                assert!(!l.contains("-hwaccel ") && !l.contains("hwdownload"), "{l}");
+            }
         }
     }
 
@@ -668,6 +711,9 @@ mod tc3 {
                 .iter().filter(|e| l.contains(&format!("-c:v {e}"))).count();
             prop_assert_eq!(encoders, 1, "{}", l);
             prop_assert_eq!(l.contains("-low_power 1"), lp && matches!(hw, Hw::Qsv | Hw::Vaapi), "{}", l);
+            // Every place the playlist names must be one the muxer can cut at: these two chips need to be told.
+            prop_assert_eq!(l.contains("-forced_idr 1"), hw == Hw::Qsv, "{}", l);
+            prop_assert_eq!(l.contains("-forced-idr 1"), hw == Hw::Nvenc, "{}", l);
         }
     }
 }
@@ -687,6 +733,20 @@ fn segment_cuts_are_truncated_to_the_millisecond() {
         "{}",
         line(&j)
     );
+}
+
+/// Linux takes at most 128 KiB in one argument. The cuts of ten hours in pieces of two seconds were longer.
+#[test]
+fn the_cuts_of_ten_hours_fit_into_one_argument() {
+    let h = VideoMode::H264 {
+        max_bitrate: 3_000_000,
+        max_height: None,
+    };
+    let mut j = spec(h, AudioMode::Copy, Hw::None, "/m/a.mkv");
+    j.cuts = (1..18_000).map(|i| f64::from(i * 2)).collect();
+    let longest = build_argv(&j).iter().map(|a| a.len()).max();
+    assert!(longest.is_some_and(|n| n < 120_000), "{longest:?}");
+    assert!(line(&j).contains("-segment_times 2,4,6,"));
 }
 
 #[test]

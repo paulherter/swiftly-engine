@@ -5,7 +5,6 @@
   import OutTile from '#lib/ui/OutTile.svelte';
   import Shelf from '#lib/ui/Shelf.svelte';
   import { requestsApi, type WatchTitle } from '#lib/api/requests';
-  import type { RequestStateName } from '#lib/api/types';
   import { count } from '#lib/format';
   import { t } from '#lib/i18n';
 
@@ -44,7 +43,7 @@
   {#if outside.length}
     <div class="s-res s-more"><h2>{t('Nicht auf deinem Server')}</h2><small>{count(outside.length)}</small></div>
     <div class="pgrid">
-      {#each outside as w (w.kind + w.tmdbId)}<OutTile title={w} request={w.request && { id: w.request.id, state: w.request.state as RequestStateName }} menu={(el) => menu(el, w)} />{/each}
+      {#each outside as w (w.kind + w.tmdbId)}<OutTile title={w} request={w.request} menu={(el) => menu(el, w)} />{/each}
     </div>
   {/if}
 </Shelf>

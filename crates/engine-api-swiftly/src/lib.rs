@@ -304,6 +304,7 @@ pub fn features(on: FeatureSwitches) -> Vec<String> {
         "play-plan-trickplay",
         "play-plan-chapters",
         "ladder",
+        "transcode-levels",
         "bandwidth-test",
         "invites",
         "notifications",

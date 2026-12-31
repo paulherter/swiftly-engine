@@ -852,6 +852,112 @@ async fn a_server_that_ends_in_good_order_leaves_no_note_of_a_translation() {
     assert_eq!(view(&w.boot()).await["enabled"], true);
 }
 
+/// A plugin that asks an address which takes the question and never answers.
+async fn waits_for_ever(m: &mut Value) -> (Vec<u8>, String) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((s, _)) = l.accept().await {
+            open.push(s);
+        }
+    });
+    m["settings"] = json!([{"key": "address", "label": "Address", "kind": "url"}]);
+    m["hosts"] = json!(["setting:address"]);
+    let ask = json!({"op": "http", "request": {"url": url}});
+    (asks(m, &[ask]), url)
+}
+
+async fn switch_on(p: &Plugins, id: &'static str, address: Option<String>) {
+    let settings = address.map(|a| ("address".to_owned(), json!(a)));
+    let patch = Patch {
+        enabled: Some(true),
+        settings: settings.into_iter().collect(),
+    };
+    off(p, move |p| p.update(id, patch)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_ends_in_good_order_during_an_event_is_no_crash() {
+    let w = World::new();
+    let note = w.dir.path().join("plugins/test-plugin.running");
+    let mut m = manifest();
+    let (wasm, url) = waits_for_ever(&mut m).await;
+    let p = w.boot();
+    install(&w, &p, wasm).await;
+    switch_on(&p, "test-plugin", Some(url)).await;
+    p.close();
+    let busy = || std::fs::read_to_string(&note).is_ok_and(|t| t.ends_with("busy"));
+    for round in 0..4 {
+        let p = w.boot();
+        assert_eq!(view(&p).await["enabled"], true, "after {round} restarts");
+        p.offer(&stop());
+        for _ in 0..400 {
+            if busy() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(busy(), "round {round}: it runs");
+        p.close();
+    }
+    // A crash before stays counted.
+    std::fs::write(&note, "2 busy").unwrap();
+    assert_eq!(view(&w.boot()).await["stopped"], "server");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_that_wait_for_the_net_do_not_hold_up_the_others() {
+    let w = World::new();
+    let p = w.boot();
+    let named = |id: &str| {
+        let mut m = manifest();
+        m["id"] = json!(id);
+        m
+    };
+    let add = |id: &'static str, wasm: Vec<u8>| {
+        let dir = w.dir.path().join("work");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{id}.wasm")), wasm).unwrap();
+        off(&p, move |p| {
+            let q = p.check(DEVELOPMENT, id).unwrap();
+            p.install(q["ticket"].as_str().unwrap(), q["sha256"].as_str().unwrap())
+                .unwrap();
+        })
+    };
+    for id in ["slow-one", "slow-two", "slow-three"] {
+        let mut m = named(id);
+        let (wasm, url) = waits_for_ever(&mut m).await;
+        add(id, wasm).await;
+        switch_on(&p, id, Some(url)).await;
+    }
+    let running = |id: &str| w.dir.path().join(format!("plugins/{id}.running"));
+    p.offer(&stop());
+    for _ in 0..400 {
+        if running("slow-one").exists() && running("slow-two").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let quick = json!({"op": "kv_set", "key": "k", "value": "v"});
+    add("quick", asks(&named("quick"), &[quick])).await;
+    switch_on(&p, "quick", None).await;
+    p.offer(&stop());
+    let started = std::time::Instant::now();
+    let ran = || async {
+        let all = off(&p, |p| p.list().unwrap()).await;
+        let mut all = all["plugins"].as_array().unwrap().iter();
+        all.any(|v| v["id"] == "quick" && v["lastOk"] == true)
+    };
+    while !ran().await {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "it waits for the slow ones"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_that_would_start_while_the_server_ends_stays_switched_on() {
     let w = World::new();

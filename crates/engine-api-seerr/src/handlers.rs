@@ -368,12 +368,13 @@ pub async fn status() -> Res {
 pub async fn settings_public(State(st): State<SeerrState>) -> Res {
     use engine_domain::requests::ArrKind;
     let (svc, core) = (st.svc.clone(), st.core.clone());
-    let (ready, m4, t4) = blk(move || {
+    let (ready, m4, t4, partial) = blk(move || {
         Ok((
             // The same answer as `requestsEnabled` of `GET /system`.
             core.requests_enabled(core.request_sources(false, crate::own_parts(&svc))),
             svc.has_arr(ArrKind::Radarr, true),
             svc.has_arr(ArrKind::Sonarr, true),
+            svc.request_options()?.partial_seasons,
         ))
     })
     .await?;
@@ -389,7 +390,7 @@ pub async fn settings_public(State(st): State<SeerrState>) -> Res {
         "series4kEnabled": t4,
         "region": "",
         "originalLanguage": "",
-        "partialRequestsEnabled": true,
+        "partialRequestsEnabled": partial,
         "enableSpecialEpisodes": false,
         "cacheImages": false,
         "enablePushRegistration": false,

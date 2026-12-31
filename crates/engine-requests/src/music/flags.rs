@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use engine_domain::music_requests::{
-    AlbumTrackLine, MusicAlbumDetail, MusicAlbumHit, MusicArtistDetail, MusicArtistHit,
-    MusicRequestFilter, MusicRequestKind, MusicSearchResult, MusicTrackHit,
+    AlbumTrackLine, MusicAlbumDetail, MusicAlbumHit, MusicArtistHit, MusicRequestFilter,
+    MusicRequestKind, MusicSearchResult, MusicTrackHit,
 };
 use engine_domain::requests::RequestState;
 use serde::Serialize;
@@ -68,6 +68,9 @@ pub struct ArtistPage {
     /// Only the best known albums: the source that knows all of them did not answer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// When to ask again for the rest of them, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 /// What was asked for, by anybody, and still counts (not declined, not failed).
@@ -162,6 +165,7 @@ impl MusicRequests {
             .avail
             .as_ref()
             .and_then(|v| v.album_item(&f.hit.mbid).ok().flatten())
+            .or_else(|| self.single_item(&f.hit.mbid))
             .map(|i| i.to_string());
         f
     }
@@ -248,7 +252,8 @@ impl MusicRequests {
         }
     }
 
-    pub fn flag_artist_page(&self, a: &Actor, d: MusicArtistDetail, partial: bool) -> ArtistPage {
+    pub fn flag_artist_page(&self, a: &Actor, now: super::ArtistNow) -> ArtistPage {
+        let d = now.detail;
         let s = self.seen(a);
         let mut artist = self.flag_artist(&s, d.artist);
         if artist.in_library {
@@ -267,7 +272,8 @@ impl MusicRequests {
         let open = albums.iter().any(|a| !a.in_library);
         artist.requested = self.unless_over(artist.requested, open);
         ArtistPage {
-            partial,
+            partial: now.partial,
+            retry_after_secs: now.again.map(|d| d.as_secs()),
             artist,
             albums,
         }

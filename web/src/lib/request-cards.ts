@@ -1,7 +1,7 @@
 // The cards of the requests page: one for each title and quality, however many people asked for however many seasons of it.
 import type { RequestRow, RequestStateName } from './api/types';
 import { t } from './i18n';
-import { foundNothing, markOf, seasonName, stateLabel, type Mark } from './requests';
+import { foundNothing, isShared, markOf, seasonName, stateLabel, type Mark } from './requests';
 
 export interface AskedPerson { id: string; name: string; picture: boolean }
 /** Some seasons of a title that stand at the same point; none for a film or a whole series. */
@@ -14,7 +14,7 @@ export interface AskedCard {
   requests: RequestRow[];
   /** what needs somebody stands first */
   lines: AskedLine[];
-  /** the percent of what loads; 0 while nothing does */
+  /** the percent of what loads; 0 while nothing does, or while it is of several seasons together */
   progress: number;
   /** who asked, each once, the newest first; only those whose name the server tells */
   people: AskedPerson[];
@@ -43,9 +43,9 @@ function counting(newestFirst: RequestRow[]): RequestRow[] {
 function linesOf(l: RequestRow[]): AskedLine[] {
   const parts = l.flatMap((r) => {
     const { error, progress } = r;
-    if (r.kind === 'movie' || !r.seasons.length) return [{ state: r.state, error, progress, seasons: [] as number[] }];
-    if (r.state !== 'partially_available') return [{ state: r.state, error, progress, seasons: r.seasons.map((s) => s.season) }];
-    return r.seasons.map((s) => ({ state: s.state as RequestStateName, error, progress, seasons: [s.season] }));
+    if (r.kind === 'movie' || !r.seasons.length) return [{ state: r.state, error, progress, notOut: r.notOut, seasons: [] as number[] }];
+    const part = r.state === 'partially_available';
+    return r.seasons.map((s) => ({ state: part ? (s.state as RequestStateName) : r.state, error, progress, shared: isShared(r), notOut: s.notOut, seasons: [s.season] }));
   });
   const out: AskedLine[] = [];
   for (const p of parts.sort((a, b) => rank(a) - rank(b))) {
@@ -70,7 +70,7 @@ export function askedCards(rows: RequestRow[]): AskedCard[] {
   return [...by].map(([key, all]) => {
     const requests = counting([...all].sort((a, b) => b.createdAt - a.createdAt));
     const lead = [...requests].sort((a, b) => rank(a) - rank(b))[0]!;
-    return { key, lead, requests, lines: linesOf(requests), progress: Math.min(100, Math.max(0, ...requests.map((r) => (r.state === 'processing' && r.progress) || 0))), people: peopleOf(requests), at: requests[0]!.createdAt };
+    return { key, lead, requests, lines: linesOf(requests), progress: Math.min(100, Math.max(0, ...requests.map((r) => (r.state === 'processing' && !isShared(r) && r.progress) || 0))), people: peopleOf(requests), at: requests[0]!.createdAt };
   });
 }
 

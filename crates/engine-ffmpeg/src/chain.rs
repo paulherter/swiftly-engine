@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 
-use crate::SEGMENT_SECS;
+use crate::ENCODE_SEGMENT_SECS;
 use crate::argv::{Hw, MAX_DIM, MIN_DIM, clamp_bitrate, s};
 use crate::tonemap::{self, ToneMap};
 
@@ -122,11 +122,35 @@ pub(crate) fn effective_tone(hw: Hw, burning: bool, tone: Option<ToneMap>) -> Op
     })
 }
 
-/// Do the decoded frames stay in video memory? Used for `-hwaccel` and for the chain alike.
+/// Does the card decode? Used for `-hwaccel` and for the chain alike. With a CPU tone map the CPU reads
+/// the film too: a card that reads and shrinks for it ran on no AMD card yet.
 pub(crate) fn effective_decode(hw: Hw, want: bool, burning: bool, tone: Option<ToneMap>) -> bool {
     want && !burning
         && hw != Hw::None
         && effective_tone(hw, burning, tone).is_none_or(ToneMap::on_gpu)
+}
+
+/// The chain behind a GPU decode; a tone map runs on the card there.
+pub(crate) fn decoded_chain(
+    hw: Hw,
+    tone: Option<ToneMap>,
+    height: Option<u32>,
+    ten: bool,
+) -> String {
+    tone.and_then(|t| tonemap::gpu_chain(hw, t, height, ten))
+        .unwrap_or_else(|| plain_gpu_chain(hw, height, ten))
+}
+
+/// Makes every forced keyframe one a piece may begin with. Without it Quick Sync (and NVENC) answer `-force_key_frames` with
+/// plain I frames, the muxer does not cut there, and the first piece was ten seconds long whatever the playlist said. VAAPI
+/// and the CPU encoders do it by themselves.
+pub(crate) fn forced_idr(hw: Hw) -> impl Iterator<Item = &'static str> {
+    let flag = match hw {
+        Hw::Qsv => Some("-forced_idr"),
+        Hw::Nvenc => Some("-forced-idr"),
+        Hw::Vaapi | Hw::None => None,
+    };
+    flag.into_iter().flat_map(|f| [f, "1"])
 }
 
 /// Filter chain, encoder and rate arguments of one video encode.
@@ -141,10 +165,7 @@ pub(crate) fn encode_args(e: &Enc, a: &mut Vec<OsString>) {
     let decode = effective_decode(e.hw, e.decode, burning, e.tone) && !e.deinterlace;
 
     let (graph_pre, chain) = if decode {
-        let c = tone
-            .and_then(|t| tonemap::gpu_chain(e.hw, t, height, ten))
-            .unwrap_or_else(|| plain_gpu_chain(e.hw, height, ten));
-        (Vec::new(), c)
+        (Vec::new(), decoded_chain(e.hw, tone, height, ten))
     } else {
         let scale = height.map(|h| format!("scale=-2:{h}"));
         let cpu_tone = tone
@@ -286,12 +307,22 @@ pub(crate) fn encode_args(e: &Enc, a: &mut Vec<OsString>) {
         }
         a.extend([s("-tag:v"), s("hvc1")]);
     }
+    a.extend(forced_idr(e.hw).map(s));
+    // A graphics chip drops `-maxrate` when no `-b:v` stands beside it and writes with one quality,
+    // whatever limit was asked for. The average stays a tenth below the limit. The CPU encoders keep
+    // their quality (`-crf`) and hold `-maxrate` by themselves.
+    if e.hw != Hw::None {
+        if e.hw == Hw::Vaapi {
+            a.extend([s("-rc_mode"), s("VBR")]);
+        }
+        a.extend([s("-b:v"), s((u64::from(br) * 9 / 10).to_string())]);
+    }
     a.extend([
         s("-maxrate"),
         s(br.to_string()),
         s("-bufsize"),
         s((u64::from(br) * 2).to_string()),
         s("-force_key_frames"),
-        s(format!("expr:gte(t,n_forced*{SEGMENT_SECS})")),
+        s(format!("expr:gte(t,n_forced*{ENCODE_SEGMENT_SECS})")),
     ]);
 }

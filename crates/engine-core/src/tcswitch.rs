@@ -6,16 +6,18 @@
 //! allowed (the AAC track of a video, music, offline copies, cue sheet slices): the switch is about
 //! the picture only, sound asks for the person's right and nothing else.
 
-use engine_domain::{EngineError, Result};
+use engine_domain::{EngineError, FileKind, Id, Result};
 
 use crate::advanced::Feature;
+use crate::conditions::{Rate, rate_of};
+use crate::library::SourceView;
 use crate::settings::{Key, Settings};
 use crate::{Core, Session};
 
 /// Machine-readable reason a client receives when the switch is off.
 pub const OFF_REASON: &str = "transcoding_off";
 /// What the client shows next to that reason.
-pub const OFF_TEXT: &str = "Diese Datei muss umgewandelt werden. Die Umwandlung ist auf diesem Server ausgeschaltet. Ein Admin kann sie unter Einstellungen \u{203a} Umwandeln anschalten.";
+pub const OFF_TEXT: &str = "Diese Datei muss umgewandelt werden. Die Umwandlung ist auf diesem Server ausgeschaltet. Ein Admin kann sie unter Einstellungen \u{203a} Transcoding anschalten.";
 
 /// The same for a DVD folder (its VOBs are always converted into one stream).
 pub const DISC_OFF_TEXT: &str =
@@ -24,22 +26,101 @@ pub const DISC_OFF_TEXT: &str =
 /// A cue sheet track (its slice is cut out of the album file with ffmpeg) for a person who may not
 /// convert.
 pub const CUE_NO_RIGHT_TEXT: &str =
-    "Cue-Alben brauchen die Umwandlung. Dein Konto darf auf diesem Server nicht umwandeln.";
+    "Cue-Alben brauchen die Umwandlung. Dein Konto darf auf diesem Server kein Transcoding nutzen.";
 
 /// What the client shows when a subtitle has to be burned into the picture and conversion is off.
-pub const SUBTITLE_OFF_TEXT: &str = "Dieser Untertitel müsste ins Bild eingebrannt werden, dafür ist eine Umwandlung nötig. Sie ist auf diesem Server ausgeschaltet, das Video läuft ohne Untertitel. Ein Admin kann sie unter Einstellungen \u{203a} Umwandeln anschalten.";
+pub const SUBTITLE_OFF_TEXT: &str = "Dieser Untertitel müsste ins Bild eingebrannt werden, dafür ist eine Umwandlung nötig. Sie ist auf diesem Server ausgeschaltet, das Video läuft ohne Untertitel. Ein Admin kann sie unter Einstellungen \u{203a} Transcoding anschalten.";
 /// The same when this server has no transcoder (no ffmpeg).
 pub const SUBTITLE_NO_FFMPEG_TEXT: &str = "Dieser Untertitel müsste ins Bild eingebrannt werden, dafür ist eine Umwandlung nötig. Auf diesem Server fehlt ffmpeg, das Video läuft ohne Untertitel.";
 
 /// The file needs the converter and the account may not use it.
-pub const NO_RIGHT_TEXT: &str = "Diese Datei muss umgewandelt werden. Dein Konto darf auf diesem Server nicht umwandeln. Ein Admin kann das bei deiner Person erlauben.";
+pub const NO_RIGHT_TEXT: &str = "Diese Datei muss umgewandelt werden. Dein Konto darf auf diesem Server kein Transcoding nutzen. Ein Admin kann das bei deiner Person erlauben.";
 /// The same for a subtitle that has to be burned in.
-pub const SUBTITLE_NO_RIGHT_TEXT: &str = "Dieser Untertitel müsste ins Bild eingebrannt werden, dafür ist eine Umwandlung nötig. Dein Konto darf auf diesem Server nicht umwandeln, das Video läuft ohne Untertitel.";
+pub const SUBTITLE_NO_RIGHT_TEXT: &str = "Dieser Untertitel müsste ins Bild eingebrannt werden, dafür ist eine Umwandlung nötig. Dein Konto darf auf diesem Server kein Transcoding nutzen, das Video läuft ohne Untertitel.";
 
 /// Who is a Swiftly app: its client name says so (`Swiftly Player`, `Swiftly Engine Web`).
 pub fn is_swiftly_client(name: &str) -> bool {
     name.to_ascii_lowercase().contains("swiftly")
 }
+
+/// How many play decisions are remembered (in memory, a restart forgets them).
+const MAX_DECISIONS: usize = 50;
+/// The same question again within this time (an app that asks on every page) is the same line.
+const SAME_DECISION_MS: i64 = 10 * 60 * 1000;
+
+/// The words of [`PlayDecided::method`].
+pub mod method {
+    /// The file as it is.
+    pub const ORIGINAL: &str = "original";
+    /// Picture and sound as they are, in another container.
+    pub const REPACKED: &str = "repacked";
+    pub const SOUND_CONVERTED: &str = "sound_converted";
+    pub const PICTURE_CONVERTED: &str = "picture_converted";
+    /// A copy that was made before.
+    pub const PREMADE: &str = "premade";
+    /// Nothing the client could play.
+    pub const REFUSED: &str = "refused";
+}
+
+/// What an API decided for one film: the input of [`Core::note_decision`].
+pub struct Decided<'a> {
+    /// `swiftly` or `jellyfin`.
+    pub api: &'static str,
+    pub play_session: &'a str,
+    pub item: Id,
+    pub source: &'a SourceView,
+    pub method: &'static str,
+    /// Limits in bit/s: what the client asked for, and what is left after the person's and the
+    /// server's cap.
+    pub limit_asked: Option<u64>,
+    pub limit: Option<u64>,
+    /// Stable words, never empty ([`crate::transcode::Verdict::why`]).
+    pub reasons: Vec<&'static str>,
+    /// The master switch at that moment.
+    pub conversion_on: bool,
+}
+
+/// One remembered decision.
+#[derive(Debug, Clone)]
+pub struct PlayDecided {
+    pub at: i64,
+    play_session: String,
+    user_id: Id,
+    device: Id,
+    item: Id,
+    pub user: String,
+    /// The app as it signed in.
+    pub app: String,
+    /// Only for an administrator who may see the item.
+    pub title: Option<String>,
+    pub api: &'static str,
+    pub method: &'static str,
+    pub limit_asked: Option<u64>,
+    pub limit: Option<u64>,
+    /// bit/s; `None` when nobody knows.
+    pub bitrate: Option<u64>,
+    /// `known` (the file says it), `estimated` (size over duration) or `unknown`.
+    pub bitrate_source: &'static str,
+    pub reasons: Vec<&'static str>,
+    /// The master switch and the person's right at that moment.
+    pub conversion_on: bool,
+    pub may_convert: bool,
+    /// The client was told to take a stream and fetched the file all the same.
+    pub original_taken: bool,
+    /// The conversion could not start: every place was taken.
+    no_free_slot: bool,
+}
+
+impl PlayDecided {
+    fn same_as(&self, o: &PlayDecided) -> bool {
+        (self.user_id, self.device, self.item) == (o.user_id, o.device, o.item)
+            && (self.method, self.limit_asked, self.limit) == (o.method, o.limit_asked, o.limit)
+            && self.reasons == o.reasons
+            && o.at - self.at < SAME_DECISION_MS
+    }
+}
+
+pub(crate) type Decisions = std::sync::Mutex<std::collections::VecDeque<PlayDecided>>;
 
 /// One running conversion for the admin list.
 #[derive(Debug, Clone)]
@@ -48,8 +129,9 @@ pub struct NowTranscoding {
     pub title: Option<String>,
     /// Always `video` or `remux`: what the job does.
     pub kind: &'static str,
-    /// Why, when the server knows (the client's play request does not reach the manager).
+    /// Why: the first of `reasons`. `None` when the client never asked how to play the file.
     pub reason: Option<String>,
+    pub reasons: Vec<&'static str>,
     /// Realtime factor, when known.
     pub speed: Option<f32>,
     pub running_secs: u64,
@@ -70,6 +152,8 @@ pub struct TranscodingView {
     pub effective_max_per_user: Option<usize>,
     pub foreign_client_seen: bool,
     pub now_transcoding: Vec<NowTranscoding>,
+    /// The newest play decisions first, also the films that stay original.
+    pub decisions: Vec<PlayDecided>,
 }
 
 /// The hardware page: what the GPU can do, from the newest probe.
@@ -223,6 +307,120 @@ impl Core {
                 .unwrap_or(false)
     }
 
+    fn decisions(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<PlayDecided>> {
+        self.inner
+            .plans
+            .decisions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Remembers how a film was decided and says it in the log. Songs are left out: a playlist
+    /// would push every film off the list.
+    pub fn note_decision(&self, s: &Session, d: Decided<'_>) {
+        if d.source.file.kind != FileKind::Video {
+            return;
+        }
+        let rate = rate_of(d.source);
+        let new = PlayDecided {
+            at: self.now(),
+            play_session: d.play_session.to_owned(),
+            user_id: s.user.id,
+            device: s.device.id,
+            item: d.item,
+            user: s.user.name.clone(),
+            app: s.device.app.clone(),
+            title: None,
+            api: d.api,
+            method: d.method,
+            limit_asked: d.limit_asked,
+            limit: d.limit,
+            bitrate: rate.and_then(Rate::bps),
+            bitrate_source: rate.map_or("unknown", Rate::word),
+            reasons: d.reasons,
+            conversion_on: d.conversion_on,
+            may_convert: s.user.policy.enable_transcoding,
+            original_taken: false,
+            no_free_slot: false,
+        };
+        let mut all = self.decisions();
+        if let Some(i) = all.iter().position(|o| o.same_as(&new)) {
+            all.remove(i);
+        } else {
+            tracing::info!(
+                user = %new.user,
+                app = %new.app,
+                item = %new.item,
+                api = new.api,
+                method = new.method,
+                reasons = %new.reasons.join(","),
+                limit_asked = new.limit_asked,
+                limit = new.limit,
+                bitrate = new.bitrate,
+                bitrate_source = new.bitrate_source,
+                conversion_on = new.conversion_on,
+                may_convert = new.may_convert,
+                "play decision"
+            );
+        }
+        all.push_front(new);
+        all.truncate(MAX_DECISIONS);
+    }
+
+    /// The client fetches the file itself. When it was told to take a stream (or that nothing
+    /// works), the record says so; nothing is blocked.
+    pub fn note_original_taken(&self, s: &Session, item: Id) {
+        let mut all = self.decisions();
+        let newest = all
+            .iter_mut()
+            .find(|d| (d.user_id, d.device, d.item) == (s.user.id, s.device.id, item));
+        if let Some(d) = newest
+            && d.method != method::ORIGINAL
+            && !d.original_taken
+        {
+            d.original_taken = true;
+            tracing::info!(
+                user = %d.user,
+                app = %d.app,
+                item = %item,
+                decided = d.method,
+                "the app plays the original instead of what was decided"
+            );
+        }
+    }
+
+    /// Whether the conversion of `play_session` found a free place.
+    pub(crate) fn note_slot(&self, s: &Session, play_session: &str, free: bool) {
+        let mut all = self.decisions();
+        if let Some(d) = all
+            .iter_mut()
+            .find(|d| d.user_id == s.user.id && d.play_session == play_session)
+            && d.no_free_slot == free
+        {
+            d.no_free_slot = !free;
+            if !free {
+                tracing::info!(
+                    user = %d.user,
+                    app = %d.app,
+                    item = %d.item,
+                    "a conversion has to wait: every place is taken"
+                );
+            }
+        }
+    }
+
+    /// The list for an administrator, newest first.
+    fn decided(&self, s: &Session) -> Vec<PlayDecided> {
+        let mut all: Vec<PlayDecided> = self.decisions().iter().cloned().collect();
+        for d in &mut all {
+            d.title = self.visible_row(s, d.item).ok().map(|r| r.title);
+            if d.no_free_slot {
+                d.reasons.push("no_free_slot");
+            }
+        }
+        all
+    }
+
     pub fn transcoding_view(&self, s: &Session) -> Result<TranscodingView> {
         self.require_admin(s)?;
         let st = self.settings();
@@ -242,17 +440,28 @@ impl Core {
                 Some((np.extra.play_session_id?, item.row.title))
             })
             .collect();
+        let decisions = self.decided(s);
         let now_transcoding = t
             .map(|t| {
                 t.active_jobs()
                     .into_iter()
-                    .map(|j| NowTranscoding {
-                        user: users.get(&j.user).cloned().unwrap_or_default(),
-                        title: titles.get(&j.session_id).cloned(),
-                        kind: if j.heavy { "video" } else { "remux" },
-                        reason: None,
-                        speed: j.speed,
-                        running_secs: j.running_secs,
+                    .map(|j| {
+                        let known = decisions.iter().find(|d| {
+                            d.play_session == j.session_id && d.user_id.to_string() == j.user
+                        });
+                        let reasons = known.map(|d| d.reasons.clone()).unwrap_or_default();
+                        NowTranscoding {
+                            user: users.get(&j.user).cloned().unwrap_or_default(),
+                            title: titles
+                                .get(&j.session_id)
+                                .cloned()
+                                .or_else(|| known.and_then(|d| d.title.clone())),
+                            kind: if j.heavy { "video" } else { "remux" },
+                            reason: reasons.first().map(|r| (*r).to_owned()),
+                            reasons,
+                            speed: j.speed,
+                            running_secs: j.running_secs,
+                        }
                     })
                     .collect()
             })
@@ -269,6 +478,7 @@ impl Core {
             effective_max_per_user: t.map(|t| t.limits().heavy_per_user),
             foreign_client_seen: st.get_bool(Key::TranscodingForeignClientSeen)?,
             now_transcoding,
+            decisions,
         })
     }
 
@@ -332,7 +542,7 @@ impl Core {
         let t = self.inner.transcoder.as_ref().ok_or_else(|| {
             EngineError::invalid("transcoding", "ffmpeg is not available on this server")
         })?;
-        t.start_hardware_test();
+        t.start_hardware_test(true);
         self.transcoding_hardware(s)
     }
 }
@@ -423,5 +633,80 @@ mod limits_tests {
         SettingRepo::set(&f, "transcoding.hevc_output", json!(true), 1).unwrap();
         c.init_convert_limits().unwrap();
         assert!(c.hevc_allowed());
+    }
+
+    /// The list stays short, a song is not on it, and a conversion that finds no place says so until
+    /// it does.
+    #[test]
+    fn the_decision_list_is_short_and_names_a_full_server() {
+        let (f, c) = core();
+        c.settings()
+            .set_bool(Key::TranscodingEnabled, true, 1)
+            .unwrap();
+        let person = engine_domain::UserRepo::create(
+            &f,
+            engine_domain::NewUser {
+                name: "ada".into(),
+                password_hash: None,
+                policy: Default::default(),
+                now: 1,
+            },
+        )
+        .unwrap();
+        let s = Session::of_user(person);
+        let source = |kind| SourceView {
+            file: engine_domain::FileRow {
+                id: Id::from_bytes([1; 16]),
+                dir_id: Id::from_bytes([2; 16]),
+                name: "a.mkv".into(),
+                size: 1,
+                mtime_ns: 1,
+                kind,
+                item_id: None,
+                part_no: None,
+                version_label: None,
+                probe_tier: 1,
+                missing_since: None,
+                unreadable_since: None,
+                inode: None,
+            },
+            info: None,
+            external: vec![],
+            path: None,
+            disc_parts: vec![],
+            cue: None,
+            wish: None,
+        };
+        let note = |n: u8, kind| {
+            c.note_decision(
+                &s,
+                Decided {
+                    api: "swiftly",
+                    play_session: &format!("p{n}"),
+                    item: Id::from_bytes([n; 16]),
+                    source: &source(kind),
+                    method: method::PICTURE_CONVERTED,
+                    limit_asked: Some(1),
+                    limit: Some(1),
+                    reasons: vec!["bitrate_unknown"],
+                    conversion_on: true,
+                },
+            );
+        };
+        note(200, FileKind::Audio);
+        assert!(c.decisions().is_empty());
+        for n in 0..60 {
+            note(n, FileKind::Video);
+        }
+        assert_eq!(c.decisions().len(), MAX_DECISIONS);
+        let newest = || c.decided(&s).remove(0);
+        assert_eq!(
+            (newest().bitrate, newest().bitrate_source),
+            (None, "unknown")
+        );
+        c.note_slot(&s, "p59", false);
+        assert_eq!(newest().reasons, ["bitrate_unknown", "no_free_slot"]);
+        c.note_slot(&s, "p59", true);
+        assert_eq!(newest().reasons, ["bitrate_unknown"]);
     }
 }

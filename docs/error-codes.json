@@ -366,14 +366,14 @@
         "transcoding_off"
       ],
       "en": {
-        "title": "Conversion is off",
+        "title": "Transcoding is off",
         "cause": "This video has to be converted for your browser, and that is turned off on this server.",
-        "solution": "An administrator can turn on conversion in the settings. The Swiftly Player app often plays it without."
+        "solution": "An administrator can turn it on in Settings > Transcoding. The Swiftly Player app often plays it without."
       },
       "de": {
-        "title": "Umwandeln ist aus",
+        "title": "Transcoding ist aus",
         "cause": "Dieses Video müsste für deinen Browser umgewandelt werden, und das ist auf diesem Server ausgeschaltet.",
-        "solution": "Ein Admin kann das Umwandeln in den Einstellungen anschalten. Die App Swiftly Player spielt es oft auch so ab."
+        "solution": "Ein Admin kann es unter Einstellungen > Transcoding anschalten. Die App Swiftly Player spielt es oft auch so ab."
       }
     },
     {
@@ -382,12 +382,12 @@
         "transcoding_not_allowed"
       ],
       "en": {
-        "title": "Your account may not convert",
+        "title": "Your account may not use transcoding",
         "cause": "This video has to be converted for your browser, and your account may not do that.",
         "solution": "Ask an administrator to allow it for you. The Swiftly Player app often plays it without."
       },
       "de": {
-        "title": "Dein Konto darf nicht umwandeln",
+        "title": "Dein Konto darf kein Transcoding nutzen",
         "cause": "Dieses Video müsste für deinen Browser umgewandelt werden, und dein Konto darf das nicht.",
         "solution": "Ein Admin kann es bei deiner Person erlauben. Die App Swiftly Player spielt es oft auch so ab."
       }
@@ -2050,13 +2050,13 @@
       ],
       "en": {
         "title": "Channel can not play here",
-        "cause": "The channel comes in a picture format this player can not show, and conversion is off.",
-        "solution": "Open the channel in Swiftly Player or have an administrator turn on conversion."
+        "cause": "The channel comes in a picture format this player can not show, and transcoding is off.",
+        "solution": "Open the channel in Swiftly Player or have an administrator turn on transcoding."
       },
       "de": {
         "title": "Sender hier nicht abspielbar",
-        "cause": "Der Sender kommt in einem Bildformat, das dieser Player nicht kann, und Umwandeln ist aus.",
-        "solution": "Öffne den Sender in Swiftly Player oder lass einen Admin das Umwandeln anschalten."
+        "cause": "Der Sender kommt in einem Bildformat, das dieser Player nicht kann, und Transcoding ist aus.",
+        "solution": "Öffne den Sender in Swiftly Player oder lass einen Admin das Transcoding anschalten."
       }
     },
     {

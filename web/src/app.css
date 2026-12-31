@@ -106,9 +106,15 @@ button {
   }
 }
 
-/* A page settles from its upper edge (routes/+layout.svelte). */
+/* A page settles from the upper edge of what is seen of it (routes/+layout.svelte). */
+@property --settle-y {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0;
+}
+
 .stand {
-  transform-origin: 50% 0;
+  transform-origin: 50% var(--settle-y);
 }
 
 /* A page that is built anew behind the settings: not seen before it is whole. */
@@ -121,7 +127,7 @@ button {
 
 /* The wide picture of a title runs to the upper right corner: that corner stands still, or a gap would show along it. */
 .stand:has(> .det > .art) {
-  transform-origin: 100% 0;
+  transform-origin: 100% var(--settle-y);
 }
 
 .content {
@@ -463,7 +469,9 @@ button {
   -webkit-touch-callout: none;
 }
 
-a.tile:active {
+/* `data-going`: a link stays down until its page is there, however long the server takes (routes/+layout.svelte). */
+a.tile:active,
+a.tile[data-going] {
   transform: scale(0.97);
   transition-duration: 0s;
 }
@@ -595,6 +603,7 @@ a.tile:active {
 
 @media (prefers-reduced-motion: reduce) {
   a.tile:active,
+  a.tile[data-going],
   a.tile:hover .pic {
     transform: none;
   }

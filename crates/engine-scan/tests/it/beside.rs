@@ -42,6 +42,8 @@ fn waiting(w: &World) -> Vec<Id> {
 }
 
 fn poster(w: &World, item: Id, path: &Path) {
+    // As the metadata job names it.
+    let tag = engine_meta::local::picture_tag(path, &std::fs::metadata(path).unwrap());
     ImageRepo::set(
         &w.store,
         ImageRow {
@@ -56,7 +58,7 @@ fn poster(w: &World, item: Id, path: &Path) {
             height: None,
             blurhash: None,
             dominant_rgb: None,
-            tag: "t".into(),
+            tag,
             fetched_at: 1,
         },
     )
@@ -120,6 +122,58 @@ fn a_poster_written_over_in_place_is_read_again() {
     std::fs::write(&p, b"new picture").unwrap();
     s.scan_paths(&[p]).unwrap();
     assert_eq!(waiting(&w), [w.only(ItemKind::Movie).id]);
+}
+
+/// Written over while nobody watched: neither an event nor the time of the folder tells of it.
+#[test]
+fn a_full_scan_finds_a_poster_that_was_written_over_in_place() {
+    let w = World::new(LibraryKind::Movies, 1);
+    let t = &w.roots[0];
+    let mut posters = Vec::new();
+    for (n, name) in ["Heat (1995)", "Alien (1979)"].iter().enumerate() {
+        t.file(&format!("{name}/{name}.mkv"), &vec![b'x'; n + 1]);
+        posters.push(t.file(&format!("{name}/poster.jpg"), b"old"));
+    }
+    let s = scanner(&w);
+    s.scan_library(w.lib.id).unwrap();
+    let film = |title: &str| {
+        let films = w.live(ItemKind::Movie);
+        films.into_iter().find(|m| m.title == title).unwrap()
+    };
+    for (title, p) in ["Heat", "Alien"].iter().zip(&posters) {
+        poster(&w, film(title).id, p);
+    }
+    fill(&w);
+    let before = (film("Heat"), film("Alien"));
+    s.scan_library(w.lib.id).unwrap();
+    assert!(waiting(&w).is_empty(), "nothing changed");
+    assert_eq!(
+        (film("Heat"), film("Alien")),
+        before,
+        "and nothing is written"
+    );
+
+    let folder = std::fs::metadata(posters[0].parent().unwrap()).unwrap();
+    std::fs::write(&posters[0], b"new picture").unwrap();
+    // Looking at size and time is enough: the picture need not even be readable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&posters[0], std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let now = std::fs::metadata(posters[0].parent().unwrap()).unwrap();
+    assert_eq!(now.modified().unwrap(), folder.modified().unwrap());
+    s.scan_library(w.lib.id).unwrap();
+    assert_eq!(waiting(&w), [before.0.id]);
+    assert_eq!(film("Alien"), before.1);
+
+    // The job was there and could not use it: not asked for at every scan.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let later = later.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let later = i64::try_from(later.as_millis()).unwrap();
+    MetaRepo::apply_meta(&w.store, before.0.id, MetaPatch::default(), later).unwrap();
+    s.scan_library(w.lib.id).unwrap();
+    assert!(waiting(&w).is_empty());
 }
 
 #[test]

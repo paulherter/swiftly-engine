@@ -8,7 +8,7 @@ use engine_ffmpeg::{OpenRequest, SegmentFile, SessionInfo, Waiter};
 use serde_json::Value;
 
 use crate::audio_out;
-use crate::conditions::{self, AudioFacts, Conditions, Reasons, VideoFacts};
+use crate::conditions::{self, AudioFacts, Conditions, Rate, Reasons, VideoFacts};
 use crate::library::SourceView;
 use crate::safefile::open_inside;
 use crate::{Core, Session};
@@ -57,11 +57,8 @@ pub fn plan_attrs(
         .iter()
         .find(|x| x.kind == Some(StreamKind::Video));
     let scaled = |max_height: Option<u32>| -> (Option<u32>, Option<u32>) {
-        match (
-            vs.and_then(|v| v.width),
-            vs.and_then(|v| v.height),
-            max_height,
-        ) {
+        let (w, h) = vs.map_or((None, None), StreamRow::upright);
+        match (w, h, max_height) {
             (Some(w), Some(h), Some(m)) if m > 0 && m < h => {
                 let nw = (u64::from(w) * u64::from(m) / u64::from(h)) as u32;
                 (Some(nw & !1), Some(m))
@@ -73,7 +70,7 @@ pub fn plan_attrs(
         VideoMode::H264 { max_height, .. } | VideoMode::Hevc { max_height, .. } => {
             scaled(*max_height)
         }
-        _ => scaled(None),
+        _ => (vs.and_then(|v| v.width), vs.and_then(|v| v.height)),
     };
     let v = match (video, vs) {
         _ if audio_only => None,
@@ -332,7 +329,11 @@ pub struct Facts {
     pub audio: Option<String>,
     pub audio_pos: u32,
     pub audio_index: Option<i32>,
+    /// What the file weighs: the probe's number, else size over duration.
     pub bitrate: Option<i64>,
+    /// Only for a file nobody knows the weight of: what such a file usually weighs at most. A limit
+    /// below it counts as exceeded. `None` (live TV): not judged.
+    pub typical: Option<i64>,
     /// Details of the first video stream, for `CodecProfiles` / `ContainerProfiles`.
     pub video_info: Option<VideoFacts>,
     /// Details of the chosen audio stream.
@@ -340,8 +341,18 @@ pub struct Facts {
 }
 
 pub fn facts(src: &SourceView, audio_index: Option<i32>) -> Facts {
+    let bits = |b: u64| i64::try_from(b).unwrap_or(i64::MAX);
+    let rate = conditions::rate_of(src);
+    let bitrate = rate.and_then(Rate::bps).map(bits);
+    let typical = match rate {
+        Some(Rate::Unknown { typical }) => Some(bits(typical)),
+        _ => None,
+    };
     let Some(info) = src.info.as_ref() else {
-        return Facts::default();
+        return Facts {
+            typical,
+            ..Facts::default()
+        };
     };
     let audios: Vec<_> = info
         .streams
@@ -370,7 +381,8 @@ pub fn facts(src: &SourceView, audio_index: Option<i32>) -> Facts {
             .map(|c| c.to_ascii_lowercase()),
         audio_pos: chosen.unwrap_or(0) as u32,
         audio_index: chosen.and_then(|i| audios.get(i)).map(|s| s.idx as i32),
-        bitrate: info.bitrate,
+        bitrate,
+        typical,
         video_info: info
             .streams
             .iter()
@@ -416,6 +428,24 @@ pub fn facts(src: &SourceView, audio_index: Option<i32>) -> Facts {
     }
 }
 
+/// The file weighs more than the app's limit, or counts as if it did ([`Facts::typical`]).
+fn too_heavy(f: &Facts, p: &ClientProfile) -> bool {
+    p.max_bitrate
+        .filter(|max| *max > 0)
+        .is_some_and(|max| f.bitrate.or(f.typical).is_some_and(|b| b > max))
+}
+
+/// Dolby Vision profile 5 has no base layer another screen can show: its picture is never converted.
+pub fn is_dv5(src: &SourceView) -> bool {
+    src.disc_parts.is_empty()
+        && src.info.as_ref().is_some_and(|i| {
+            i.streams
+                .iter()
+                .find(|s| s.kind == Some(StreamKind::Video))
+                .is_some_and(|v| v.dv_profile == Some(5))
+        })
+}
+
 fn any_of(want: &[String], have: Option<&str>) -> bool {
     want.is_empty() || have.is_some_and(|h| want.iter().any(|w| w == h))
 }
@@ -424,7 +454,7 @@ fn container_ok(want: &[String], have: &[String]) -> bool {
     want.is_empty() || have.iter().any(|h| want.contains(h))
 }
 
-const DEFAULT_VIDEO_BITRATE: i64 = 8_000_000;
+pub(crate) const DEFAULT_VIDEO_BITRATE: i64 = 8_000_000;
 
 /// The converted sound of a film: AAC within what the app's HLS entry (`t`), its codec profiles, its
 /// request and the line allow. An app that names no limit gets the channels of the file.
@@ -456,12 +486,16 @@ fn channel_limit(p: &ClientProfile, t: Option<&Entry>) -> Option<u8> {
     audio_out::tightest([asked, t.and_then(|t| t.max_channels)])
 }
 
+/// Less than this shows nothing worth watching. Low enough that picture and sound together stay
+/// within the smallest limits players offer (420 kbit/s in Jellyfin Web).
+const LEAST_VIDEO_BITRATE: i64 = 200_000;
+
 /// The picture's share of the app's total limit, next to sound of `sound` bit/s.
 fn video_share(p: &ClientProfile, sound: i64) -> u32 {
     let total = p
         .max_bitrate
         .map_or(DEFAULT_VIDEO_BITRATE, |max| max - sound);
-    total.clamp(500_000, 200_000_000) as u32
+    total.clamp(LEAST_VIDEO_BITRATE, 200_000_000) as u32
 }
 
 /// What a song that goes through as it is weighs at most when the file does not say.
@@ -515,7 +549,7 @@ fn decide_song(
     if p.direct_audio.is_empty() && p.trans_audio.is_empty() {
         return decide(f, p, user_may_transcode);
     }
-    let too_big = matches!((p.max_bitrate, f.bitrate), (Some(max), Some(b)) if b > max);
+    let too_big = too_heavy(f, p);
     let container = f.containers.first().map_or(ext, String::as_str);
     let mut least: Option<(u32, Reasons)> = None;
     for e in &p.direct_audio {
@@ -610,10 +644,7 @@ fn decide_song(
 /// `TranscodeReasons`. Failures that still allow copying the picture (audio, container, codec
 /// tag) give a remux or an audio-only conversion, anything else re-encodes the video.
 pub fn decide(f: &Facts, p: &ClientProfile, user_may_transcode: bool) -> Option<PlayDecision> {
-    let within = |b: Option<i64>| match (p.max_bitrate, b) {
-        (Some(max), Some(b)) => b <= max,
-        _ => true,
-    };
+    let heavy = too_heavy(f, p);
     let mk = |method, video, audio, reasons: Vec<&'static str>, max_bitrate| PlayDecision {
         method,
         video,
@@ -635,10 +666,10 @@ pub fn decide(f: &Facts, p: &ClientProfile, user_may_transcode: bool) -> Option<
         (Some(c), Some(a)) => p.cond.audio(c, container, a, true),
         _ => 0,
     };
-    let bitrate_reason = if within(f.bitrate) {
-        0
-    } else {
+    let bitrate_reason = if heavy {
         conditions::CONTAINER_BITRATE
+    } else {
+        0
     };
     let mut analysed: Vec<(u32, usize, Reasons)> = Vec::new();
     for (order, e) in p.direct.iter().enumerate() {
@@ -697,7 +728,7 @@ pub fn decide(f: &Facts, p: &ClientProfile, user_may_transcode: bool) -> Option<
         .any(|a| a.2 & !conditions::DIRECT_STREAM_REASONS == 0);
     let video_ok = dp_video_ok
         || (any_of(&t.video, f.video.as_deref())
-            && within(f.bitrate)
+            && !heavy
             && video_cond(t_container) & !conditions::DIRECT_STREAM_REASONS == 0);
     // Sound with more channels than the app takes in its stream is not copied into it.
     let fits = f
@@ -752,6 +783,221 @@ pub fn decide(f: &Facts, p: &ClientProfile, user_may_transcode: bool) -> Option<
     })
 }
 
+/// What the server and the person allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// ffmpeg is there.
+    pub transcoder: bool,
+    /// The master switch: pictures may be converted.
+    pub switch: bool,
+    /// The person may convert.
+    pub right: bool,
+}
+
+/// The answer for one source of `PlaybackInfo` and why it is this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    /// `None`: nothing here works for the client.
+    pub decision: Option<PlayDecision>,
+    /// Stable words, never empty: what the client cannot play as it is, and for a limit or a
+    /// conversion that is not kept, what stands in the way. A file that simply plays says
+    /// `fits_limit` or `no_limit`.
+    pub why: Vec<&'static str>,
+}
+
+/// The word of [`Verdict::why`] for a `TranscodeReason` of Jellyfin: the Swiftly API's word where
+/// it has one.
+fn why_word(jellyfin: &str) -> &'static str {
+    match jellyfin {
+        "ContainerNotSupported" => "container_unsupported",
+        "VideoCodecNotSupported" => "video_codec_unsupported",
+        "AudioCodecNotSupported" => "audio_codec_unsupported",
+        "SubtitleCodecNotSupported" => "subtitle_burn_in",
+        "VideoResolutionNotSupported" => "resolution_too_high",
+        "VideoRangeTypeNotSupported" => "hdr_unsupported",
+        "ContainerBitrateExceedsLimit" | "VideoBitrateNotSupported" => "bitrate_too_high",
+        "SecondaryAudioNotSupported" => "audio_track_selected",
+        w if w.starts_with("Audio") => "audio_format_unsupported",
+        _ => "video_format_unsupported",
+    }
+}
+
+/// The method by the client's profile alone. `guess`: a file of unknown weight counts as what such
+/// files usually weigh.
+fn decide_by_profile(
+    src: &SourceView,
+    p: &ClientProfile,
+    right: bool,
+    guess: bool,
+) -> Option<PlayDecision> {
+    let of = |i| {
+        let f = facts(src, i);
+        Facts {
+            typical: f.typical.filter(|_| guess),
+            ..f
+        }
+    };
+    if src.file.kind == FileKind::Audio {
+        let ext = src.file.name.rsplit_once('.').map_or("", |(_, e)| e);
+        return decide_song(&of(p.audio_index), &ext.to_ascii_lowercase(), p, right);
+    }
+    // The person's track, unless only the file's default can reach this client.
+    src.wished_audio()
+        .filter(|_| src.asked_audio(p.audio_index).is_none())
+        .and_then(|i| decide(&of(i32::try_from(i).ok()), p, right))
+        .or_else(|| decide(&of(p.audio_index), p, right))
+}
+
+/// The method for one source of `PlaybackInfo`. Without a device profile (or without a transcoder)
+/// the answer is Direct Play.
+fn decide_source(
+    src: &SourceView,
+    profile: Option<&ClientProfile>,
+    rules: Rules,
+) -> Option<PlayDecision> {
+    match profile {
+        // A DVD folder never plays as it is (several VOBs): always a converted stream, or
+        // no answer when conversion is off (the play call then says why).
+        _ if !src.disc_parts.is_empty() => {
+            let allowed = rules.transcoder
+                && rules.switch
+                && rules.right
+                && profile.is_none_or(|p| p.allow_transcoding != Some(false));
+            let audio_index = src
+                .asked_audio(profile.and_then(|p| p.audio_index))
+                .or_else(|| src.wished_audio())
+                .and_then(|i| i32::try_from(i).ok());
+            // An app that says nothing about itself: stereo.
+            let plain = ClientProfile {
+                max_audio_channels: Some(i32::from(audio_out::UNSAID_CHANNELS)),
+                ..ClientProfile::default()
+            };
+            let p = profile.unwrap_or(&plain);
+            let sound = sound_of(&facts(src, audio_index), p, p.trans.first());
+            allowed.then(|| PlayDecision {
+                method: PlayMethod::Transcode,
+                video: Vid::H264,
+                audio: Aud::Aac,
+                audio_index,
+                max_bitrate: Some(video_share(p, sound.bitrate.into())),
+                sound: Some(sound),
+                song: None,
+                reasons: vec!["ContainerNotSupported"],
+            })
+        }
+        Some(p) if rules.transcoder => {
+            // Master switch off: a video re-encode is never offered (no TranscodingUrl; the client
+            // gets NoCompatibleStream), and neither is one that would only come out in wrong
+            // colors. Remux and audio-only AAC stay, and so does a music file, which has no picture
+            // to encode.
+            let picture = rules.switch && !is_dv5(src);
+            let best = |guess| {
+                decide_by_profile(src, p, rules.right, guess)
+                    .filter(|d| picture || d.video == Vid::Copy || src.file.kind == FileKind::Audio)
+            };
+            // A mere guess about the weight refuses nothing: when the file cannot be converted, it
+            // plays as it would without the guess.
+            best(true).or_else(|| best(false))
+        }
+        _ => Some(PlayDecision {
+            method: PlayMethod::DirectPlay,
+            video: Vid::Copy,
+            audio: Aud::Copy,
+            audio_index: None,
+            max_bitrate: None,
+            sound: None,
+            song: None,
+            reasons: vec![],
+        }),
+    }
+}
+
+/// [`decide_source`] with its reasons. `limit`: the client's limit after every cap, also for a client
+/// without a profile.
+pub(crate) fn judge(
+    src: &SourceView,
+    profile: Option<&ClientProfile>,
+    limit: Option<i64>,
+    rules: Rules,
+) -> Verdict {
+    let decision = decide_source(src, profile, rules);
+    let limit = profile
+        .and_then(|p| p.max_bitrate)
+        .or(limit)
+        .and_then(|l| u64::try_from(l).ok())
+        .filter(|l| *l > 0);
+    let heavy = limit
+        .and_then(|l| conditions::rate_of(src).filter(|r| r.over(l)))
+        .map(|r| match r.bps() {
+            Some(_) => "bitrate_too_high",
+            None => "bitrate_unknown",
+        });
+    let disc = !src.disc_parts.is_empty();
+    // What the client would get if everything were allowed: what is missing from it names what
+    // stands in the way.
+    let ideal = profile.filter(|_| !disc).map(|p| {
+        let open = ClientProfile {
+            allow_transcoding: None,
+            ..p.clone()
+        };
+        decide_by_profile(src, &open, true, true)
+    });
+    let mut why: Vec<&'static str> = Vec::new();
+    let mut add = |w: &'static str| {
+        if !why.contains(&w) {
+            why.push(w);
+        }
+    };
+    let (reasons, kept, picture) = match (&ideal, &decision) {
+        (Some(Some(i)), d) => (
+            i.reasons.clone(),
+            d.as_ref()
+                .is_some_and(|d| (d.method, d.video) == (i.method, i.video)),
+            i.video != Vid::Copy && src.file.kind != FileKind::Audio,
+        ),
+        (Some(None), _) => (vec![], false, false),
+        (None, d) if disc => (vec!["ContainerNotSupported"], d.is_some(), true),
+        (None, _) => (vec![], heavy.is_none(), true),
+    };
+    for r in &reasons {
+        match (why_word(r), heavy) {
+            ("bitrate_too_high", Some(w)) => add(w),
+            (w, _) => add(w),
+        }
+    }
+    if !kept {
+        heavy.into_iter().for_each(&mut add);
+        if ideal == Some(None) {
+            add("app_takes_no_stream");
+        }
+        if !rules.transcoder {
+            add("no_transcoder");
+        }
+        if !rules.right {
+            add("transcoding_not_allowed");
+        }
+        match profile {
+            None if !disc => add("no_device_profile"),
+            Some(p) if p.allow_transcoding == Some(false) => add("app_refuses_transcoding"),
+            _ => {}
+        }
+        if picture && !rules.switch {
+            add("transcoding_off");
+        }
+        if picture && is_dv5(src) {
+            add("dolby_vision_unconvertible");
+        }
+    }
+    if why.is_empty() {
+        why.push(if limit.is_some() {
+            "fits_limit"
+        } else {
+            "no_limit"
+        });
+    }
+    Verdict { decision, why }
+}
+
 /// A transcode request, already typed by the adapter (no free text).
 #[derive(Debug, Clone, Default)]
 pub struct TranscodeReq {
@@ -775,6 +1021,22 @@ pub struct TranscodeReq {
     pub burn_text: bool,
     /// Where the player will begin, in ms, when it says so: ffmpeg starts there at once.
     pub start_ms: Option<u32>,
+    /// The quality of a master with several, see `OpenRequest::level`.
+    pub level: Option<u32>,
+}
+
+impl Verdict {
+    /// The word for the admin's list ([`crate::tcswitch::method`]).
+    pub fn method_word(&self) -> &'static str {
+        use crate::tcswitch::method;
+        match &self.decision {
+            None => method::REFUSED,
+            Some(d) if d.method == PlayMethod::DirectPlay => method::ORIGINAL,
+            Some(d) if d.video != Vid::Copy => method::PICTURE_CONVERTED,
+            Some(d) if d.audio != Aud::Copy => method::SOUND_CONVERTED,
+            Some(_) => method::REPACKED,
+        }
+    }
 }
 
 impl Core {
@@ -798,78 +1060,23 @@ impl Core {
     }
 
     /// The method per source for `PlaybackInfo`. Without a device profile (or without a
-    /// transcoder) the answer is Direct Play, as before.
+    /// transcoder) the answer is Direct Play, as before. `limit`: what the client may get at most,
+    /// also when it sent no profile.
     pub fn decide_play(
         &self,
         s: &Session,
         sources: &[SourceView],
         profile: Option<&ClientProfile>,
-    ) -> Vec<Option<PlayDecision>> {
-        let video_ok = self.transcoding_enabled();
+        limit: Option<i64>,
+    ) -> Vec<Verdict> {
+        let rules = Rules {
+            transcoder: self.transcoding_available(),
+            switch: self.transcoding_enabled(),
+            right: s.user.policy.enable_transcoding,
+        };
         sources
             .iter()
-            .map(|src| match profile {
-                // A DVD folder never plays as it is (several VOBs): always a converted stream, or
-                // no answer when conversion is off (the play call then says why).
-                _ if !src.disc_parts.is_empty() => {
-                    let allowed = self.transcoding_available()
-                        && video_ok
-                        && s.user.policy.enable_transcoding
-                        && profile.is_none_or(|p| p.allow_transcoding != Some(false));
-                    let audio_index = src
-                        .asked_audio(profile.and_then(|p| p.audio_index))
-                        .or_else(|| src.wished_audio())
-                        .and_then(|i| i32::try_from(i).ok());
-                    // An app that says nothing about itself: stereo.
-                    let plain = ClientProfile {
-                        max_audio_channels: Some(i32::from(audio_out::UNSAID_CHANNELS)),
-                        ..ClientProfile::default()
-                    };
-                    let p = profile.unwrap_or(&plain);
-                    let sound = sound_of(&facts(src, audio_index), p, p.trans.first());
-                    allowed.then(|| PlayDecision {
-                        method: PlayMethod::Transcode,
-                        video: Vid::H264,
-                        audio: Aud::Aac,
-                        audio_index,
-                        max_bitrate: Some(video_share(p, sound.bitrate.into())),
-                        sound: Some(sound),
-                        song: None,
-                        reasons: vec!["ContainerNotSupported"],
-                    })
-                }
-                Some(p) if self.transcoding_available() && src.file.kind == FileKind::Audio => {
-                    let ext = src.file.name.rsplit_once('.').map_or("", |(_, e)| e);
-                    decide_song(
-                        &facts(src, p.audio_index),
-                        &ext.to_ascii_lowercase(),
-                        p,
-                        s.user.policy.enable_transcoding,
-                    )
-                }
-                Some(p) if self.transcoding_available() => {
-                    let with = |i| decide(&facts(src, i), p, s.user.policy.enable_transcoding);
-                    // The person's track, unless only the file's default can reach this client.
-                    src.wished_audio()
-                        .filter(|_| src.asked_audio(p.audio_index).is_none())
-                        .and_then(|i| with(i32::try_from(i).ok()))
-                        .or_else(|| with(p.audio_index))
-                }
-                // Master switch off: a video re-encode is never offered (no TranscodingUrl; the
-                // client gets NoCompatibleStream). Remux and audio-only AAC stay, and so does a
-                // music file, which has no picture to encode.
-                .filter(|d| video_ok || d.video == Vid::Copy || src.file.kind == FileKind::Audio),
-                _ => Some(PlayDecision {
-                    method: PlayMethod::DirectPlay,
-                    video: Vid::Copy,
-                    audio: Aud::Copy,
-                    audio_index: None,
-                    max_bitrate: None,
-                    sound: None,
-                    song: None,
-                    reasons: vec![],
-                }),
-            })
+            .map(|src| judge(src, profile, limit, rules))
             .collect()
     }
 
@@ -963,6 +1170,22 @@ impl Core {
 
     /// `begin`: ffmpeg starts at `start_ms` at once.
     fn transcode_open_with(
+        &self,
+        s: &Session,
+        item: Id,
+        r: &TranscodeReq,
+        begin: bool,
+    ) -> Result<(SessionInfo, engine_ffmpeg::codecs::MasterAttrs)> {
+        let opened = self.open_session(s, item, r, begin);
+        match &opened {
+            Ok(_) => self.note_slot(s, &r.play_session, true),
+            Err(EngineError::Busy { .. }) => self.note_slot(s, &r.play_session, false),
+            Err(_) => {}
+        }
+        opened
+    }
+
+    fn open_session(
         &self,
         s: &Session,
         item: Id,
@@ -1093,18 +1316,24 @@ impl Core {
                 Aud::Aac
             },
         );
+        let max_bitrate = r.max_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE as u32);
+        // As large as the bit rate is good for, never larger than the file.
+        let max_height = match vstream.map(StreamRow::upright) {
+            Some((w, Some(h))) => crate::fit::height_for(max_bitrate, w, Some(h), r.max_height),
+            _ => r.max_height,
+        };
         let video_mode = match video {
             _ if audio_only => VideoMode::None,
             Vid::Copy => VideoMode::Copy {
                 hevc: f.video.as_deref() == Some("hevc"),
             },
             Vid::H264 => VideoMode::H264 {
-                max_bitrate: r.max_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE as u32),
-                max_height: r.max_height,
+                max_bitrate,
+                max_height,
             },
             Vid::Hevc => VideoMode::Hevc {
-                max_bitrate: r.max_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE as u32),
-                max_height: r.max_height,
+                max_bitrate,
+                max_height,
                 ten_bit: hevc.unwrap_or(false),
             },
         };
@@ -1179,6 +1408,7 @@ impl Core {
             None
         };
         let req = OpenRequest {
+            level: r.level,
             disc: disc_input,
             session_id: r.play_session.clone(),
             user: s.user.id.to_string(),
@@ -1211,8 +1441,8 @@ impl Core {
             },
         };
         let info = match r.start_ms {
-            Some(ms) if begin => t.open_at(req, f64::from(ms) / 1000.0)?,
-            Some(ms) => t.reopen_at(req, f64::from(ms) / 1000.0)?,
+            at if !begin => t.reopen(req, at.map(|ms| f64::from(ms) / 1000.0))?,
+            Some(ms) => t.open_at(req, f64::from(ms) / 1000.0)?,
             None => t.open(req)?,
         };
         Ok((info, attrs))
@@ -1226,10 +1456,11 @@ impl Core {
         item: Id,
         play_session: &str,
         index: i64,
+        level: Option<u32>,
     ) -> Result<Waiter> {
         self.visible_film(s, item)?;
         self.transcoder()?
-            .begin(play_session, &s.user.id.to_string(), index)
+            .begin_level(play_session, &s.user.id.to_string(), index, level)
     }
 
     /// One non-blocking step of a waiting segment request.
@@ -1257,6 +1488,15 @@ impl Core {
         if let Some(t) = self.inner.transcoder.as_ref() {
             t.ping(play_session, &s.user.id.to_string());
         }
+    }
+
+    /// The player itself says that it is done with this stream: a late request for a part does not
+    /// bring it back.
+    pub fn transcode_sign_off(&self, s: &Session, play_session: &str) -> bool {
+        self.inner
+            .transcoder
+            .as_ref()
+            .is_some_and(|t| t.end_session_of_player(play_session, &s.user.id.to_string()))
     }
 
     pub fn transcode_stop(&self, s: &Session, play_session: &str) -> bool {
@@ -1327,6 +1567,27 @@ mod tests {
             streams: vec![v, a, aac],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_phone_clip_is_measured_upright() {
+        let mut info = hevc_pq_file();
+        info.streams[0].rotation = Some(90);
+        let (w, h) = info.streams[0].upright();
+        assert_eq!((w, h), (Some(1080), Some(1920)));
+        let small = crate::fit::height_for(3_700_000, w, h, None);
+        assert_eq!(small, Some(1280), "720 x 1280, not 404 x 720");
+        let m = plan_attrs(
+            Some(&info),
+            &VideoMode::H264 {
+                max_bitrate: 3_700_000,
+                max_height: small,
+            },
+            &AudioMode::Copy,
+            None,
+            false,
+        );
+        assert!(m.suffix().contains("RESOLUTION=720x1280"), "{}", m.suffix());
     }
 
     #[test]
@@ -1499,8 +1760,13 @@ mod tests {
         );
         assert_eq!(
             app(json!({"MaxStreamingBitrate": 600_000})),
-            (6, 128_000, Some(500_000))
+            (6, 128_000, Some(472_000))
         );
+        // Picture and sound together keep even a small limit.
+        for limit in [420_000, 600_000, 720_000, 1_000_000, 1_500_000, 4_000_000] {
+            let (_, sound, picture) = app(json!({"MaxStreamingBitrate": limit}));
+            assert_eq!(sound + picture.expect("a limit"), limit);
+        }
         let aac = json!([{"Type": "VideoAudio", "Codec": "aac", "Conditions": [
             {"Condition": "LessThanEqual", "Property": "AudioChannels", "Value": "2"},
             {"Condition": "LessThanEqual", "Property": "AudioBitrate", "Value": "160000"}]}]);

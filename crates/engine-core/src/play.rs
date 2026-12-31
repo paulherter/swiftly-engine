@@ -305,11 +305,14 @@ impl Core {
     ) -> Result<()> {
         let row = self.visible_row(s, report.item)?;
         // A progress report is the client's ping: it keeps its transcode alive while no
-        // segment is requested (paused, buffer full). Both the v1 and the Jellyfin path come here.
-        if report.kind != ProgressKind::Stop
-            && let Some(id) = extra.play_session_id.as_deref()
-        {
-            self.transcode_ping(s, id);
+        // segment is requested (paused, buffer full). The end of the playback frees its place at once,
+        // not half a minute later. Both the v1 and the Jellyfin path come here.
+        if let Some(id) = extra.play_session_id.as_deref() {
+            if report.kind == ProgressKind::Stop {
+                self.transcode_stop(s, id);
+            } else {
+                self.transcode_ping(s, id);
+            }
         }
         let now = self.now();
         let mut completed = false;

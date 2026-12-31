@@ -36,7 +36,7 @@ export interface TopArtist { mbid: string; name: string; listenCount: number; in
 export interface TopArtists { title: string; available: boolean; items: TopArtist[] }
 
 export type MusicRequestKind = 'artist' | 'album' | 'track';
-export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; /** how far the download of an album is, under the name films use (`withProgress`) */ progress?: number; approvedBy?: string; error?: string; /** why nothing comes; unknown codes are ignored */ errorCode?: string; createdAt: number; updatedAt: number }
+export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; /** of an album, once it is known: `Album`, `EP`, `Single` */ primaryType?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; /** how far the download of an album is, under the name films use (`withProgress`) */ progress?: number; approvedBy?: string; error?: string; /** why nothing comes; unknown codes are ignored */ errorCode?: string; createdAt: number; updatedAt: number }
 export interface MusicRights { perm: number; request: boolean; autoApprove: boolean; manage: boolean; view: boolean; quotaAlbums?: number | null; quotaDays?: number; quotaInherit?: boolean }
 export interface MbArtist { mbid: string; name: string; disambiguation?: string; country?: string }
 export interface MbAlbum { mbid: string; title: string; artist?: string; artistMbid?: string; primaryType?: string; /** `Live`, `Compilation`, `Soundtrack`, ...; missing for a plain studio release */ secondaryTypes?: string[]; year?: number; /** the whole day, where it is known; may lie ahead */ releaseDate?: string; coverUrl: string }
@@ -47,8 +47,8 @@ export interface RequestRef { id?: string; state: RequestStateName }
 export interface OutAlbum extends MbAlbum { inLibrary: boolean; requested?: RequestRef | null; libraryAlbumId?: string }
 export interface OutArtist extends MbArtist { inLibrary: boolean; requested?: RequestRef | null; libraryArtistId?: string }
 export interface OutAlbumPage { album: OutAlbum; tracks: { disc: number; number: number; title: string; durationMs?: number | null }[]; inLibrary: boolean; request?: RequestRef | null }
-/** `partial`: only the best known albums, the source that knows all of them did not answer. */
-export interface OutArtistPage { artist: OutArtist; albums: OutAlbum[]; partial?: boolean }
+/** `partial`: only some of the albums. `retryAfterSecs`: ask again then, the rest is on its way. */
+export interface OutArtistPage { artist: OutArtist; albums: OutAlbum[]; partial?: boolean; retryAfterSecs?: number }
 export interface OutSearch { artists: OutArtist[]; albums: OutAlbum[] }
 
 /** Somebody on a song that is not here: `libraryArtistId` leads to their page here, `mbid` to the one outside. */

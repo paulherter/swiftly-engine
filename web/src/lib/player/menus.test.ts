@@ -3,7 +3,7 @@ import { buildPage, speedLabel, type MenuInput } from './menus';
 
 const tr = (s: string) => s;
 const base = (over: Partial<MenuInput> = {}): MenuInput => ({
-  tab: 'subs', speed: 1, sleep: 0, fill: false, subSize: 'normal', subLook: { colour: 'white', background: true, position: 'bottom' }, subs: [], audios: [], chapters: [], sideOffer: null, versions: [], levels: [], autoLevel: null, qualityValue: 'Direct Play', decimal: ',', ...over
+  tab: 'subs', speed: 1, sleep: 0, fill: false, subSize: 'normal', subLook: { colour: 'white', background: true, position: 'bottom' }, subs: [], audios: [], chapters: [], sideOffer: null, versions: [], levels: [], autoLevel: null, steps: [{ id: 'limit:0', label: 'Original', detail: 'Direct Play', on: true }], qualityValue: 'Original', decimal: ',', ...over
 });
 
 describe('player menus', () => {
@@ -44,8 +44,10 @@ describe('player menus', () => {
     for (const l of ['subsize', 'subcolour', 'subbg', 'subpos'] as const) expect(buildPage(l, base(), tr).back).toBe('look');
     expect(buildPage('look', base(), tr).back).toBe('tracks');
   });
-  it('quality is one chosen row when no ladder runs', () => {
-    expect(buildPage('quality', base(), tr).rows).toEqual([{ kind: 'check', id: 'q:-1', label: 'Direct Play', on: true }]);
+  it('quality lists the original and the steps when no ladder runs', () => {
+    expect(buildPage('quality', base(), tr).rows).toMatchObject([{ kind: 'check', id: 'limit:0', label: 'Original', detail: 'Direct Play', on: true }]);
+    const steps = [{ id: 'limit:0', label: 'Original', on: false }, { id: 'limit:8000', label: '8 Mbps', on: true }];
+    expect(buildPage('quality', base({ steps }), tr).rows).toMatchObject(steps);
   });
   it('the subtitle size marks the chosen one', () => {
     const p = buildPage('subsize', base({ subSize: 'small' }), tr);

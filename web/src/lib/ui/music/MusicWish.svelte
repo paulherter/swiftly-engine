@@ -6,10 +6,11 @@
   import { errorText } from '../../api/error-text';
   import type { MusicRequest } from '../../api/music';
   import { settle, loading, type Load } from '../../state/load';
+  import { releaseType } from '../../music-rules';
   import { musicFlag } from '../../state/music.svelte';
   import { followMusic, put } from '../../state/music-live';
   import { session } from '../../state/session.svelte';
-  import { askedWord, foundNone, maySearchAgain, mayTakeBack, sureToTakeBack, takeBackWord } from '../../music-asked';
+  import { askedWord, maySearchAgain, mayTakeBack, sureToTakeBack, takeBackWord, whyNot } from '../../music-asked';
     import { t } from '../../i18n';
   import { serverEn } from '../../i18n/said';
   import '../wish.css';
@@ -129,7 +130,7 @@
   const who = $derived({ id: session.user?.id, manage: rights?.manage });
   /** The own way out; for what somebody else waits for there is "Ablehnen". */
   const mayLeave = (r: MusicRequest) => mayTakeBack(r, who) && !(r.state === 'pending' && r.userId !== who.id);
-  const kindName = (k: string) => (k === 'artist' ? t('Künstler') : k === 'album' ? t('Album') : t('Titel'));
+  const kindName = (r: MusicRequest) => (r.kind === 'artist' ? t('Künstler') : r.kind === 'album' ? releaseType(r.primaryType) || t('Album') : t('Titel'));
 </script>
 
 {#snippet rows(list: MusicRequest[])}
@@ -142,7 +143,7 @@
         <span class="s-art s-c" class:s-rnd={r.kind === 'artist'}><Cover url={picture ? engineUrl(picture) : undefined} name={r.title} person={r.kind === 'artist'} /></span>
         <div class="wtx">
           <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-          <svelte:element this={to ? 'a' : 'span'} class="wto" href={to}><b>{r.title}</b><span class="wsub">{[kindName(r.kind), r.artist, r.userId === session.user?.id ? '' : r.userName].filter(Boolean).join(' · ')}</span></svelte:element>{#if r.state === 'declined' && r.error}<span class="wsub">{t('Grund: {reason}', { reason: r.error })}</span>{:else if r.errorCode === 'nobody_has_it'}<span class="wsub">{foundNone(r) ? t('Gerade bietet das niemand an. Der Server sucht weiter.') : t('Gerade bietet das niemand an.')}</span>{:else if r.state === 'failed' && r.error && r.error in serverEn}<span class="wsub">{t(r.error)}</span>{/if}</div>
+          <svelte:element this={to ? 'a' : 'span'} class="wto" href={to}><b>{r.title}</b><span class="wsub">{[kindName(r), r.artist, r.userId === session.user?.id ? '' : r.userName].filter(Boolean).join(' · ')}</span></svelte:element>{#if r.state === 'declined' && r.error}<span class="wsub">{t('Grund: {reason}', { reason: r.error })}</span>{:else if whyNot(r)}<span class="wsub">{whyNot(r)}</span>{:else if r.state === 'failed' && r.error && r.error in serverEn}<span class="wsub">{t(r.error)}</span>{/if}</div>
         <span class="wstate {st.tone}">{st.text}</span>
         {#if (r.state === 'pending' && who.manage) || maySearchAgain(r, who) || mayLeave(r)}<div class="wacts">
           {#if r.state === 'pending' && who.manage}

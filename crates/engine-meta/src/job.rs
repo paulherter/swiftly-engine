@@ -668,16 +668,7 @@ impl<T: HttpTransport> MetaJob<T> {
         if !md.is_file() {
             return Err(EngineError::NotFound);
         }
-        let mtime = md
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        let mut h = blake3::Hasher::new();
-        h.update(path.as_os_str().as_encoded_bytes());
-        h.update(&mtime.to_le_bytes());
-        h.update(&md.len().to_le_bytes());
-        let tag: String = h.finalize().to_hex().chars().take(16).collect();
+        let tag = crate::local::picture_tag(path, &md);
         let path_s = path.to_string_lossy().into_owned();
         let existing = self.env.images.list(owner, owner_id)?;
         if existing

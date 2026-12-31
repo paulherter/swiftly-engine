@@ -129,6 +129,8 @@ struct World {
     together: Option<std::sync::Arc<tokio::sync::Barrier>>,
     /// What it finds in a search by hand.
     releases: Vec<Value>,
+    /// For which film, or for which season of a show, that was asked.
+    searched_by_hand: Vec<String>,
     /// A cancelled download stays in the queue.
     clings: bool,
     /// The folders it keeps its titles in; `None`: the ones they lie in.
@@ -473,7 +475,11 @@ impl World {
             }
             (Method::Get, "command", _) => (200, json!(self.commands)),
             (Method::Get, "release", _) => {
-                assert!(q["movieId"].parse::<i64>().is_ok());
+                let of = match q.get("movieId") {
+                    Some(film) => format!("film {film}"),
+                    None => format!("show {} season {}", q["seriesId"], q["seasonNumber"]),
+                };
+                self.searched_by_hand.push(of);
                 (200, json!(self.releases))
             }
             (Method::Get, "extrafile", _) => match &self.extras {
@@ -2105,6 +2111,124 @@ async fn the_reason_radarr_took_nothing_stands_on_the_request() {
         assert_eq!(r.get(q.id).error.as_deref(), Some(want.as_str()));
         assert_eq!(asked(), 2);
     }
+}
+
+/// Sonarr with ten episodes of season 1, and what it says of season 5: files, and episodes that are out.
+fn fifth(r: &Rig, files: u64, out: u64) {
+    let season = |n: u32, files: u64, out: u64| json!({"seasonNumber": n, "monitored": true, "statistics": {"episodeFileCount": files, "episodeCount": out}});
+    r.world.lock().unwrap().entry = Some(json!({
+        "statistics": {"episodeFileCount": 10 + files, "episodeCount": 10 + out},
+        "seasons": [season(1, 10, 10), season(5, files, out)],
+    }));
+}
+
+// Seen with "The Lincoln Lawyer": the other seasons are there, and nobody said that nothing was found for the one asked for.
+#[tokio::test]
+async fn a_season_that_found_nothing_says_so_and_why_whatever_the_others_have() {
+    let no = |why: Value| json!({"title": "x", "rejected": true, "rejections": why});
+    let cases = [
+        (
+            vec![
+                no(json!(["Unknown Series"])),
+                no(json!(["Wrong season"])),
+                no(json!(["Episode wasn't requested: 1x01"])),
+                no(json!(["Unable to parse episodes from release name"])),
+                no(json!([
+                    "WEBDL-480p is not wanted in profile",
+                    "Not enough seeders: 0"
+                ])),
+                no(json!([{"reason": "German is wanted, but found English", "type": "permanent"}])),
+            ],
+            Some("Sonarr sagt: German is wanted, but found English"),
+        ),
+        (
+            vec![json!({"title": "y", "rejected": false, "rejections": []})],
+            Some("Bei der Suche von Hand zeigt Sonarr aber etwas an."),
+        ),
+        (vec![no(json!(["Wrong season"]))], None),
+        (vec![], None),
+    ];
+    for (found, why) in cases {
+        let r = rig();
+        let q = r.show(&[(5, 10)]);
+        r.round().await;
+        fifth(&r, 0, 10);
+        r.world.lock().unwrap().releases = found;
+        r.later(120_000);
+        r.svc.poll_queue().await.unwrap();
+        assert_eq!(r.get(q.id).error.as_deref(), Some(NOTHING));
+        let want = why.map_or(NOTHING.to_owned(), |w| format!("{NOTHING} {w}"));
+        for _ in 0..3 {
+            r.svc.poll_queue().await.unwrap();
+            assert_eq!(r.get(q.id).error.as_deref(), Some(want.as_str()));
+            r.later(600_000);
+        }
+        let asked = r.world.lock().unwrap().searched_by_hand.clone();
+        assert_eq!(asked, ["show 1 season 5"], "once, and only that season");
+    }
+}
+
+#[tokio::test]
+async fn a_season_that_is_not_out_or_has_come_found_nothing_to_complain_about() {
+    // Not out yet, for much longer than a download may take; there already, only the library is late.
+    for (files, out) in [(0, 0), (10, 10)] {
+        let r = rig();
+        let q = r.show(&[(5, 10)]);
+        r.round().await;
+        fifth(&r, files, out);
+        for _ in 0..4 {
+            r.later(3 * 86_400_000);
+            r.svc.poll_queue().await.unwrap();
+            let now = r.get(q.id);
+            assert_eq!(
+                (now.state, now.error),
+                (RequestState::Processing, None),
+                "{files} of {out}"
+            );
+        }
+        assert!(r.world.lock().unwrap().searched_by_hand.is_empty());
+    }
+}
+
+// A week without a download: it is given up, although another season of the show has files.
+#[tokio::test]
+async fn a_season_without_a_download_is_given_up_whatever_the_others_have() {
+    let r = rig();
+    let q = r.show(&[(5, 10)]);
+    r.round().await;
+    fifth(&r, 0, 10);
+    r.svc.poll_queue().await.unwrap();
+    r.later(8 * 86_400_000);
+    r.svc.poll_queue().await.unwrap();
+    let now = r.get(q.id);
+    assert_eq!(
+        (now.state, now.error.as_deref()),
+        (RequestState::Failed, Some("Kein Download gefunden."))
+    );
+}
+
+// The film ran in the cinema long ago, and Radarr waits for the disc: that is what the request says.
+#[tokio::test]
+async fn a_film_radarr_holds_back_is_not_out_yet() {
+    let r = rig();
+    let q = r.film(603);
+    r.round().await;
+    out_now(&r, false);
+    let ahead = || r.svc.ahead(&[r.get(q.id)]).remove(0).whole.map(|n| n.on);
+    assert_eq!(ahead(), None);
+    let id = r.get(q.id).arr_id.unwrap();
+    r.world.lock().unwrap().movies.get_mut(&id).unwrap()["digitalRelease"] =
+        json!("2027-02-02T00:00:00Z");
+    r.later(120_000);
+    r.svc.poll_queue().await.unwrap();
+    assert_eq!(ahead(), Some(Some("2027-02-02".into())));
+    assert_eq!(r.get(q.id).error, None);
+    // It is out: Radarr looks for it, and the request says what comes of that.
+    out_now(&r, true);
+    r.later(600_000);
+    r.svc.poll_queue().await.unwrap();
+    assert_eq!(ahead(), None);
+    assert_eq!(r.get(q.id).error.as_deref(), Some(NOTHING));
 }
 
 // ---- deleting with files: only what is surely the title ----

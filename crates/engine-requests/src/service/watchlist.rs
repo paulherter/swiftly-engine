@@ -279,11 +279,7 @@ impl Requests {
                 .active(w.kind, w.tmdb_id, false)?
                 .into_iter()
                 .next()
-                .map(|r| RequestRef {
-                    id: (r.user_id == a.id).then(|| r.id.to_string()),
-                    state: r.state,
-                    own: r.user_id == a.id,
-                });
+                .map(|r| self.request_ref(a, r, false));
             out.push(WatchView {
                 kind: w.kind,
                 tmdb_id: w.tmdb_id,

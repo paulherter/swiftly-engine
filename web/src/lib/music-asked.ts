@@ -2,7 +2,7 @@
 import type { MusicRequest, RequestRef } from './api/music';
 import { t } from './i18n';
 import { ask } from './parts/ask';
-import { type Mark, markOf, type Tone } from './requests';
+import { type Mark, markOf, NOTHING_FOUND, sendNote, type Tone } from './requests';
 
 /** What a page knows of a request; only its own list knows more than the state. */
 export type Asked = Pick<RequestRef, 'state'> & Partial<Pick<MusicRequest, 'progress' | 'errorCode'>>;
@@ -27,6 +27,17 @@ export function askedWord(r: Asked): { text: string; tone: Tone } {
     case 'failed':
       return { text: t('Fehlgeschlagen'), tone: 'bad' };
   }
+}
+
+const TOOK_ANOTHER = 'Lidarr hat eine andere Fassung einsortiert.';
+/** Why nothing comes, for the line under the title. A file that was not the song says which kind it was (engine-requests, `song.rs`). */
+export function whyNot(r: Asked & Partial<Pick<MusicRequest, 'error'>>): string {
+  const e = r.error ?? '';
+  // Lidarr has a file for it now and looks for no other one.
+  if (r.state === 'processing' && e === `${NOTHING_FOUND} ${TOOK_ANOTHER}`) return t(TOOK_ANOTHER);
+  if (r.state === 'processing' && e.startsWith(`${NOTHING_FOUND} `)) return `${t(e.slice(NOTHING_FOUND.length + 1))} ${t('Der Server sucht weiter.')}`;
+  if (r.errorCode === 'nobody_has_it') return foundNone(r) ? t('Gerade bietet das niemand an. Der Server sucht weiter.') : t('Gerade bietet das niemand an.');
+  return e.startsWith('Der Download hakt') ? sendNote(e) : '';
 }
 
 /** The same on a tile, in the short words the films have there. */

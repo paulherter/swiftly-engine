@@ -3,7 +3,7 @@
 # Start from plain.yml and add the device below. The render group is added for you when the container starts as root
 # (PUID/PGID). With the hardened variant (`user:`), add `group_add` with the group id of /dev/dri/renderD128 instead:
 #   stat -c %g /dev/dri/renderD128
-# Video conversion is off on a new server. Turn it on in Settings > Convert; the hardware test is on the same page.
+# Video conversion is off on a new server. Turn it on in Settings > Transcoding; the hardware test is on the same page.
 services:
   swiftly-engine:
     devices:

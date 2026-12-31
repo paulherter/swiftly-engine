@@ -8,6 +8,8 @@ import { VttRenderer } from '../subs/vtt';
 import type { Band } from '../cuebox';
 import type { SubPosition } from '../sublook';
 import { guardSlowFrags } from './abr-guard';
+import { liveAbr, steadyLevels } from './live-abr';
+import { startKbps } from '../live-ladder';
 import type { EngineEvent, PlaybackEngine, QualityLevel, SubtitleSpec } from './types';
 
 /** Safari (and every browser on an iPhone) plays HLS best with its own player. Chrome says it can as well, but its player offers no
@@ -36,6 +38,7 @@ export class NativeEngine implements PlaybackEngine {
   private subPosition: SubPosition = 'bottom';
   private controlsH = 0;
   private subAvoid: Band[] = [];
+  private converted = false;
   private listeners = new Set<(e: EngineEvent) => void>();
   /** Counts loads and subtitle switches: an answer that comes late for an older one is dropped. */
   private gen = 0;
@@ -60,6 +63,8 @@ export class NativeEngine implements PlaybackEngine {
   }
 
   async load(url: string, startS: number, lineKbps?: number): Promise<void> {
+    // A list of qualities the server converts to while the film plays.
+    const converted = url.includes('/transcode/master.m3u8');
     const my = ++this.gen;
     clearInterval(this.gapTimer);
     this.stopHls?.();
@@ -90,21 +95,25 @@ export class NativeEngine implements PlaybackEngine {
         // 57 s after a 20 -> 3 Mbit drop); 15 s still rides out the 2 s segments of a 3 Mbit line.
         maxBufferLength: 15,
         maxMaxBufferLength: 30,
-        ...(lineKbps && lineKbps > 0 ? { abrEwmaDefaultEstimate: lineKbps * 1000 } : {})
+        ...(lineKbps && lineKbps > 0 ? { abrEwmaDefaultEstimate: lineKbps * 1000 } : {}),
+        ...(converted ? { abrController: liveAbr(Hls), abrEwmaDefaultEstimate: startKbps(lineKbps) * 1000 } : {})
       });
       this.hls = h;
+      this.converted = converted;
       // hls.js' own emergency step-down never reaches the lowest level of our ladder (see abr-guard.ts).
-      guardSlowFrags(h, Hls, () => {
+      const ahead = () => {
         const b = v.buffered;
         return b.length ? Math.max(0, b.end(b.length - 1) - v.currentTime) : 0;
-      });
+      };
+      guardSlowFrags(h, Hls, ahead);
+      if (converted) steadyLevels(h, Hls, ahead);
       // Lab runs (G9) attach a probe here to log level switches and stalls; nothing sets it in normal use.
       (globalThis as { __hlsProbe?: (h: unknown, H: unknown) => void }).__hlsProbe?.(h, Hls);
       const report = () => {
         const levels: QualityLevel[] = h.levels.map((l) => ({
           height: l.height,
           bitrateKbps: Math.round(l.bitrate / 1000),
-          original: l.url.some((u) => u.includes('main.m3u8'))
+          original: l.url.some((u) => u.includes('main.m3u8') && !u.includes('/transcode/'))
         }));
         this.emit({ type: 'quality', levels, current: h.currentLevel, auto: h.autoLevelEnabled });
       };
@@ -157,8 +166,20 @@ export class NativeEngine implements PlaybackEngine {
     }, 1000);
   }
 
+  /** A level of the running list, -1 = by itself. */
   setQuality(level: number) {
-    if (this.hls) this.hls.currentLevel = level;
+    const h = this.hls;
+    if (!h) return;
+    // Every change of a conversion starts the encoder anew: what is loaded plays on meanwhile.
+    if (!this.converted) h.currentLevel = level;
+    else if (level < 0) h.loadLevel = -1;
+    else if (!this.video.readyState) h.startLevel = h.loadLevel = level;
+    else h.nextLevel = level;
+  }
+  /** Loads nothing more and plays what is there (`on`), or loads on. Safari's own player and a file cannot be told. */
+  hold(on: boolean) {
+    if (on) this.hls?.stopLoad();
+    else this.hls?.startLoad();
   }
   play() {
     return this.video.play();

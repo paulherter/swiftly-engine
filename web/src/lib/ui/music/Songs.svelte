@@ -11,6 +11,7 @@
   import Cover from './Cover.svelte';
   import Plus from './Plus.svelte';
   import { askedWord } from '../../music-asked';
+  import { LongList } from '../../state/long-list.svelte';
   import { askedOf } from '../../state/song-asks.svelte';
   import { follow } from './actions';
   import Names from './Names.svelte';
@@ -27,6 +28,7 @@
   const wide = new MediaQuery('min-width: 760px', true);
   const numbered = $derived(counts && (kind === 'album' || wide.current));
   const rows = $derived<{ tr?: TrackRow; out?: OutSong }[]>(mixed ? mixed.map((out) => ({ tr: out.track, out })) : tracks.map((tr) => ({ tr })));
+  const long = new LongList(() => rows.length, '.s-song-row');
   let opened = $state<OutSong>();
   const now = $derived(music.now?.id);
   function play(tr: TrackRow) {
@@ -42,13 +44,15 @@
   };
 </script>
 
-<ol class="s-songs" class:s-album={kind === 'album'} class:s-numbered={numbered}>
-  {#each rows as { tr, out }, i (tr ? rowKey(tr, i) : `${out!.mbid} ${i}`)}
-    {#if tr}
+<ol class="s-songs" class:s-album={kind === 'album'} class:s-numbered={numbered} bind:this={long.el} style:min-height="{long.height}px" style:padding-top="{long.part.before}px" style:padding-bottom="{long.part.after}px" onfocusin={long.onfocus} onfocusout={long.onfocus}>
+  {#each long.places as i (i === null ? '' : rows[i].tr ? rowKey(rows[i].tr!, i) : `${rows[i].out!.mbid} ${i}`)}
+    {@const { tr, out } = i === null ? {} : rows[i]}
+    {#if i === null}<li style:height="{long.part.between}px" role="presentation"></li>
+    {:else if tr}
     {@const on = tr.id === now}
     {@const no = unplayableNote(tr)}
     <!-- the right click is a second way to the menu that "…" opens -->
-    <li class="s-song-row s-c" class:s-now={on} class:s-cannot={!!no} oncontextmenu={(e) => (e.preventDefault(), songMenu(e.currentTarget.querySelector<HTMLElement>('.s-dots')!, tr, { here, more: extra?.(i) }))}>
+    <li class="s-song-row s-c" aria-setsize={rows.length} aria-posinset={i + 1} class:s-now={on} class:s-cannot={!!no} oncontextmenu={(e) => (e.preventDefault(), songMenu(e.currentTarget.querySelector<HTMLElement>('.s-dots')!, tr, { here, more: extra?.(i) }))}>
       <button type="button" class="s-hit" disabled={!!no} aria-label={on && music.playing ? t('Pause') : t('{title} abspielen', { title: tr.title })} aria-current={on ? 'true' : undefined} onclick={() => play(tr)}></button>
       {#if numbered}
         <span class="s-no">{#if on}<Waves />{:else}<span>{kind === 'album' ? tr.trackNumber || '' : first + i}</span>{/if}<Sign n={on && music.playing ? 'pause' : 'play'} s={16} /></span>
@@ -69,7 +73,7 @@
     {:else if out}
     {@const ref = askedOf(out)}
     {@const type = out.ask?.kind === 'album' ? releaseType(out.ask.type) : ''}
-    <li class="s-song-row s-c s-away">
+    <li class="s-song-row s-c s-away" aria-setsize={rows.length} aria-posinset={i + 1}>
       <button type="button" class="s-hit" aria-haspopup="dialog" aria-label={t('{title}, nicht auf deinem Server', { title: out.title })} onclick={() => (opened = out)}></button>
       {#if numbered}<span class="s-no"><span>{first + i}</span></span>{/if}
       <span class="s-art s-c"><Cover url={out.coverUrl ? engineUrl(out.coverUrl) : undefined} name={out.title} width={96} /></span>

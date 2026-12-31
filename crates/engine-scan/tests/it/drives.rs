@@ -2,8 +2,9 @@
 //! stub probe).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use engine_domain::{ItemKind, LibraryKind};
@@ -487,4 +488,102 @@ fn pictures_on_a_drive_that_hangs_stay_and_cost_one_wait() {
         assert!(Instant::now() < end, "the pictures are never looked at");
         s.scan_library(w.lib.id).unwrap();
     }
+}
+
+/// A server in its night window, with a full rescan due all the time. How often the folder of the one
+/// film was listed, and the switch that ends and opens the window. `fs`: what the folder lies on.
+fn at_night(w: &World, fs: &str) -> (Arc<Scanner>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+    let mut cfg = ScanConfig::new(w.cache.0.clone());
+    cfg.stable_interval = Duration::ZERO;
+    cfg.debounce = Duration::from_millis(50);
+    cfg.poll_interval = Duration::from_millis(100);
+    let mounts = w.cache.0.join("mountinfo");
+    let root = w.roots[0].0.display();
+    std::fs::write(&mounts, format!("1 0 0:1 / {root} rw - {fs} x rw\n")).unwrap();
+    let (listed, open) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(true)),
+    );
+    let (n, gate) = (Arc::clone(&listed), Arc::clone(&open));
+    let s = Scanner::new(
+        Repos::from_one(Arc::new(w.store.clone())),
+        Arc::<StubProbe>::clone(&w.probe) as _,
+        cfg,
+    )
+    .with_mountinfo(mounts)
+    .with_full_scan_gate(Arc::new(move || gate.load(Ordering::SeqCst)))
+    .with_used_since(Arc::new(|_| false))
+    .with_first_look(Arc::new(move |p: &Path| {
+        if p.ends_with("Heat (1995)") {
+            n.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    (Arc::new(s), listed, open)
+}
+
+/// How often the folder is listed from now on within `time`.
+fn listed_in(listed: &AtomicUsize, time: Duration) -> usize {
+    let before = listed.load(Ordering::SeqCst);
+    std::thread::sleep(time);
+    listed.load(Ordering::SeqCst) - before
+}
+
+#[test]
+fn a_share_is_read_once_a_night() {
+    let w = World::new(LibraryKind::Movies, 1);
+    w.roots[0].file("Heat (1995)/Heat (1995).mkv", b"x");
+    w.scan();
+    let (s, listed, open) = at_night(&w, "nfs4");
+    let _handle = s.watch();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(listed.load(Ordering::SeqCst) > 0, "once it is read");
+    assert_eq!(listed_in(&listed, Duration::from_secs(2)), 0);
+
+    // The next night reads it again.
+    open.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(500));
+    listed.store(0, Ordering::SeqCst);
+    open.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(listed.load(Ordering::SeqCst) > 0, "the next night");
+}
+
+/// A watch can end without a word, so a watched disk and a pool are read all night long.
+#[test]
+fn a_watched_disk_and_a_pool_are_read_again_and_again_at_night() {
+    for fs in ["ext4", "fuse.mergerfs"] {
+        let w = World::new(LibraryKind::Movies, 1);
+        w.roots[0].file("Heat (1995)/Heat (1995).mkv", b"x");
+        w.scan();
+        let (s, listed, _open) = at_night(&w, fs);
+        let _handle = s.watch();
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(listed_in(&listed, Duration::from_secs(2)) > 1, "{fs}");
+    }
+}
+
+#[test]
+fn a_library_that_is_not_watched_is_read_once_a_night_and_whenever_somebody_says_so() {
+    let w = World::new(LibraryKind::Movies, 1);
+    w.roots[0].file("Heat (1995)/Heat (1995).mkv", b"x");
+    w.scan();
+    let off = engine_domain::LibraryOptions {
+        watch: false,
+        ..Default::default()
+    };
+    engine_domain::LibraryRepo::set_options(&w.store, w.lib.id, None, None, off).unwrap();
+    let (s, listed, _open) = at_night(&w, "ext4");
+    let _handle = Arc::clone(&s).watch();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(listed.load(Ordering::SeqCst) > 0, "once it is read");
+    assert_eq!(listed_in(&listed, Duration::from_secs(2)), 0);
+
+    // Radarr says a file is there.
+    let up = w.roots[0].file("Up (2009)/Up (2009).mkv", b"zzz");
+    s.scan_paths(&[up]).unwrap();
+    assert_eq!(w.live(ItemKind::Movie).len(), 2);
+    // Somebody presses "read again".
+    w.roots[0].file("Dune (2021)/Dune (2021).mkv", b"zzzz");
+    s.scan_library(w.lib.id).unwrap();
+    assert_eq!(w.live(ItemKind::Movie).len(), 3);
 }

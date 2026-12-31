@@ -1,7 +1,7 @@
 # Graphics chips and video conversion
 
 Swiftly Engine does not need a graphics chip. A chip only makes conversion faster: converting a file a device cannot play,
-scrub previews and optimized versions. Without one the processor does the work.
+scrub previews and smaller copies. Without one the processor does the work.
 
 Video conversion is **off on a new server** and stays off until an admin turns it on (sound is always converted when an
 app needs it, that costs next to nothing). Files a device can play as they are
@@ -63,17 +63,34 @@ The Compose files are generated from one spec (`deploy/templates/spec.yml`); the
 
 This path was not run on real NVIDIA hardware; if it fails, tell us what the check page showed.
 
-## Turn conversion on and check that it worked
+## Turn transcoding on and check that it worked
 
-1. Open **Settings > Convert** (German: Umwandeln) as an administrator.
-2. Switch on **Convert video** (Video umwandeln). The section **Hardware** appears below.
+1. Open **Settings > Transcoding** as an administrator.
+2. Switch on **Live transcoding** (Live-Transcoding). The section **Hardware** appears below.
 3. It lists each chip with the codecs it reads and writes and the method it uses (for example VAAPI or Quick Sync). Press
    **Check again** (Nochmal prüfen) to run the test once more.
 4. If there is no chip, the page says "No graphics card found. The processor does the work." If the server may not open the
    device, it says to give the container access to `/dev/dri`. That is the signal to check the lines above.
 
+The server runs this check on its own once per card: at the first start, and again when the card, its driver, the kernel,
+ffmpeg or the version of the server changed, or when it may open the card only now. A second card is checked alone, what is
+known of the first stays. Every other start uses the remembered result and leaves the card alone.
+
+If the card stops responding in the check, only the format it was busy with is off, formats that had passed stay on, and
+nothing more is tried on that card. The same holds when the server or the whole machine crashes in the middle of the
+check; after an ordinary restart the check of that card simply starts again. The processor does the rest. **Check again**
+tries everything again, also what hung before; do that after a driver update, and not while somebody needs the machine.
+
+A card that stopped responding is never checked again on its own, not after an update of the server, ffmpeg, the kernel or
+the driver either: what had passed stays on, the rest stays off until you press **Check again**. Another card in its place
+is a new one and is checked.
+
+The server writes down each step before it runs. When its cache folder is full or not writable, it does not check on its
+own, the page says so, and the processor does the work. **Check again** still runs the check.
+
 The same report is available to an admin at `GET /swiftly/v1/admin/transcoding/hardware`; `POST .../hardware/test` runs the
-test again.
+test again. In `errors`, `gpu_hung` marks the step in which the card stopped responding, and `not_tested` the steps that were
+left out after it. `cache_not_writable` marks steps that were left out because the cache folder can not be written.
 
 ## Why does the page say the server may not open the device?
 

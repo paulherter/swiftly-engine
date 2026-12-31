@@ -65,6 +65,10 @@ impl MusicRequests {
         avail: &dyn MusicAvailabilityRepo,
         mbid: &str,
     ) -> Result<Shelf> {
+        // The song of a single may lie on its album.
+        if self.single_is_here(mbid) {
+            return Ok(Shelf::Whole);
+        }
         let held = avail.album_held(mbid)?;
         if held.tracks == 0 {
             return Ok(Shelf::Nothing);
@@ -85,6 +89,9 @@ impl MusicRequests {
 
     /// The same without asking anybody, for lists and pages.
     pub(super) fn shelf_now(&self, mbid: &str) -> Shelf {
+        if self.single_is_here(mbid) {
+            return Shelf::Whole;
+        }
         let held = self.avail.as_ref().and_then(|v| v.album_held(mbid).ok());
         judge(
             held.unwrap_or_default(),

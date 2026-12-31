@@ -56,8 +56,8 @@ stores:
     config: ${APP_DATA_DIR}/data/config
     cache: ${APP_DATA_DIR}/data/cache
     media: ${UMBREL_ROOT}/data/storage
-    version: 0.1.0-beta.5
+    version: 0.1.0-beta.6
   truenas:
     puid: 568
     pgid: 568
-    version: 0.1.0-beta.5
+    version: 0.1.0-beta.6

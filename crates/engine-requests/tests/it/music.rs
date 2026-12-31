@@ -672,7 +672,14 @@ fn an_artist_with_open_albums_can_be_asked_for_again() {
             artist,
             albums: albums.iter().map(album).collect(),
         };
-        let p = music.flag_artist_page(&bob, d, false);
+        let p = music.flag_artist_page(
+            &bob,
+            engine_requests::ArtistNow {
+                detail: d,
+                partial: false,
+                again: None,
+            },
+        );
         p.artist.requested.map(|q| q.state)
     };
     let first = music.create(&bob, ask()).unwrap();

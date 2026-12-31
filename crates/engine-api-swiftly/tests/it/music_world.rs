@@ -60,6 +60,7 @@ fn songs() -> Vec<OutSong> {
             duration_ms: Some(200_000),
             on: None,
             also: vec![],
+            cover: Some(ALBUM.into()),
         },
         OutSong {
             mbid: HIT.into(),
@@ -74,6 +75,7 @@ fn songs() -> Vec<OutSong> {
                 grade: 0,
             }),
             also: vec![SINGLE.into(), ALBUM.into()],
+            cover: None,
         },
     ]
 }
@@ -228,6 +230,7 @@ fn song(title: &str, by: OutPerson, seconds: u64, on: Option<(&str, &str)>) -> O
             grade: 0,
         }),
         also: vec![],
+        cover: None,
     }
 }
 
@@ -246,6 +249,11 @@ async fn a_chart_plays_what_is_here_and_offers_the_single_of_the_rest() {
     let (here, missing) = (&j["items"][0], &j["items"][1]);
     assert_eq!(here["track"]["title"], "Opener", "the song of the library");
     assert!(here.get("ask").is_none());
+    assert_eq!(
+        here["coverUrl"],
+        format!("/swiftly/v1/music/cover/release/{ALBUM}"),
+        "the cover the statistics name"
+    );
     assert_eq!(
         here["artists"][0]["libraryArtistId"], here["track"]["artist"]["id"],
         "a name leads to the page here"

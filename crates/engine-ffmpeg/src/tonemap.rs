@@ -136,10 +136,14 @@ pub fn gpu_chain(hw: Hw, t: ToneMap, height: Option<u32>, ten: bool) -> Option<S
             format!("{sc}tonemap_vaapi=format={out}:{SDR}")
         }
         (Hw::Qsv, ToneMap::QsvVpp) => {
-            let sc = height.map_or(String::new(), |h| format!("w=-1:h={h}:"));
+            // Smaller first, in a step of its own: in one step the chip maps the colours of the full 4K picture, which
+            // takes four times as much of its picture unit (N100, 4K to 1080p: 22 % against 6 %, 3.7x against 5.9x).
+            let sc = height.map_or(String::new(), |h| {
+                format!("vpp_qsv=w=-1:h={h}:format=p010,")
+            });
             // The filter tags the frames bt709 itself; the encoder-side `-color_*` flags cost
             // about a third of the speed on an Intel N100 (3.1x vs 2.1x, 4K HDR10 to 1080p).
-            format!("vpp_qsv={sc}format={out}:tonemap=1:{QSV_SDR}")
+            format!("{sc}vpp_qsv=format={out}:tonemap=1:{QSV_SDR}")
         }
         (Hw::Vaapi, ToneMap::OpenCl) => {
             let sc = height.map_or(String::new(), |h| format!("scale_vaapi=w=-2:h={h},"));

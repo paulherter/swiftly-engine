@@ -4,9 +4,9 @@
 use crate::common;
 
 use axum::http::{Method, StatusCode};
-use common::{get, world};
+use common::{get, world, world_converting};
 use engine_domain::{Id, ItemKind, ItemRepo, Provider};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn admin_routes_refuse_everybody_but_administrators() {
@@ -573,4 +573,77 @@ async fn an_administrator_renames_the_server_everywhere_at_once() {
     assert_eq!(shown().await, "Wohnzimmer");
     let v = w.send(get("/admin/server").token(&root)).await.json();
     assert_eq!(v["name"], "Wohnzimmer");
+}
+
+/// `playDecisions`: how each film was decided and why, also the ones that stay original.
+#[tokio::test]
+async fn the_transcoding_page_lists_how_films_were_decided() {
+    let w = world_converting();
+    let root = w.login("root").await;
+    let token = w.login("alice").await;
+    let plan = async |kbps: Option<u32>| {
+        let mut body = json!({"itemId": w.movie.to_string(), "capabilities": {
+            "containers": ["mkv"], "videoCodecs": ["h264"], "audioCodecs": ["eac3"],
+            "subtitles": [], "hdr": false, "dv": false}});
+        if let Some(k) = kbps {
+            body["maxBitrateKbps"] = json!(k);
+        }
+        let r = w
+            .send(
+                get("/playback/plan")
+                    .method(Method::POST)
+                    .token(&token)
+                    .json(body),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK);
+        r.json()
+    };
+    plan(None).await;
+    plan(Some(20_000)).await;
+    let heavy = plan(Some(4_000)).await;
+    assert_eq!(heavy["method"], "transcode");
+    // Switched off: the film plays as it is, and both the player and the admin hear why.
+    engine_domain::SettingRepo::set(&w.repos, "transcoding.enabled", json!(false), 1).unwrap();
+    let off = plan(Some(4_000)).await;
+    assert_eq!(off["method"], "direct_play");
+    assert_eq!(
+        off["reasons"],
+        json!(["bitrate_too_high", "transcoding_off"])
+    );
+
+    let v = w.send(get("/admin/transcoding").token(&root)).await.json();
+    let all = v["playDecisions"].as_array().unwrap();
+    let seen: Vec<Value> = all
+        .iter()
+        .map(|d| json!([d["method"], d["limit"], d["reasons"]]))
+        .collect();
+    assert_eq!(
+        json!(seen),
+        json!([
+            [
+                "original",
+                4_000_000,
+                ["bitrate_too_high", "transcoding_off"]
+            ],
+            ["picture_converted", 4_000_000, ["bitrate_too_high"]],
+            ["original", 20_000_000, ["fits_limit"]],
+            ["original", null, ["no_limit"]],
+        ])
+    );
+    let d = &all[0];
+    assert_eq!(
+        (&d["user"], &d["api"]),
+        (&json!("alice"), &json!("swiftly"))
+    );
+    assert_eq!(d["bitrate"], 8_000_000);
+    assert_eq!(d["bitrateSource"], "known");
+    assert_eq!(
+        (&d["conversionOn"], &d["mayConvert"]),
+        (&json!(false), &json!(true))
+    );
+    assert!(d["title"].is_string() && d["at"].is_number());
+    // No token, no address, no path.
+    let text = all.iter().map(Value::to_string).collect::<String>();
+    assert!(!text.contains("sig") && !text.contains(&token) && !text.contains(".mkv"));
 }

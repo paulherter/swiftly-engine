@@ -227,7 +227,7 @@
     [t('Favoriten'), n(rep.data.favourites)]
   ])}
   {#if rep.transcoding?.read}
-    <h3 class="gate-sec">{t('Video umwandeln')}</h3>
+    <h3 class="gate-sec">{t('Live-Transcoding')}</h3>
     {@render rows([
       [t('Bei {name}', { name: server }), rep.transcoding.on_in_source ? `${t('an')}${rep.transcoding.hardware ? ` · ${rep.transcoding.hardware}` : ''}` : t('aus')],
       [t('Hier'), rep.transcoding.turn_on ? t('wird eingeschaltet') : t('bleibt wie es ist')]

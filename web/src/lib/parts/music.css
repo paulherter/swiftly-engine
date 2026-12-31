@@ -466,6 +466,13 @@
   background: var(--color-overlay-selected);
 }
 
+/* pressed, and down until its page is there */
+:is(.s-librow, a.s-way):is(:active, [data-going]),
+.s-way:has(> .s-hit:is(:active, [data-going])) {
+  background: var(--color-overlay-focus);
+  transition-duration: 0s;
+}
+
 /* ---- the rows of songs ---- */
 .s-songs {
   margin: 0;
@@ -1011,7 +1018,8 @@
   min-width: 0;
 }
 
-.s-tiles > .s-tile {
+/* A long list builds only what is near and measures its tiles: one that is not drawn would tell the guessed height. */
+.s-tiles:not(.s-long) > .s-tile {
   content-visibility: auto;
   contain-intrinsic-size: auto 210px;
 }
@@ -1019,6 +1027,19 @@
 .s-tile > :is(a, button:not(.s-start)) {
   display: block;
   width: 100%;
+  transition: transform var(--time-press) var(--ease-spring);
+}
+
+/* as a tile of a film (app.css) */
+.s-tile > :is(a, button:not(.s-start)):is(:active, [data-going]) {
+  transform: scale(0.97);
+  transition-duration: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .s-tile > :is(a, button:not(.s-start)):is(:active, [data-going]) {
+    transform: none;
+  }
 }
 
 .s-tile .s-art {

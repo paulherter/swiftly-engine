@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use engine_api_swiftly::{
     Browse, BrowseEntry, FolderInfo, ImportSource, LibraryInput, MetadataChoice, ProbeFuture,
@@ -37,6 +38,7 @@ pub struct Backend {
     host: MediaHost,
     config_dir: PathBuf,
     seal: Seal,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 fn invalid(field: &'static str, msg: &str) -> EngineError {
@@ -76,6 +78,7 @@ impl Backend {
             host: MediaHost::with_base(cfg, base),
             config_dir: cfg.config_dir.clone(),
             seal: Seal::new(master),
+            clock: Arc::new(Instant::now),
         }
     }
 
@@ -111,9 +114,14 @@ impl Backend {
 }
 
 /// Media files of the folder's kind below `dir` (books, audio for music, else video) and outside
-/// `without`, at most 4 levels deep and 5000 entries looked at. The wizard ticks a folder by this
-/// number.
-fn count_media(dir: &Path, kind: LibraryKind, without: &[&PathBuf]) -> u32 {
+/// `without`, at most 4 levels deep. The wizard ticks a folder by this number. When it is `late` it
+/// is a lower limit.
+fn count_media(
+    dir: &Path,
+    kind: LibraryKind,
+    without: &[&PathBuf],
+    late: &dyn Fn() -> bool,
+) -> u32 {
     let (mut n, mut seen) = (0u32, 0u32);
     let mut level = vec![dir.to_path_buf()];
     for _ in 0..4 {
@@ -124,7 +132,7 @@ fn count_media(dir: &Path, kind: LibraryKind, without: &[&PathBuf]) -> u32 {
             };
             for e in rd.flatten() {
                 seen += 1;
-                if seen > 5000 {
+                if seen > COUNT_AT_LEAST && late() {
                     return n;
                 }
                 let Ok(ft) = e.file_type() else { continue };
@@ -169,10 +177,17 @@ fn kind_str(k: LibraryKind) -> &'static str {
     }
 }
 
+/// The folders of one answer are not counted for longer, all together.
+const COUNT_FOR: Duration = Duration::from_secs(5);
+/// So many entries of each folder are looked at however slow the disk is.
+const COUNT_AT_LEAST: u32 = 5000;
+
 impl SetupBackend for Backend {
     fn folders(&self) -> Result<Vec<FolderInfo>> {
         let libs = LibraryRepo::list(&self.store)?;
         let left_out = engine_import::left_out_folders(&self.store)?;
+        let until = (self.clock)() + COUNT_FOR;
+        let late = || (self.clock)() > until;
         Ok(self
             .candidates()
             .into_iter()
@@ -196,21 +211,21 @@ impl SetupBackend for Backend {
                     (
                         l.kind,
                         if readable {
-                            count_media(&p, l.kind, &inside)
+                            count_media(&p, l.kind, &inside, &late)
                         } else {
                             0
                         },
                     )
                 } else if readable {
                     let kind = detect::kind_of_folder(&name, &p).unwrap_or(LibraryKind::Movies);
-                    (kind, count_media(&p, kind, &inside))
+                    (kind, count_media(&p, kind, &inside, &late))
                 } else {
                     (LibraryKind::Movies, 0)
                 };
                 let any = [LibraryKind::Movies, LibraryKind::Music, LibraryKind::Books];
                 if library.is_none()
                     && !inside.is_empty()
-                    && any.iter().all(|k| count_media(&p, *k, &inside) == 0)
+                    && any.iter().all(|k| count_media(&p, *k, &inside, &late) == 0)
                 {
                     return None;
                 }
@@ -498,4 +513,72 @@ pub fn stored_tmdb(store: &Store, master: &[u8]) -> Option<String> {
     let s = Settings::new(Arc::new(store.clone()));
     let blob = unhex(&s.get_string(Key::TmdbKeySealed).ok()?)?;
     Seal::new(master).open(&blob, TMDB_AAD)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod count_tests {
+    use super::*;
+
+    #[test]
+    fn a_big_folder_is_counted_to_its_end() {
+        let d = tempfile::tempdir().unwrap();
+        for n in 0..5200 {
+            std::fs::write(d.path().join(format!("{n}.mkv")), "").unwrap();
+        }
+        let sub = d.path().join("more");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("last.mkv"), "").unwrap();
+        assert_eq!(
+            count_media(d.path(), LibraryKind::Movies, &[], &|| false),
+            5201
+        );
+    }
+
+    #[test]
+    fn a_slow_disk_is_not_counted_for_ever() {
+        let d = tempfile::tempdir().unwrap();
+        for n in 0..5100 {
+            std::fs::write(d.path().join(format!("{n}.mkv")), "").unwrap();
+        }
+        let n = count_media(d.path(), LibraryKind::Movies, &[], &|| true);
+        assert_eq!(n, COUNT_AT_LEAST);
+    }
+
+    /// The person waits for the whole list, not for one folder of it.
+    #[test]
+    fn all_folders_of_one_answer_share_the_time() {
+        let d = tempfile::tempdir().unwrap();
+        let media = d.path().join("media");
+        for folder in ["a", "b", "c", "d"] {
+            let films = media.join(folder);
+            std::fs::create_dir_all(&films).unwrap();
+            for n in 0..5300 {
+                std::fs::write(films.join(format!("{n}.mkv")), "").unwrap();
+            }
+        }
+        let store = Store::open(&d.path().join("e.db"), engine_db::DbOptions::default()).unwrap();
+        let cfg = crate::Config {
+            config_dir: d.path().join("config"),
+            media_dir: media.clone(),
+            ..crate::Config::default()
+        };
+        let mut backend = Backend::with_base(store, &cfg, &[7; 32], d.path().to_path_buf());
+        // A slow disk: a hundredth of a second goes by at every look at the clock.
+        let (start, looks) = (Instant::now(), std::sync::atomic::AtomicU32::new(0));
+        backend.clock = Arc::new(move || {
+            let n = looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            start + Duration::from_millis(10) * n
+        });
+        let counted: Vec<u32> = backend
+            .folders()
+            .unwrap()
+            .iter()
+            .map(|f| f.video_count)
+            .collect();
+        assert_eq!(counted.len(), 4);
+        assert_eq!(counted[0], 5300);
+        assert!((5100..5300).contains(&counted[1]), "{counted:?}");
+        assert_eq!(counted[2..], [COUNT_AT_LEAST; 2]);
+    }
 }
