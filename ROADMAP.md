@@ -56,6 +56,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-051 | feature | planned |  | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
 | SE-050 | change | planned | 0.1.0 Beta 6 | Docker | The setting for live transcoding is called that | Today it says Convert, which sounds as if your files were changed. | Fix.IT |
 | SE-049 | feature | planned | 0.1.0 Beta 6 | Docker | Choose the quality in the browser | Like in Swiftly Player. | Fix.IT |
 | SE-047 | change | planned | 0.1.0 Beta 6 | Docker | Browsing doesn’t wake your disks for pictures next to your media | The small copies already lie in the cache, but the original is still opened each time. | Fix.IT |
