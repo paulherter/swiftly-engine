@@ -22,6 +22,9 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-034 | bug | building |  | Docker | Series with new episodes aren’t at the top | Sorted by latest, a series counts from its first season. New episodes will move it up. | the team |
+| SE-033 | change | building |  | Docker | Recent requests show who asked and when | A series shows up once, with its seasons. | the team |
+| SE-032 | bug | building |  | Docker | You can’t delete seasons from a request | Delete only removes the request there. You’ll be able to pick the seasons. | the team |
 | SE-027 | feature | building |  | Docker | Discover what’s popular and request it | Popular films and series, also by streaming service. In the browser and in Swiftly Player. | the team |
 | SE-031 | feature | building |  | Docker | Plugins | Small add-ons that run shielded from the rest of the server. | the team |
 | SE-030 | bug | building | 0.1.0 Beta 4 | Docker | Moving from Jellyfin needs too much memory | Seen with 7 GB in use after an hour. | Fix.IT |
