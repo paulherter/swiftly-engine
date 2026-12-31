@@ -55,6 +55,11 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-045 | bug | planned | 0.1.0 Beta 6 | Docker | The side bar jumps the first time you open Music in Safari |  | the team |
+| SE-044 | change | planned | 0.1.0 Beta 6 | Docker | Requests say why something isn’t there yet | Not out yet, with its date, or not available in your language, instead of searching or not found. | the team |
+| SE-043 | bug | planned | 0.1.0 Beta 6 | Docker | Artist pages don’t list all singles and EPs |  | the team |
+| SE-042 | bug | planned | 0.1.0 Beta 6 | Docker | Artist pages load slowly and show old pictures |  | the team |
+| SE-041 | bug | planned | 0.1.0 Beta 6 | Docker | Charts don’t show the usual charts, and covers are missing |  | the team |
 | SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
 | SE-006 | feature | planned |  | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
 | SE-007 | feature | idea |  | Docker | Suggestions based on what you’ve watched |  | someone on Discord |
@@ -62,3 +67,4 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-013 | change | idea |  | Docker | Subtitles from OpenSubtitles without a key of your own | You’ll only sign in with your OpenSubtitles account. | Fix.IT |
 | SE-028 | feature | idea |  | Docker | Recent requests on the start page | With who asked and where each request stands. | the team |
 | SE-029 | feature | idea |  | Docker | Sync what you watched with Simkl | In both directions. | Fix.IT |
+| SE-046 | feature | idea |  | Docker | A tag with the name of the person in Lidarr, too | Sonarr and Radarr already get it. | Fix.IT |
