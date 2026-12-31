@@ -22,6 +22,18 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-051 | feature | building | 0.1.0 Beta 6 | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
+| SE-050 | change | building | 0.1.0 Beta 6 | Docker | The setting for live transcoding is called that | Today it says Convert, which sounds as if your files were changed. | Fix.IT |
+| SE-049 | feature | building | 0.1.0 Beta 6 | Docker | Choose the quality in the browser | Like in Swiftly Player. | Fix.IT |
+| SE-047 | change | building | 0.1.0 Beta 6 | Docker | Browsing doesn’t wake your disks for pictures next to your media | The small copies already lie in the cache, but the original is still opened each time. | Fix.IT |
+| SE-045 | bug | building | 0.1.0 Beta 6 | Docker | The side bar jumps the first time you open Music in Safari |  | the team |
+| SE-044 | change | building | 0.1.0 Beta 6 | Docker | Requests say why something isn’t there yet | Not out yet, with its date, or not available in your language, instead of searching or not found. | the team |
+| SE-043 | bug | building | 0.1.0 Beta 6 | Docker | Artist pages don’t list all singles and EPs |  | the team |
+| SE-042 | bug | building | 0.1.0 Beta 6 | Docker | Artist pages load slowly and show old pictures |  | the team |
+| SE-041 | bug | building | 0.1.0 Beta 6 | Docker | Charts don’t show the usual charts, and covers are missing |  | the team |
+| SE-054 | change | building | 0.1.0 Beta 6 | Docker | Live transcoding needs less power | It should put less load on small servers and start sooner. | the team |
+| SE-053 | bug | building | 0.1.0 Beta 6 | Docker | A lower quality is ignored and the original keeps playing | For some movies the server doesn’t follow the quality you picked. | Fix.IT |
+| SE-052 | bug | building | 0.1.0 Beta 6 | Docker | Single seasons can be requested although it’s turned off | With the setting off, people can only ask for the whole series. | Fix.IT |
 | SE-048 | bug | building | 0.1.0 Beta 6 | Docker | A requested song arrives even when only the album version is found |  | the team |
 | SE-040 | feature | beta | 0.1.0 Beta 5 | Docker | Choose when background tasks run | Set the hours in the settings, for example when power is cheaper. | someone on Discord |
 | SE-039 | bug | beta | 0.1.0 Beta 5 | Docker | Skip intro shows up late for new episodes | It will be there soon after a season arrives. | the team |
@@ -56,15 +68,6 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
-| SE-051 | feature | planned |  | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
-| SE-050 | change | planned | 0.1.0 Beta 6 | Docker | The setting for live transcoding is called that | Today it says Convert, which sounds as if your files were changed. | Fix.IT |
-| SE-049 | feature | planned | 0.1.0 Beta 6 | Docker | Choose the quality in the browser | Like in Swiftly Player. | Fix.IT |
-| SE-047 | change | planned | 0.1.0 Beta 6 | Docker | Browsing doesn’t wake your disks for pictures next to your media | The small copies already lie in the cache, but the original is still opened each time. | Fix.IT |
-| SE-045 | bug | planned | 0.1.0 Beta 6 | Docker | The side bar jumps the first time you open Music in Safari |  | the team |
-| SE-044 | change | planned | 0.1.0 Beta 6 | Docker | Requests say why something isn’t there yet | Not out yet, with its date, or not available in your language, instead of searching or not found. | the team |
-| SE-043 | bug | planned | 0.1.0 Beta 6 | Docker | Artist pages don’t list all singles and EPs |  | the team |
-| SE-042 | bug | planned | 0.1.0 Beta 6 | Docker | Artist pages load slowly and show old pictures |  | the team |
-| SE-041 | bug | planned | 0.1.0 Beta 6 | Docker | Charts don’t show the usual charts, and covers are missing |  | the team |
 | SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
 | SE-006 | feature | planned |  | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
 | SE-007 | feature | idea |  | Docker | Suggestions based on what you’ve watched |  | someone on Discord |
@@ -73,3 +76,5 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-028 | feature | idea |  | Docker | Recent requests on the start page | With who asked and where each request stands. | the team |
 | SE-029 | feature | idea |  | Docker | Sync what you watched with Simkl | In both directions. | Fix.IT |
 | SE-046 | feature | idea |  | Docker | A tag with the name of the person in Lidarr, too | Sonarr and Radarr already get it. | Fix.IT |
+| SE-055 | feature | idea |  | Docker | Find songs, albums and artists that sound alike | The server would compare how your music sounds. | Fix.IT |
+| SE-056 | feature | idea |  | Docker | Send the music you play to Last.fm | Songs you play offline would follow once you’re back online. | a tester on Discord |
