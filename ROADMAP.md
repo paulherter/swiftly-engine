@@ -22,6 +22,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-040 | feature | building |  | Docker | Choose when background tasks run | Set the hours in the settings, for example when power is cheaper. | someone on Discord |
 | SE-039 | bug | building |  | Docker | Skip intro shows up late for new episodes | It will be there soon after a season arrives. | the team |
 | SE-037 | feature | building |  | Docker | Charts and new music on the music home page | When music requests are set up. | the team |
 | SE-036 | feature | building |  | Docker | Artist pages with everything they’ve released | Popular songs, albums and singles. What’s missing can be requested. | the team |
