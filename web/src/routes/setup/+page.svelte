@@ -105,6 +105,8 @@
                 ? t('Keine Verbindung. Versuch es gleich noch mal.')
                 : t('Das Einrichten hat nicht geklappt. Versuch es gleich noch mal.');
       form = { kind: 'failed', message };
+      // There is an account: perhaps this one, and only the answer got lost. Then it signs in, and the set-up goes on.
+      if (err instanceof ApiError && (err.code === 'conflict' || err.code === 'not_found')) void check();
     }
   }
 

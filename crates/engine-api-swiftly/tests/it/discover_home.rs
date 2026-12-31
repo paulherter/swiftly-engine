@@ -28,6 +28,9 @@ struct Mock {
 }
 
 impl DiscoverSource for Mock {
+    fn region(&self) -> String {
+        "DE".into()
+    }
     fn search(&self, _: &str, _: u32) -> DFut<'_, Vec<DiscoverCard>> {
         Box::pin(async { Err("unused".into()) })
     }
@@ -423,11 +426,11 @@ async fn a_library_link_only_comes_with_items_the_user_may_open() {
         None,
     )
     .await;
-    assert_eq!(a["items"][0]["status"], "available");
-    assert!(
-        a["items"][0].get("inLibraryItemId").is_none(),
+    assert_eq!(
+        a["items"][0]["status"], "none",
         "bob may not see the private library"
     );
+    assert!(a["items"][0].get("inLibraryItemId").is_none());
     let (_, r) = call(
         &app,
         Method::GET,
@@ -437,6 +440,7 @@ async fn a_library_link_only_comes_with_items_the_user_may_open() {
     )
     .await;
     assert_eq!(r["items"][0]["inLibraryItemId"], secret);
+    assert_eq!(r["items"][0]["status"], "available");
 }
 
 #[tokio::test]
@@ -1360,4 +1364,59 @@ async fn the_first_home_does_not_wait_and_the_next_one_has_the_row() {
         assert_eq!(h["discover"]["rows"][0]["items"][0]["tmdbId"], 10, "{h}");
         assert_eq!(mock.paths.lock().unwrap().len(), 3, "nobody asked twice");
     }
+}
+
+#[tokio::test]
+async fn a_row_says_where_it_goes_on_and_a_service_narrows_it() {
+    let services = json!({"results": [{"provider_id": 8, "provider_name": "Netflix", "logo_path": "/n.jpg", "display_priorities": {"DE": 0}}]});
+    let page = json!({"total_pages": 3, "results": [{"id": 10, "title": "Film A"}]});
+    let (w, app, _) = rig_with(
+        Mock {
+            answers: vec![
+                ("watch/providers/movie".into(), services),
+                ("watch/providers/tv".into(), json!({"results": []})),
+                ("discover/movie".into(), page),
+            ],
+            ..Mock::default()
+        },
+        false,
+    );
+    let alice = w.login("alice").await;
+    let get = |uri: &'static str| call(&app, Method::GET, uri, &alice, None);
+    let (s, v) = get("/discover/services").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({"region": "DE", "services": [{"id": 8, "name": "Netflix", "logo": "/n.jpg"}]})
+    );
+    let (s, v) = get("/discover/rows/popular-movie?service=8").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["nextPage"], 2);
+    assert_eq!(v["items"][0]["title"], "Film A");
+    // The edition says what came before: Film A does not come again.
+    let edition = v["edition"].as_i64().expect("an edition");
+    let next = format!("/discover/rows/popular-movie?service=8&page=2&edition={edition}");
+    let (s, v) = call(&app, Method::GET, &next, &alice, None).await;
+    assert_eq!((s, &v["items"]), (StatusCode::OK, &json!([])), "{v}");
+    assert_eq!(v["edition"], edition);
+    let (_, v) = get("/discover/rows/popular-movie?service=8&page=2").await;
+    assert_eq!(
+        v["items"][0]["title"], "Film A",
+        "nothing is known of before"
+    );
+    // The mock has nothing about the end of trending: then there is none to go to.
+    let (_, v) = get("/discover/rows/trending").await;
+    assert!(v.get("nextPage").is_none());
+    for uri in [
+        "/discover/rows/trending?service=8",
+        "/discover/rows/recentlyAdded?service=8",
+        "/discover/rows/popular-movie?service=0",
+    ] {
+        assert_eq!(get(uri).await.0, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    let app = app
+        .clone()
+        .layer(axum::Extension(engine_api_swiftly::SeerrProxyOn));
+    let (s, _) = call(&app, Method::GET, "/discover/services", &alice, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "a Seerr answers: no services");
 }

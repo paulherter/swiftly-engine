@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Item, PlanStream } from '../api/types';
-import { audioRoute, clock, endsAt, isHls, isTextSub, placeFile, placeRunMs, resumeMs, seriesTarget, sigOf, subtitlePath, trackTech, parsePartial, shouldRefetch, subFormat, subtitleFile, fontPath, unsupportedReason } from './logic';
-
-const ep = (s: number, e: number, ud: Partial<NonNullable<Item['userData']>> = {}): Item =>
-  ({ id: `e${s}${e}`, kind: 'episode', seasonNumber: s, episodeNumber: e, files: [{ id: 'f', name: 'f', size: 1 }], userData: { played: false, playCount: 0, positionMs: 0, isFavorite: false, ...ud } }) as Item;
+import { audioRoute, clock, endsAt, isHls, isTextSub, placeFile, placeRunMs, resumeMs, sigOf, subtitlePath, trackTech, parsePartial, shouldRefetch, subFormat, subtitleFile, fontPath, unsupportedReason } from './logic';
 
 describe('player logic', () => {
   it('formats the clock', () => {
@@ -29,13 +26,6 @@ describe('player logic', () => {
     expect(isHls('/x/index.m3u8?sig=1')).toBe(true);
     expect(isHls('/x/file?sig=1.m3u8')).toBe(false);
   });
-  it('picks the series target', () => {
-    expect(seriesTarget([])).toBeNull();
-    expect(seriesTarget([ep(1, 2), ep(1, 1)])?.episode.id).toBe('e11');
-    expect(seriesTarget([ep(1, 1, { played: true }), ep(1, 2, { positionMs: 5000 }), ep(1, 3)])).toMatchObject({ mode: 'resume', episode: { id: 'e12' } });
-    expect(seriesTarget([ep(1, 1, { played: true }), ep(1, 2), ep(2, 1)])).toMatchObject({ mode: 'next', episode: { id: 'e12' } });
-    expect(seriesTarget([ep(1, 1, { played: true }), ep(1, 2, { played: true })])).toMatchObject({ mode: 'start', episode: { id: 'e11' } });
-  });
   it('ignores tiny and nearly finished positions for resume', () => {
     const m = (pos: number, played = false) => ({ runtimeMs: 100_000, userData: { played, positionMs: pos } }) as Item;
     expect(resumeMs(m(10_000))).toBe(0);
@@ -60,7 +50,7 @@ describe('player logic', () => {
   });
 });
 
-import { hlsPath, needsHls, needsHlsFor } from './logic';
+import { awayWaitMs, hlsPath, mayRenew, needsHls, needsHlsFor, planLimit } from './logic';
 describe('hls', () => {
   it('asks for a stream only when there is no plain file', () => {
     expect(needsHls('direct_play')).toBe(false);
@@ -164,6 +154,18 @@ describe('audio choice needs a stream', () => {
     expect(needsHlsFor('needs_player', streams, 2)).toBe(false);
     expect(hlsPath('i1', 's1', 'f1', 2)).toContain('AudioStreamIndex=2');
   });
+  it('converts for the line the plan was made for, and never copies then', () => {
+    const at = (kbps?: number, method = 'transcode') => new URL(hlsPath('i1', 's1', 'f1', 1, method, 0, kbps), 'http://x').searchParams;
+    expect(at(4000).get('VideoCodec')).toBe('h264');
+    expect(Number(at(4000).get('VideoBitrate'))).toBe(3_008_000);
+    // A fast line gets no more than a converted film ever got, a very slow one still a picture.
+    expect(Number(at(900_000).get('VideoBitrate'))).toBe(8_000_000);
+    expect(Number(at(300).get('VideoBitrate'))).toBe(500_000);
+    expect(at(4000, 'direct_stream').get('VideoCodec')).toBe('copy');
+    expect(at(4000, 'direct_stream').has('VideoBitrate')).toBe(false);
+    expect(planLimit('/swiftly/v1/play/s1/transcode/main.m3u8?sig=a&maxKbps=4000&audio=1')).toBe(4000);
+    expect(planLimit('/swiftly/v1/play/s1/file?sig=a')).toBeUndefined();
+  });
   it('copies what the plan copies, so a server with conversion off still serves a remux', () => {
     const remux = hlsPath('i1', 's1', 'f1', 2, 'direct_stream');
     expect(remux).toContain('VideoCodec=copy');
@@ -257,5 +259,21 @@ describe('ranDry', () => {
     expect(ranDry({ ...v, seeking: true }, true)).toBe(false);
     expect(ranDry({ ...v, paused: true }, true)).toBe(false);
     expect(ranDry({ ...v, currentTime: 7199 }, true)).toBe(false);
+  });
+});
+
+describe('a line that drops', () => {
+  it('is waited for ten minutes, not one', () => {
+    expect(awayWaitMs(0)).toBe(2000);
+    expect(awayWaitMs(61_000)).toBe(5000);
+    expect(awayWaitMs(9 * 60_000)).toBe(5000);
+    expect(awayWaitMs(10 * 60_000)).toBeNull();
+  });
+  it('may drop again a moment later, as long as the film played on', () => {
+    expect(mayRenew({ sinceMs: 20_000, playedMs: 15_000 })).toBe(true);
+    expect(mayRenew({ sinceMs: 20_000, playedMs: 0 })).toBe(false);
+    // A jump back is no playing on.
+    expect(mayRenew({ sinceMs: 20_000, playedMs: -30_000 })).toBe(false);
+    expect(mayRenew({ sinceMs: 60_000, playedMs: 0 })).toBe(true);
   });
 });

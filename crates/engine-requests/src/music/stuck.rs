@@ -9,7 +9,7 @@ use engine_domain::requests::{RequestEvent, RequestState};
 use engine_domain::{Id, Result};
 
 use super::MusicRequests;
-use super::lidarr::LidarrWiring;
+use super::lidarr::{LidarrWiring, Part};
 use crate::Actor;
 use crate::lidarr::{LidarrApi, Queued};
 
@@ -22,6 +22,11 @@ const ALIVE_REFRESH_MS: i64 = 3_600_000;
 const SEARCH_MS: i64 = 120_000;
 /// So often Lidarr is asked whether an album without a download is one to wait for.
 const LOOK_MS: i64 = 600_000;
+
+/// After a search that found nothing the next one comes so much later, and each time twice as late as before, up to the
+/// longest: indexers count every question.
+const AGAIN_FIRST_MS: i64 = 6 * 3_600_000;
+const AGAIN_MAX_MS: i64 = 7 * 86_400_000;
 
 /// On a request that is still `processing`. The words of films, which every client knows.
 const NOTHING_FOUND: &str = "Die Suche hat nichts Passendes gefunden.";
@@ -51,6 +56,23 @@ pub(super) fn says_nothing(r: &MusicRequest) -> bool {
     )
 }
 
+impl Part {
+    fn loads(&self, queue: &[Queued]) -> bool {
+        queue.iter().any(|q| match self.artist {
+            Some(a) => q.artist == a,
+            None => q.album == self.album,
+        })
+    }
+
+    /// Lidarr itself never searches again for an album: it only hears of what comes out new, and of that nothing while
+    /// its artist is off.
+    fn search_due(&self, since: i64, now: i64) -> bool {
+        let (n, last) = self.again.unwrap_or((0, since));
+        let wait = (AGAIN_FIRST_MS << n.min(10)).min(AGAIN_MAX_MS);
+        self.artist.is_none() && self.brought_nothing && now - last >= wait
+    }
+}
+
 impl MusicRequests {
     fn stuck_ms(&self) -> i64 {
         let days = self.c.settings.get(STUCK_DAYS_KEY).ok().flatten();
@@ -78,6 +100,7 @@ impl MusicRequests {
         w: &LidarrWiring,
         api: &dyn LidarrApi,
         open: &[Id],
+        given_up: &[Id],
     ) -> Result<usize> {
         // Without the queue nothing can be said.
         let Ok(queue) = api.queued().await else {
@@ -90,8 +113,14 @@ impl MusicRequests {
             matches!(r, Ok(Ok(r)) if r.state == RequestState::Processing)
         });
         let mut changed = 0;
+        // One new search a round, however many are due.
+        let mut may_search = true;
         for id in open {
-            changed += usize::from(self.judge_one(w, api, *id, &queue, &mut alive).await?);
+            let one = self.judge_one(w, api, *id, &queue, &mut alive, &mut may_search);
+            changed += usize::from(one.await?);
+        }
+        for id in given_up {
+            changed += usize::from(self.goes_on(*id, &queue, &mut alive)?);
         }
         if alive != was {
             self.save_alive(&alive)?;
@@ -106,6 +135,7 @@ impl MusicRequests {
         id: Id,
         queue: &[Queued],
         alive: &mut Alive,
+        may_search: &mut bool,
     ) -> Result<bool> {
         let (now, key) = (self.now(), id.to_string());
         let Some(part) = self.lidarr_part(id)? else {
@@ -117,11 +147,7 @@ impl MusicRequests {
         if r.state != RequestState::Processing {
             return Ok(false);
         }
-        let loads = queue.iter().any(|q| match part.artist {
-            Some(a) => q.artist == a,
-            None => q.album == part.album,
-        });
-        if loads {
+        if part.loads(queue) {
             let fresh = alive.get(&key).is_some_and(|t| now - t < ALIVE_REFRESH_MS);
             if !fresh {
                 alive.insert(key, now);
@@ -132,7 +158,8 @@ impl MusicRequests {
         let since = *alive.entry(key.clone()).or_insert(now);
         let over = now - since >= self.stuck_ms();
         let quiet = part.brought_nothing && now - since >= SEARCH_MS && r.error.is_none();
-        if !over && !(quiet && Self::look_due(w, id, now)) {
+        let again = *may_search && !over && part.search_due(since, now);
+        if !over && !((quiet || again) && Self::look_due(w, id, now)) {
             return Ok(false);
         }
         // With a file only the library is late, and what is not out yet is waited for on purpose.
@@ -149,6 +176,19 @@ impl MusicRequests {
             }
             return Ok(false);
         }
+        if again {
+            *may_search = false;
+            match api.search_album(part.album, &r.mbid).await {
+                Ok(search) => self.lidarr_again(w, id, search)?,
+                Err(e) => {
+                    tracing::warn!(error = %e, "searching for an album once more failed");
+                    // Lidarr may be searching: without the count it would be asked at every look.
+                    if e.may_be_done() {
+                        self.lidarr_again(w, id, None)?;
+                    }
+                }
+            }
+        }
         if !over {
             return self.note_nothing(r, Some(NOTHING_FOUND));
         }
@@ -159,7 +199,34 @@ impl MusicRequests {
         self.keep(&r)
     }
 
-    fn look_due(w: &LidarrWiring, id: Id, now: i64) -> bool {
+    /// Given up, and Lidarr loads it now: it is on its way again, with its full time.
+    fn goes_on(&self, id: Id, queue: &[Queued], alive: &mut Alive) -> Result<bool> {
+        let loads = self.lidarr_part(id)?.is_some_and(|p| p.loads(queue));
+        let Ok(mut r) = self.c.repo.get(id) else {
+            return Ok(false);
+        };
+        if !loads || r.state != RequestState::Failed {
+            return Ok(false);
+        }
+        // Somebody asked for it once more meanwhile: that request tells of it.
+        let other = |o: &MusicRequest| {
+            o.id != id && o.kind == r.kind && o.mbid == r.mbid && o.state.is_active()
+        };
+        if self.every(None)?.iter().any(other) {
+            return Ok(false);
+        }
+        self.step(&mut r, &RequestEvent::Retry)?;
+        self.step(&mut r, &RequestEvent::Sent)?;
+        r.error = None;
+        let done = self.c.repo.update_if_state(&r, RequestState::Failed)?;
+        if done {
+            alive.insert(id.to_string(), self.now());
+            self.emit(id);
+        }
+        Ok(done)
+    }
+
+    pub(super) fn look_due(w: &LidarrWiring, id: Id, now: i64) -> bool {
         let mut all = w.looked.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|_, t| now - *t < LOOK_MS);
         if all.contains_key(&id) {

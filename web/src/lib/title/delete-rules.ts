@@ -208,6 +208,16 @@ const possible = (d: DeletePreview): DeletePart[] => d.parts.filter((p) => p.pos
 /** A film: everything. A series: nothing, so a quick tap on the button never takes a whole series along. */
 export const firstPicked = (d: DeletePreview): string[] => (d.item.kind === 'movie' ? possible(d).map((p) => p.id) : []);
 
+/** What the window is opened from: an open season, a request in its quality. */
+export interface About { season?: number; is4k?: boolean }
+/** The quality a request is for; undefined without one, then both are meant. */
+export const isFor4k = (r: { is4k?: boolean } | null | undefined): boolean | undefined => (r ? r.is4k === true : undefined);
+/** Only that, and only where it has files. One that is only asked for is never ticked by itself, its request may stay. */
+export const aboutPicked = (d: DeletePreview, { season, is4k }: About): string[] =>
+  season === undefined && (is4k === undefined || d.item.kind !== 'movie')
+    ? firstPicked(d)
+    : possible(d).filter((p) => p.files > 0 && (season === undefined || p.season === season) && (is4k === undefined || (p.quality === '4k') === is4k)).map((p) => p.id);
+
 /** What stays ticked when the list was read again after a part failed. */
 export const stillPicked = (d: DeletePreview, picked: string[]): string[] => possible(d).filter((p) => picked.includes(p.id)).map((p) => p.id);
 

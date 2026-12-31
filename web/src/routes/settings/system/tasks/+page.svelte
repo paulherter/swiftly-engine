@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { admin, type AdminTask } from '#lib/api/admin';
+  import { admin, type AdminTask, type NightWindow } from '#lib/api/admin';
   import { errorText } from '#lib/api/error-text';
   import { t } from '#lib/i18n';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import Sign from '#lib/parts/Sign.svelte';
   import { toast } from '#lib/parts/toast';
+  import Form from '#lib/settings/Form.svelte';
+  import { clockMinutes, clockText, timeLine } from '#lib/settings/person-rules';
   import { failed, share, taskGroups, taskLine, taskName } from '#lib/settings/task-rules';
   import Wait from '#lib/settings/Wait.svelte';
   import { features } from '#lib/state/features.svelte';
@@ -14,9 +16,15 @@
 
   let view = $state<Load<AdminTask[]>>(loading);
   let busy = $state<Record<string, boolean>>({});
+  let night = $state<NightWindow | null>(null);
+  let moving = $state(false);
   async function load() {
     view = loading;
-    view = await settle(async () => (await admin.tasks()).tasks);
+    view = await settle(async () => {
+      const r = await admin.tasks();
+      night = r.nightWindow ?? null;
+      return r.tasks;
+    });
   }
   // A running job changes while somebody looks: the list stays on screen when one look fails.
   async function look() {
@@ -30,6 +38,17 @@
     }, 2000);
     return () => clearInterval(timer);
   });
+
+  async function move(v: Record<string, string>) {
+    const [from, to] = [clockMinutes(v.from), clockMinutes(v.to)];
+    if (from === undefined || to === undefined) return t('Uhrzeit wie 16:00.');
+    if (from % 1440 === to % 1440) return t('„Von“ und „Bis“ sind gleich.');
+    try {
+      night = await admin.setNightWindow({ startMinute: from, endMinute: to });
+    } catch (e) {
+      return errorText(e);
+    }
+  }
 
   async function act(x: AdminTask) {
     busy[x.key] = true;
@@ -48,6 +67,7 @@
 
 <Wait {view} again={() => void load()}>
   {#snippet children(list)}
+    {#if night}<Cells><Cell n="moon" title={t('Nachtfenster')} value={timeLine(night)} end={night.fixed ? undefined : 'go'} onclick={night.fixed ? undefined : () => (moving = true)} /></Cells>{/if}
     {#each taskGroups(list, features.on('optimized-versions')) as [title, items] (title)}
       <Cells {title}>
         {#each items as x (x.key)}
@@ -64,3 +84,15 @@
     {:else}<Cells><Cell tone="nix" title={t('Keine Aufgaben')} /></Cells>{/each}
   {/snippet}
 </Wait>
+{#if moving && night}
+  <Form
+    title={t('Nachtfenster')}
+    ok={t('Speichern')}
+    fields={[
+      { key: 'from', label: t('Von'), value: clockText(night.startMinute), max: 5 },
+      { key: 'to', label: t('Bis'), value: clockText(night.endMinute), max: 5 }
+    ]}
+    save={move}
+    close={() => (moving = false)}
+  />
+{/if}

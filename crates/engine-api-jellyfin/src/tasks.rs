@@ -122,9 +122,25 @@ pub enum CancelOutcome {
     Unsupported,
 }
 
+/// When the night tasks run, in minutes of the local day; it may cross midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NightWindow {
+    pub start_minute: u32,
+    pub end_minute: u32,
+    /// An environment variable sets it; it can not be changed here.
+    pub fixed: bool,
+}
+
 /// The job runner as the API sees it.
 pub trait TaskHost: Send + Sync {
     fn tasks(&self) -> Vec<TaskInfo>;
+    fn night_window(&self) -> Option<NightWindow> {
+        None
+    }
+    /// Moves the night window; it applies at once and is kept.
+    fn set_night_window(&self, _start_minute: u32, _end_minute: u32) -> engine_domain::Result<()> {
+        Err(engine_domain::EngineError::NotFound)
+    }
     /// Starts the task once; a task that runs already is left alone.
     fn run(&self, key: &str) -> RunOutcome;
     fn cancel(&self, key: &str) -> CancelOutcome;

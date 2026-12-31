@@ -10,8 +10,8 @@ use axum::Extension;
 use axum::http::{Method, StatusCode};
 use common::{get, world};
 use engine_api_swiftly::{
-    BackupError, BackupHost, BackupInfo, CancelOutcome, RestoreInfo, RunOutcome, TaskFailure,
-    TaskHost, TaskInfo, TaskRun, TaskState, TaskStats, TaskTrigger,
+    BackupError, BackupHost, BackupInfo, CancelOutcome, NightWindow, RestoreInfo, RunOutcome,
+    TaskFailure, TaskHost, TaskInfo, TaskRun, TaskState, TaskStats, TaskTrigger,
 };
 use serde_json::json;
 
@@ -19,6 +19,7 @@ use serde_json::json;
 struct Host {
     started: Mutex<Vec<String>>,
     running: Mutex<bool>,
+    night: Mutex<(u32, u32)>,
 }
 
 impl TaskHost for Host {
@@ -68,6 +69,21 @@ impl TaskHost for Host {
             ..backup.clone()
         };
         vec![backup, trickplay]
+    }
+    fn night_window(&self) -> Option<NightWindow> {
+        let (start_minute, end_minute) = *self.night.lock().unwrap();
+        Some(NightWindow {
+            start_minute,
+            end_minute,
+            fixed: false,
+        })
+    }
+    fn set_night_window(&self, start: u32, end: u32) -> engine_domain::Result<()> {
+        if start == end {
+            return Err(engine_domain::EngineError::invalid("endMinute", "same"));
+        }
+        *self.night.lock().unwrap() = (start, end);
+        Ok(())
     }
     fn run(&self, key: &str) -> RunOutcome {
         if key != "backup" {
@@ -193,6 +209,31 @@ async fn a_media_task_row_carries_its_counts_and_failures() {
         s["failures"][0]["reasonText"],
         "Die Datei hat kein lesbares Videobild."
     );
+}
+
+#[tokio::test]
+async fn the_night_window_is_read_and_moved_by_an_administrator() {
+    let w = world_with_hosts(&Arc::default());
+    let (root, alice) = (w.login("root").await, w.login("alice").await);
+    let put = |token: &str, body| {
+        get("/admin/tasks/night-window")
+            .method(Method::PUT)
+            .json(body)
+            .token(token)
+    };
+    let cheap = json!({"startMinute": 1320, "endMinute": 360});
+    let r = w.send(put(&alice, cheap.clone())).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = w.send(put(&root, cheap)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let night = json!({"startMinute": 1320, "endMinute": 360, "fixed": false});
+    assert_eq!(r.json(), night);
+    let r = w
+        .send(put(&root, json!({"startMinute": 5, "endMinute": 5})))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let j = w.send(get("/admin/tasks").token(&root)).await.json();
+    assert_eq!(j["nightWindow"], night);
 }
 
 #[tokio::test]

@@ -5,7 +5,8 @@ use crate::ids::new_id;
 use crate::sql::{DbResult, get_id, get_json, idb, to_json};
 use crate::sync::Tx;
 
-const MAX_ATTEMPTS: i64 = 5;
+/// After so many attempts a job ends as failed.
+pub const MAX_ATTEMPTS: i64 = 5;
 /// A failed media job (trickplay, segments) is not queued again for this long; the enqueue pass
 /// runs every few minutes and a broken file would otherwise burn ffmpeg forever.
 const FAILED_COOLDOWN_MS: i64 = 24 * 3600 * 1000;
@@ -193,6 +194,23 @@ pub fn fail(tx: &mut Tx<'_>, id: Id, error: &str, now: i64) -> Result<()> {
             )
             .db()?
     };
+    if n == 0 {
+        Err(EngineError::NotFound)
+    } else {
+        Ok(())
+    }
+}
+
+/// See `JobRepo::put_back`.
+pub fn put_back(tx: &mut Tx<'_>, id: Id, error: &str, not_before: i64) -> Result<()> {
+    let n = tx
+        .conn()
+        .execute(
+            "UPDATE job SET state = 'queued', attempts = MAX(attempts - 1, 0), error = ?1, not_before = ?2, \
+             leased_until = NULL WHERE id = ?3",
+            params![error, not_before, idb(&id)],
+        )
+        .db()?;
     if n == 0 {
         Err(EngineError::NotFound)
     } else {

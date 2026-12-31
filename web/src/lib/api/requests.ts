@@ -1,6 +1,6 @@
 // Requests (Seerr) and discovery.
 import { call, qs } from './core';
-import type { DiscoverCard, DiscoverDetail, FoundPerson, PersonFilms, RequestRights, RequestRow, SeasonEpisode } from './types';
+import type { DiscoverCard, DiscoverDetail, DiscoverRow, FoundPerson, PersonFilms, RequestRights, RequestRow, SeasonEpisode, StreamService } from './types';
 
 /** What a manager may choose while approving (`POST /requests/{id}/approve`); every field is optional. */
 export interface ApproveChoices { server?: string; profile?: number; root?: string; tags?: number[]; seasons?: number[]; languageProfile?: number }
@@ -60,6 +60,10 @@ export const requestsApi = {
   discoverRecommended: (kind: 'movie' | 'tv', tmdbId: number) => call<{ results: DiscoverCard[] }>('GET', `/discover/${kind}/${tmdbId}/recommended`).then((r) => r.results),
   /** A person by TMDB's number with their titles; only the built-in service has them (404 with a Seerr). */
   discoverPerson: (id: number, signal?: AbortSignal) => call<PersonFilms>('GET', `/discover/person/${id}`, undefined, {}, signal),
+  /** One page of a row; `service` narrows a popular one to a streaming service. Only the built-in service has rows (404 with a Seerr). */
+  discoverRow: (id: string, q: { page?: number; service?: number; edition?: number } = {}) => call<DiscoverRow>('GET', `/discover/rows/${id}${qs(q)}`),
+  /** The streaming services of the server's country, the best known first. */
+  discoverServices: () => call<{ region: string; services: StreamService[] }>('GET', '/discover/services').then((r) => r.services),
   popular: (kind: 'movie' | 'tv') => call<{ results: DiscoverCard[] }>('GET', `/discover/popular${qs({ kind })}`).then((r) => r.results),
   /** Manager: let a waiting request through. */
   approve: (id: string, choices?: ApproveChoices) => call<RequestRow>('POST', `/requests/${id}/approve`, choices),

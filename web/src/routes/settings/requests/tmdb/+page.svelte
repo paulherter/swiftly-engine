@@ -39,7 +39,7 @@
 <Wait {view} again={() => void load()}>
   {#snippet children(s)}
     <!-- The sentence is TMDB's own and stays in English. -->
-    <Cells foot="This product uses the TMDB API but is not endorsed or certified by TMDB.">
+    <Cells foot="This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."> <!-- design: allow TMDB requires this notice -->
       <Cell n="key" title={t('Eigener Schlüssel')} value={s.set ? '••••••••••••' : s.builtIn ? t('Eingebaut') : t('Keiner')} end="go" onclick={() => (form = true)} />
       {#if s.set}<Cell n="trash" tone="kill" title={t('Eigenen Schlüssel entfernen')} onclick={() => void drop()} />{/if}
     </Cells>

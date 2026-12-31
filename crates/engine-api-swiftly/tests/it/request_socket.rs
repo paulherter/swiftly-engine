@@ -21,7 +21,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::common::{World, get, world};
+use crate::common::{World, get, world, world_avatars};
 
 struct Tmdb;
 impl DiscoverSource for Tmdb {
@@ -198,7 +198,7 @@ async fn a_title_of_the_catalogue_names_its_page_here() {
     let (alice, bob) = (w.login("alice").await, w.login("bob").await);
     let check = async |token: &str, path: &str, item: Option<Id>| {
         let v = w.send(get(path).token(token)).await.json();
-        assert_eq!(v["inLibrary"], path != "/discover/movie/45", "{v}");
+        assert_eq!(v["inLibrary"], item.is_some(), "{path}: {v}");
         let named = v.get("itemId").map(|x| x.as_str().unwrap().to_owned());
         assert_eq!(named, item.map(|i| i.to_string()), "{path}: {v}");
         for hidden in [secret, public, show].iter().filter(|x| Some(**x) != item) {
@@ -326,7 +326,13 @@ async fn three_ways(w: &World, token: &str, ws: &mut Ws, path: &str, e: Event) -
 /// `userName` is for who decides on requests, not for who may merely read all of them.
 #[tokio::test]
 async fn only_who_approves_reads_the_name_behind_a_request() {
-    let (w, svc, _, store) = rig_with(world(), |s| Arc::new(s.clone()));
+    // Bob has a picture.
+    let faces = std::env::temp_dir().join(format!("asked-faces-{}", std::process::id()));
+    let w = world_avatars(faces.clone());
+    engine_auth::avatar::AvatarStore::new(faces.clone())
+        .put(w.bob, &[0xff, 0xd8, 0xff, 0xe0])
+        .unwrap();
+    let (w, svc, _, store) = rig_with(w, |s| Arc::new(s.clone()));
     let (root, alice, bob) = (
         w.login("root").await,
         w.login("alice").await,
@@ -370,6 +376,11 @@ async fn only_who_approves_reads_the_name_behind_a_request() {
             for v in three_ways(&w, token, &mut ws, &path, e).await {
                 assert_eq!(v["id"], r.id.to_string());
                 assert_eq!(v.get("userName"), name.map(|n| json!(n)).as_ref(), "{v}");
+                assert_eq!(
+                    v.get("hasAvatar"),
+                    name.map(|_| json!(true)).as_ref(),
+                    "{v}"
+                );
             }
         }
     }
@@ -384,6 +395,7 @@ async fn only_who_approves_reads_the_name_behind_a_request() {
         (&v["state"], &v["userName"]),
         (&json!("declined"), &json!(bobs_name))
     );
+    std::fs::remove_dir_all(faces).unwrap();
 }
 
 #[tokio::test]
@@ -653,6 +665,24 @@ async fn a_music_request_change_reaches_the_owner_and_readers_only() {
             assert_ne!(v["type"], "music_request", "{v}");
         }
     }
+    // Taken back in one window: the others hear that it is gone.
+    sink.0.lock().unwrap().clear();
+    svc.delete(&admin, r.id).unwrap();
+    let events: Vec<Event> = sink.0.lock().unwrap().clone();
+    assert!(!events.is_empty(), "a delete is told");
+    for e in events {
+        w.core.hub().emit(e);
+    }
+    let m = loop {
+        let v = next(&mut owner, 5).await.expect("the owner is told");
+        if v["type"] == "request_removed" {
+            break v;
+        }
+    };
+    assert_eq!(
+        m,
+        json!({"type": "request_removed", "id": r.id.to_string()})
+    );
 }
 
 /// The `jobs` topic is for administrators; a PIN sign-in is never one (SEC-15).

@@ -302,6 +302,8 @@ impl<T: HttpTransport> MetaJob<T> {
             parent: Some(row.id),
             recursive: true,
             kinds: vec![child_kind],
+            // A deleted first episode still names the folder it once lay in.
+            hide_missing: true,
             limit: 1,
             ..ItemQuery::default()
         };
@@ -312,7 +314,7 @@ impl<T: HttpTransport> MetaJob<T> {
                 stem: None,
             });
         };
-        let Some(f) = child.files.first() else {
+        let Some(f) = child.files.iter().find(|f| f.missing_since.is_none()) else {
             return Ok(Located {
                 dirs: vec![],
                 stem: None,
@@ -727,13 +729,16 @@ impl<T: HttpTransport> MetaJob<T> {
         }
         let name = remote.trim_start_matches('/');
         let dest = self.env.cache_dir.join("tmdb").join(size).join(name);
-        if dest.is_file() {
+        // An empty file is what a power cut or a full disk left.
+        if fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 0) {
             return Ok(dest);
         }
         let bytes = client.download_image(size, remote).await?;
         // Writing up to 20 MB and decoding the picture block; neither runs on a runtime worker.
         tokio::task::spawn_blocking(move || {
-            let tmp = dest.with_extension("part");
+            // Two titles may ask for the same picture at the same time.
+            let n = PART.fetch_add(1, Ordering::Relaxed);
+            let tmp = dest.with_extension(format!("{n}.part"));
             fs::create_dir_all(dest.parent()?).ok()?;
             fs::write(&tmp, &bytes).ok()?;
             fs::rename(&tmp, &dest).ok()?;
@@ -1137,26 +1142,6 @@ impl<T: HttpTransport> MetaJob<T> {
         }
         if let Some((d, _)) = &details {
             let have = |k: &str| locals.iter().any(|l| l.kind == k);
-            for (kind, size, remote) in provider_images(row.kind, d) {
-                let skip = have(kind)
-                    || chosen.iter().any(|(k, n)| *n == 0 && k == kind)
-                    || (row.kind == ItemKind::Episode && kind == "backdrop");
-                let (false, Some(r)) = (skip, remote) else {
-                    continue;
-                };
-                match self.fetch_checked(size, r).await {
-                    Ok(p) => {
-                        let _ = self.put_image(ImageOwner::Item, id, kind, 0, "tmdb", &p);
-                    }
-                    Err(e) if e.is_transient() => {
-                        tracing::warn!(error = %e, "a picture failed, will retry later");
-                        unanswered = unanswered.max(Some(e.retry_after().unwrap_or_default()));
-                    }
-                    Err(_) => {}
-                }
-            }
-            // Portraits of the first cast members.
-            let people = self.env.meta.people(id)?;
             let wanted: Vec<_> = d
                 .patch
                 .people
@@ -1164,6 +1149,18 @@ impl<T: HttpTransport> MetaJob<T> {
                 .flatten()
                 .filter_map(|c| Some((c.tmdb_id?, c.profile.clone()?)))
                 .collect();
+            let mut downloads = Vec::new();
+            for (kind, size, remote) in provider_images(row.kind, d) {
+                let skip = have(kind)
+                    || chosen.iter().any(|(k, n)| *n == 0 && k == kind)
+                    || (row.kind == ItemKind::Episode && kind == "backdrop");
+                let (false, Some(r)) = (skip, remote) else {
+                    continue;
+                };
+                downloads.push(self.take_picture(ImageOwner::Item, id, kind, size, r));
+            }
+            // Portraits of the first cast members.
+            let people = self.env.meta.people(id)?;
             let later = matches!(row.kind, ItemKind::Season | ItemKind::Episode);
             for pv in people.iter().take(if later { usize::MAX } else { 12 }) {
                 let Some((_, remote)) = wanted.iter().find(|(t, _)| Some(*t) == pv.tmdb_id) else {
@@ -1183,7 +1180,21 @@ impl<T: HttpTransport> MetaJob<T> {
                     }
                     continue;
                 }
-                self.put_portrait(pv.person_id, remote).await;
+                let person = pv.person_id;
+                downloads.push(self.take_picture(
+                    ImageOwner::Person,
+                    person,
+                    "primary",
+                    "w185",
+                    remote,
+                ));
+            }
+            // Side by side: one after the other they are most of the time a title takes.
+            for (owner, open) in together(downloads, PICTURES_AT_ONCE).await {
+                // A title without its picture is asked for again, a face comes with the refresh.
+                if owner == ImageOwner::Item {
+                    unanswered = unanswered.max(open);
+                }
             }
         }
         if ask {
@@ -1196,6 +1207,30 @@ impl<T: HttpTransport> MetaJob<T> {
             return Ok(Outcome::NoMatch);
         }
         Ok(Outcome::Updated { fields, online })
+    }
+
+    /// Fetches one picture and stores it at once, so the first one shows while others still load.
+    /// When TMDB did not answer: how long it wants to be left alone.
+    async fn take_picture(
+        &self,
+        owner: ImageOwner,
+        id: Id,
+        kind: &'static str,
+        size: &'static str,
+        remote: &str,
+    ) -> (ImageOwner, Option<Duration>) {
+        let open = match self.fetch_checked(size, remote).await {
+            Ok(p) => {
+                let _ = self.put_image(owner, id, kind, 0, "tmdb", &p);
+                None
+            }
+            Err(e) if e.is_transient() => {
+                tracing::warn!(error = %e, "a picture failed, will retry later");
+                Some(e.retry_after().unwrap_or_default())
+            }
+            Err(_) => None,
+        };
+        (owner, open)
     }
 
     async fn put_portrait(&self, person: Id, remote: &str) {
@@ -1504,6 +1539,43 @@ impl<T: HttpTransport + 'static> engine_domain::Identifier for BlockingIdentifie
 }
 
 #[allow(dead_code)]
+/// So many pictures of one title are fetched at the same time.
+const PICTURES_AT_ONCE: usize = 6;
+
+/// Number of the next unfinished picture file.
+static PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Runs all of them, at most `at_once` at the same time; the answers come as they are ready.
+async fn together<F: Future>(all: Vec<F>, at_once: usize) -> Vec<F::Output> {
+    let mut waiting = all.into_iter();
+    let mut running: Vec<std::pin::Pin<Box<F>>> = Vec::new();
+    let mut done = Vec::new();
+    std::future::poll_fn(move |cx| {
+        loop {
+            while running.len() < at_once.max(1)
+                && let Some(f) = waiting.next()
+            {
+                running.push(Box::pin(f));
+            }
+            let before = done.len();
+            running.retain_mut(|f| match f.as_mut().poll(cx) {
+                std::task::Poll::Ready(x) => {
+                    done.push(x);
+                    false
+                }
+                std::task::Poll::Pending => true,
+            });
+            if running.is_empty() && waiting.len() == 0 {
+                return std::task::Poll::Ready(std::mem::take(&mut done));
+            }
+            if done.len() == before {
+                return std::task::Poll::Pending;
+            }
+        }
+    })
+    .await
+}
+
 const _RETRY: Duration = Duration::from_secs(0);
 
 /// Searches by the full name, then by its head part, each with the year and then without it.

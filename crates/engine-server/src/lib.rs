@@ -35,6 +35,7 @@ mod notify;
 pub mod ops;
 pub mod optimize;
 mod pictures;
+mod plugins;
 pub mod privdrop;
 pub mod recovery;
 pub mod requests;
@@ -111,6 +112,7 @@ pub struct App {
     /// What the UDP 7359 discovery answer needs; `None` when discovery is off or the server is broken.
     discovery: Option<DiscoverySettings>,
     ext_hooks: Option<Arc<ext_hooks::ExtService>>,
+    plugins: Option<engine_plugins::Plugins>,
     updates: Option<Arc<selfupdate::Updates>>,
     passing: bool,
 }
@@ -226,6 +228,7 @@ fn broken_app(passing: bool, health: HealthBoard, started: Instant) -> App {
         watchdog: watchdog::Watchdog::new(Arc::new(clock::SystemClock)),
         discovery: None,
         ext_hooks: None,
+        plugins: None,
     }
 }
 
@@ -754,10 +757,21 @@ fn boot_full(
     );
     let initial_scan_done = Arc::new(AtomicBool::new(false));
     // Night window, new titles by day, pause while anyone plays (gate.rs).
-    let gate = gate::Gate::from_env(Arc::new(clock::SystemClock), Arc::clone(&initial_scan_done));
+    let night = engine_domain::SettingRepo::get(&store, gate::WINDOW_KEY)
+        .ok()
+        .flatten();
+    let gate = gate::Gate::from_env(
+        Arc::new(clock::SystemClock),
+        Arc::clone(&initial_scan_done),
+        night.as_ref().and_then(serde_json::Value::as_str),
+    );
     scanner::set_full_scan_gate({
         let g = Arc::clone(&gate);
         Arc::new(move || g.in_window())
+    });
+    scanner::set_used_since({
+        let (g, devices) = (Arc::clone(&gate), store.clone());
+        Arc::new(move |since| g.used_since(&devices, since))
     });
     // Metadata: NFO and local images always, TMDB with a key.
     let wake = meta::MetaWake::default();
@@ -836,6 +850,7 @@ fn boot_full(
             cfg,
         ))),
         Some(tasks.clone()),
+        Some(core.hub().subscribe()),
     );
 
     // First admin from the environment (the NAS .env), else the local setup route.
@@ -932,6 +947,19 @@ fn boot_full(
     {
         let c = core.clone();
         gate.set_playing_source(move |now| c.someone_playing(now));
+        let c = core.clone();
+        let s = store.clone();
+        gate.set_watchable_source(move |ids| {
+            use engine_domain::{ItemKind, ItemRepo};
+            let rows = ItemRepo::by_ids(&s, ids).unwrap_or_default();
+            let video = |i: &engine_domain::Id| {
+                rows.get(i)
+                    .is_some_and(|r| matches!(r.kind, ItemKind::Movie | ItemKind::Episode))
+            };
+            ids.iter().copied().filter(video).collect()
+        });
+        // Where the speed of reading can not be seen it can not be kept low either.
+        gate.set_converting_source(move || c.converts_now() || !engine_ffmpeg::proc::can_pace());
     }
     let mixprep = mixprep::start(core.clone(), Arc::clone(&gate), tasks.clone());
     imgwarm::start(
@@ -1087,7 +1115,12 @@ fn boot_full(
         )))
         .layer(axum::Extension(notices_svc.clone()))
         .layer(axum::Extension(subtitles_svc.clone()));
-    let v1 = v1.layer(axum::Extension(music_requests.clone()));
+    let v1 = v1
+        .layer(axum::Extension(music_requests.clone()))
+        .layer(axum::Extension(meta::wide_pictures(
+            music_requests.clone(),
+            &cfg.cache_dir,
+        )));
     let v1 = if cfg.music {
         v1.layer(axum::Extension(engine_api_swiftly::MusicOn))
     } else {
@@ -1107,6 +1140,10 @@ fn boot_full(
         None => v1,
     };
     let v1 = match meta::music_covers(&cfg.cache_dir) {
+        Some(c) => v1.layer(axum::Extension(c)),
+        None => v1,
+    };
+    let v1 = match meta::song_catalog(&cfg.cache_dir) {
         Some(c) => v1.layer(axum::Extension(c)),
         None => v1,
     };
@@ -1152,6 +1189,18 @@ fn boot_full(
     );
     let v1 = v1.layer(axum::Extension(
         Arc::clone(&ext_svc) as Arc<dyn engine_api_swiftly::ExtHooks>
+    ));
+    let plugins_svc = plugins::build(
+        &store,
+        &master,
+        cfg,
+        &core,
+        &notices_svc,
+        &notify_svc,
+        &health,
+    );
+    let v1 = v1.layer(axum::Extension(
+        Arc::new(plugins::Host(plugins_svc.clone())) as Arc<dyn engine_api_swiftly::PluginHost>,
     ));
     let v1 = v1
         .layer(axum::Extension(
@@ -1306,6 +1355,7 @@ fn boot_full(
             bind: ([0, 0, 0, 0], discovery::PORT).into(),
         }),
         ext_hooks: Some(ext_svc),
+        plugins: Some(plugins_svc),
         updates: Some(updates),
         passing: false,
     }
@@ -1341,6 +1391,9 @@ impl App {
         }
         if let Some(e) = &self.ext_hooks {
             e.spawn_loop();
+        }
+        if let Some(p) = &self.plugins {
+            p.start();
         }
         if let Some(u) = &self.updates {
             u.spawn();
@@ -1453,6 +1506,9 @@ impl App {
 
     /// Checkpoints and closes the database (after the listener is down).
     pub fn close(&self) {
+        if let Some(p) = &self.plugins {
+            p.close();
+        }
         self.watchdog.cancel_all();
         if let Some(r) = self.notices.as_ref().and_then(|n| n.relay()) {
             r.stop();

@@ -445,17 +445,24 @@ pub(crate) async fn items_inner_with(
     let mut query = build_query(&a.query)?;
     tweak(&mut query);
     filters::note_unread(&a.query, &a.session.device.app);
+    // Swiftly Player asks for `DateCreated` and shows it as the newest: a series counts with its
+    // newest episode there. Any other app gets the date it names.
+    let player = engine_core::tcswitch::is_swiftly_client(&a.session.device.app);
     for (field, _) in &mut query.sort {
+        if player && *field == SortField::DateCreated {
+            *field = SortField::DateLastContentAdded;
+        }
         if matches!(field, SortField::Shuffle(_)) {
             let list = filters::list_name(&a.query);
             *field = SortField::Shuffle(st.core.shuffle_seed(&a.session, &list, query.start == 0));
         }
     }
-    // Tracks of one album or artist come in album order unless the client sorts.
-    if query.sort.is_empty() && query.kinds == [ItemKind::Track] && query.parent.is_some() {
+    // Tracks of one album or artist come in album order unless the client sorts or searches.
+    let by_place = query.sort.is_empty() && query.search.is_none();
+    if by_place && query.kinds == [ItemKind::Track] && query.parent.is_some() {
         query.sort = vec![(SortField::TrackNumber, SortOrder::Ascending)];
     }
-    if query.sort.is_empty() && query.kinds == [ItemKind::Track] && !query.filter.below.is_empty() {
+    if by_place && query.kinds == [ItemKind::Track] && !query.filter.below.is_empty() {
         query.sort = vec![
             (SortField::Album, SortOrder::Ascending),
             (SortField::TrackNumber, SortOrder::Ascending),
@@ -492,7 +499,7 @@ pub(crate) async fn items_inner_with(
             let mut members = members;
             members.retain(|m| picked.is_empty() || picked.contains(m));
             query.filter.among = Some(members);
-            if query.sort.is_empty() {
+            if by_place {
                 query.sort = vec![(SortField::PremiereDate, SortOrder::Ascending)];
             }
         }
@@ -581,11 +588,24 @@ pub(crate) async fn items_inner_with(
         || fields.trickplay;
     let unpaged = a.query.u32("limit")?.is_none();
     let count = a.query.bool("enabletotalrecordcount") != Some(false);
+    query.no_pictures = a.query.bool("enableimages") == Some(false);
+    query.no_user_data = a.query.bool("enableuserdata") == Some(false);
+    let state = !query.no_user_data;
     let s = a.session;
     // The rows, their chapters and trickplay answers all come from disk: one blocking task.
     let (items, total, start) = blocking(&st.core, move |c| {
-        let mut page = if unpaged {
+        let mut page = if let Some(text) = query.search.take() {
+            // As in the browser: the closest title first (unless the app sorts), umlauts written
+            // out, small mistakes.
+            query.skip_total = !count;
+            if unpaged {
+                query.limit = u32::MAX;
+            }
+            c.search_items(&s, query, &text, true, with_sources)?
+        } else if unpaged {
             c.items_unpaged(&s, query, with_sources)?
+        } else if query.limit > ItemQuery::MAX_LIMIT {
+            c.items_long(&s, query, with_sources)?
         } else {
             c.items_ex(&s, query, with_sources)?
         };
@@ -597,6 +617,9 @@ pub(crate) async fn items_inner_with(
             .iter()
             .filter_map(|v| {
                 let mut d = list_dto_core(c, v, &fields)?;
+                if !state {
+                    d.user_data = None;
+                }
                 if fields.chapters {
                     add_chapters(c, v, &mut d);
                 }

@@ -2,7 +2,8 @@
 //! built from `&'static str` fragments, every user value is a bound parameter, sort columns come
 //! from an enum-to-literal map, FTS input goes through `fts_phrase`.
 
-use engine_domain::{EngineError, Id, ItemQuery, Result, SortField, SortOrder};
+use engine_domain::search_text::{PersonName, TitleRow, TitleScope};
+use engine_domain::{EngineError, Id, ItemKind, ItemQuery, Result, SortField, SortOrder};
 use rusqlite::Connection;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
@@ -12,7 +13,8 @@ use crate::sql::{DbResult, get_id, idb};
 /// Searches shorter than this are a prefix of `sort_title`; from here on a substring match.
 pub const FTS_MIN_CHARS: usize = 3;
 const FTS_MAX_CHARS: usize = 200;
-/// Most values in one list filter.
+/// Most values in one list filter. Of the server's own `ids` there may be more
+/// ([`ItemQuery::own_ids`]).
 pub const MAX_LIST: usize = 500;
 /// Largest `start` offset.
 pub const MAX_START: u32 = 10_000_000;
@@ -103,6 +105,11 @@ fn push_tag_rules(b: &mut Built, v: &engine_domain::Visibility) {
         for t in &v.allowed_tags {
             b.bind(t.clone());
         }
+        // What a plugin says about a title never opens it for somebody.
+        b.push(
+            " AND NOT EXISTS (SELECT 1 FROM item_value tq WHERE tq.item_id = tv.item_id \
+             AND tq.kind = 'plugin_tag' AND ulower(trim(tq.value)) = ulower(trim(tv.value)))",
+        );
         b.push(OF_ITEM);
     }
 }
@@ -144,7 +151,13 @@ fn push_has_episode(b: &mut Built, v: &engine_domain::Visibility, user: Id, open
     }
     b.push("WHERE i.kind = 'episode' AND i.missing_since IS NULL ");
     if open {
-        b.push("AND COALESCE(u.played, 0) = 0 ");
+        b.push(
+            "AND COALESCE(u.played, 0) = 0 \
+             AND (NOT EXISTS (SELECT 1 FROM episode e WHERE e.item_id = i.id AND e.number IS NULL) \
+             OR NOT EXISTS (SELECT 1 FROM item n2 CROSS JOIN item i2 ON i2.parent_id = n2.id \
+             CROSS JOIN episode e2 ON e2.item_id = i2.id WHERE n2.parent_id = s.id AND e2.number IS NOT NULL \
+             AND i2.missing_since IS NULL)) ",
+        );
     }
     push_age_and_tags(b, v);
     b.push(") ");
@@ -185,6 +198,144 @@ pub fn fts_phrase(text: &str) -> String {
     out
 }
 
+/// The titles that share a word with a search (`ItemRepo::titles_like`), with what they lie in.
+pub fn titles_like(
+    conn: &Connection,
+    kinds: &[engine_domain::ItemKind],
+    scope: &TitleScope,
+) -> Result<Vec<TitleRow>> {
+    titles_like_at_most(conn, kinds, scope, TitleScope::ALL_MOST)
+}
+
+/// [`titles_like`] with at most `most` titles of each kind for [`TitleScope::All`], the newest.
+pub fn titles_like_at_most(
+    conn: &Connection,
+    kinds: &[engine_domain::ItemKind],
+    scope: &TitleScope,
+    most: usize,
+) -> Result<Vec<TitleRow>> {
+    let mut out = Vec::new();
+    if let TitleScope::Words(words) = scope {
+        let mut b = Built::new();
+        b.push(TITLE_COLUMNS);
+        b.push(
+            "NULLIF(item_fts.artist, '') \
+             FROM item_fts CROSS JOIN item i ON i.rowid = item_fts.rowid ",
+        );
+        b.push(TITLE_ABOVE);
+        b.push(" AND i.kind IN ");
+        b.placeholders(kinds.len());
+        for k in kinds {
+            b.bind(k.as_str().to_owned());
+        }
+        b.push(" AND item_fts MATCH ?");
+        let any: Vec<String> = words.iter().map(|w| fts_phrase(w)).collect();
+        b.bind(any.join(" OR "));
+        read_titles(conn, &b, kinds, &mut out)?;
+        return Ok(out);
+    }
+    // The index has nothing to say here, and its text is many times that of the titles: only the
+    // guest of a song is looked up in it, for the songs that are read. Kind by kind, so that each
+    // is read along its index and the songs do not use up the room of the albums.
+    for kind in kinds {
+        let mut b = Built::new();
+        b.push(TITLE_COLUMNS);
+        b.push(if *kind == engine_domain::ItemKind::Track {
+            "(SELECT NULLIF(f.artist, '') FROM item_fts f WHERE f.rowid = i.rowid) FROM item i "
+        } else {
+            "NULL FROM item i "
+        });
+        b.push(TITLE_ABOVE);
+        b.push(" AND i.kind = ?");
+        b.bind(kind.as_str().to_owned());
+        if let TitleScope::Start(start) = scope {
+            let n = i64::try_from(start.chars().count()).unwrap_or(0);
+            b.push(
+                " AND (substr(name_fold(i.sort_title), 1, ?) = ? \
+                 OR substr(name_fold(i.title), 1, ?) = ?)",
+            );
+            b.bind(n);
+            b.bind(start.clone());
+            b.bind(n);
+            b.bind(start.clone());
+        } else {
+            b.push(" ORDER BY i.added_at DESC LIMIT ?");
+            b.bind(i64::try_from(most).unwrap_or(i64::MAX));
+        }
+        read_titles(conn, &b, std::slice::from_ref(kind), &mut out)?;
+    }
+    Ok(out)
+}
+
+/// What [`read_titles`] reads; the artist tag follows as the last column.
+const TITLE_COLUMNS: &str = "SELECT i.id, i.kind, i.title, i.original_title, i.sort_title, \
+     i.year, p.title, g.title, ";
+const TITLE_ABOVE: &str = "LEFT JOIN item p ON p.id = i.parent_id \
+     LEFT JOIN item g ON g.id = p.parent_id WHERE i.missing_since IS NULL";
+
+fn read_titles(
+    conn: &Connection,
+    b: &Built,
+    kinds: &[engine_domain::ItemKind],
+    out: &mut Vec<TitleRow>,
+) -> Result<()> {
+    let mut stmt = conn.prepare_cached(&b.sql).db()?;
+    let mut rows = stmt.query(params_from_iter(b.params.iter())).db()?;
+    while let Some(r) = rows.next().db()? {
+        let kind: String = r.get(1).db()?;
+        let Some(kind) = kinds.iter().find(|k| k.as_str() == kind) else {
+            continue;
+        };
+        let above: [Option<String>; 2] = [r.get(6).db()?, r.get(7).db()?];
+        out.push(TitleRow {
+            id: get_id(r, 0).db()?,
+            kind: *kind,
+            title: r.get(2).db()?,
+            original_title: r.get(3).db()?,
+            sort_title: r.get(4).db()?,
+            year: r.get(5).db()?,
+            artist: r.get(8).db()?,
+            above: above.into_iter().flatten().collect(),
+        });
+    }
+    Ok(())
+}
+
+/// The people a search may mean (`MetaRepo::names_like`).
+pub fn names_like(conn: &Connection, scope: &TitleScope) -> Result<Vec<PersonName>> {
+    let mut b = Built::new();
+    b.push(
+        "SELECT p.id, p.name, p.tmdb_id FROM person p \
+         WHERE EXISTS (SELECT 1 FROM item_person ip WHERE ip.person_id = p.id)",
+    );
+    match scope {
+        TitleScope::Words(words) => {
+            b.push(" AND (0");
+            for w in words {
+                b.push(" OR instr(name_fold(p.name), ?) > 0");
+                b.bind(w.clone());
+            }
+            b.push(")");
+        }
+        TitleScope::Start(start) => {
+            b.push(" AND instr(' ' || name_fold(p.name), ?) > 0");
+            b.bind(format!(" {start}"));
+        }
+        TitleScope::All => {}
+    }
+    let mut stmt = conn.prepare_cached(&b.sql).db()?;
+    stmt.query_map(params_from_iter(b.params.iter()), |r| {
+        Ok(PersonName {
+            id: get_id(r, 0)?,
+            name: r.get(1)?,
+            tmdb_id: r.get(2)?,
+        })
+    })
+    .db()?
+    .collect::<std::result::Result<_, _>>()
+    .db()
+}
+
 fn resolve_ids(conn: &Connection, ids: &[Id]) -> Result<Vec<Id>> {
     let mut out = Vec::new();
     for id in ids {
@@ -212,6 +363,15 @@ fn push_filter(b: &mut Built, f: &engine_domain::ItemFilter) {
             b.bind(idb(id).to_vec());
         }
         b.push(" ");
+    }
+    if !f.provider_ids.is_empty() {
+        b.push("AND i.id IN (SELECT p.item_id FROM provider_ref p WHERE 0");
+        for (provider, number) in &f.provider_ids {
+            b.push(" OR (p.provider = ? AND p.external_id = ?)");
+            b.bind(provider.as_str().to_owned());
+            b.bind(number.clone());
+        }
+        b.push(") ");
     }
     if let Some(ids) = &f.among {
         // One value however many ids: SQLite takes only so many placeholders.
@@ -361,7 +521,6 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
     }
     for (name, n) in [
         ("kinds", q.kinds.len()),
-        ("ids", q.ids.len()),
         ("years", q.years.len()),
         ("genres", q.genres.len()),
         ("studios", q.studios.len()),
@@ -382,6 +541,12 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
                 format!("at most {MAX_LIST} values"),
             ));
         }
+    }
+    if q.ids.len() > q.ids_allowed() {
+        return Err(EngineError::invalid(
+            "ids",
+            format!("at most {} values", q.ids_allowed()),
+        ));
     }
     if q.start > MAX_START {
         return Err(EngineError::invalid("start", "too far into the list"));
@@ -408,7 +573,10 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
         b.bind(idb(&parent).to_vec());
     }
     b.push(if !roots.is_empty() {
-        "SELECT d.root, COUNT(*), COALESCE(SUM(COALESCE(u.played, 0) = 1), 0) FROM d CROSS JOIN item i ON i.rowid = d.at "
+        "SELECT d.root, COUNT(*), COALESCE(SUM(COALESCE(u.played, 0) = 1), 0), \
+         COALESCE(SUM((SELECT e.number IS NULL FROM episode e WHERE e.item_id = i.id) = 1), 0), \
+         COALESCE(SUM(COALESCE(u.played, 0) = 1 AND (SELECT e.number IS NULL FROM episode e WHERE e.item_id = i.id) = 1), 0) \
+         FROM d CROSS JOIN item i ON i.rowid = d.at "
     } else if count_only {
         "SELECT COUNT(*) FROM item i "
     } else {
@@ -496,9 +664,16 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
     push_filter(&mut b, &q.filter);
     if !q.ids.is_empty() {
         b.push("AND i.id IN ");
-        b.placeholders(ids.len());
-        for id in ids {
-            b.bind(idb(id).to_vec());
+        if ids.len() > MAX_LIST {
+            // Many of them go in as one value: one statement, however many there are.
+            b.push("(SELECT unhex(value) FROM json_each(?)) ");
+            let hex: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            b.bind(format!("[\"{}\"]", hex.join("\",\"")));
+        } else {
+            b.placeholders(ids.len());
+            for id in ids {
+                b.bind(idb(id).to_vec());
+            }
         }
     }
     if !q.years.is_empty() {
@@ -722,8 +897,17 @@ fn push_page(b: &mut Built, q: &ItemQuery, join_user: bool) {
         b.push(match field {
             SortField::SortName => "i.sort_title",
             SortField::DateCreated => "i.added_at",
+            // Read from the index: nothing in this list has content of its own.
+            SortField::DateLastContentAdded
+                if !q.kinds.is_empty()
+                    && !(q.kinds.iter()).any(|k| matches!(k, ItemKind::Series | ItemKind::Artist)) =>
+            {
+                "i.added_at"
+            }
             SortField::DateLastContentAdded => {
-                "MAX(i.added_at, COALESCE((SELECT MAX(e.added_at) FROM item s JOIN item e ON e.parent_id = s.id WHERE s.parent_id = i.id), 0))"
+                "CASE i.kind WHEN 'series' THEN COALESCE(i.newest_episode_at, i.added_at) \
+                 WHEN 'artist' THEN COALESCE((SELECT MAX(t.added_at) FROM item a JOIN item t ON t.parent_id = a.id \
+                 WHERE a.parent_id = i.id AND t.missing_since IS NULL), i.added_at) ELSE i.added_at END"
             }
             SortField::PremiereDate => "i.premiere_at",
             SortField::CommunityRating => "i.community_rating",
@@ -797,10 +981,10 @@ fn push_page(b: &mut Built, q: &ItemQuery, join_user: bool) {
 
 /// The ids of one page and the total number of matches.
 pub fn run(conn: &Connection, q: &ItemQuery) -> Result<(Vec<Id>, u64)> {
-    if q.ids.len() > MAX_LIST {
+    if q.ids.len() > q.ids_allowed() {
         return Err(EngineError::invalid(
             "ids",
-            format!("at most {MAX_LIST} values"),
+            format!("at most {} values", q.ids_allowed()),
         ));
     }
     let ids = resolve_ids(conn, &q.ids)?;
@@ -976,11 +1160,17 @@ pub fn unplayed_counts(
         let mut stmt = conn.prepare_cached(&b.sql).db()?;
         let rows = stmt
             .query_map(params_from_iter(b.params.iter()), |r| {
-                Ok((get_id(r, 0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                let n = |i: usize| r.get::<_, i64>(i);
+                Ok((get_id(r, 0)?, n(1)?, n(2)?, n(3)?, n(4)?))
             })
             .db()?;
         for row in rows {
-            let (id, total, played) = row.db()?;
+            let (id, mut total, mut played, named, named_played) = row.db()?;
+            // A file without a number (a bonus) keeps no season open, unless there is nothing else.
+            if named < total {
+                total -= named;
+                played -= named_played;
+            }
             out.insert(id, u32::try_from((total - played).max(0)).unwrap_or(0));
         }
     }
@@ -1070,4 +1260,35 @@ pub fn similar(
         .collect::<std::result::Result<_, _>>()
         .db()?;
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Films carry one date only: asked for the newest they are read in the order of the index, as
+    /// by the plain date. Only a list with series or artists has to work it out.
+    #[test]
+    fn the_newest_films_are_read_by_their_date() {
+        let sql = |kinds: &[ItemKind], field| {
+            let q = ItemQuery {
+                kinds: kinds.to_vec(),
+                recursive: true,
+                sort: vec![(field, SortOrder::Descending)],
+                ..ItemQuery::default()
+            };
+            build(&q, &[], false, &[]).unwrap().sql
+        };
+        let (new, date) = (SortField::DateLastContentAdded, SortField::DateCreated);
+        let films = [ItemKind::Movie];
+        assert_eq!(sql(&films, new), sql(&films, date));
+        for mixed in [
+            &[ItemKind::Movie, ItemKind::Series][..],
+            &[ItemKind::Artist],
+            &[],
+        ] {
+            assert_ne!(sql(mixed, new), sql(mixed, date), "{mixed:?}");
+        }
+    }
 }

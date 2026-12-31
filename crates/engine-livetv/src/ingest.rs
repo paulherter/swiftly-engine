@@ -23,6 +23,16 @@ pub struct ChannelRow {
     pub hash: String,
 }
 
+/// When a programme runs: enough to count and to page through a long guide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramTime {
+    pub id: Id,
+    /// Which of the guide ids that were asked for it belongs to.
+    pub guide: usize,
+    pub start: i64,
+    pub end: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramRow {
     pub id: Id,
@@ -189,6 +199,33 @@ pub fn same_channels(fresh: &[ChannelRow], old: &[Channel]) -> Vec<(String, Stri
     pairs
         .into_iter()
         .map(|(from, to)| (from.to_owned(), to.to_owned()))
+        .collect()
+}
+
+/// The fresh channels that are none of the `old` ones, neither by key nor as `renamed` by
+/// [`same_channels`]. One with the name of an old one that is not found again could be that one: it is
+/// left out.
+pub fn unknown_channels(
+    fresh: &[ChannelRow],
+    old: &[Channel],
+    renamed: &[(String, String)],
+) -> Vec<ChannelRow> {
+    let after: HashSet<&str> = fresh.iter().map(|c| c.key.as_str()).collect();
+    let moved: HashSet<&str> = renamed.iter().map(|(from, _)| from.as_str()).collect();
+    let mut known: HashSet<&str> = renamed.iter().map(|(_, to)| to.as_str()).collect();
+    let mut lost: HashSet<String> = HashSet::new();
+    for c in old {
+        if after.contains(c.key.as_str()) {
+            known.insert(&c.key);
+        } else if !moved.contains(c.key.as_str()) {
+            lost.insert(c.name.trim().to_lowercase());
+        }
+    }
+    fresh
+        .iter()
+        .filter(|c| !known.contains(c.key.as_str()))
+        .filter(|c| !lost.contains(&c.name.trim().to_lowercase()))
+        .cloned()
         .collect()
 }
 

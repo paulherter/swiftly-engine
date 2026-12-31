@@ -37,7 +37,7 @@ export function clockMinutes(s: string): number | undefined {
   const min = m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
   return min <= 1440 ? min : undefined;
 }
-export const timeLine = (w: Schedule): string => t('{from} bis {to}', { from: clockText(w.startMinute), to: clockText(w.endMinute) });
+export const timeLine = (w: Pick<Schedule, 'startMinute' | 'endMinute'>): string => t('{from} bis {to}', { from: clockText(w.startMinute), to: clockText(w.endMinute) });
 
 export const isLocked = (p: Pick<Person, 'isDisabled' | 'lockedUntil'>, now = Date.now()): boolean => p.isDisabled || (p.lockedUntil ?? 0) > now;
 /** Waits for the first password and gets in with a link only: invited, or moved over without one (administrators and people who were here before too). */

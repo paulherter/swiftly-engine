@@ -9,7 +9,9 @@ use engine_domain::{Confidence, ExtraType, ItemKind, LibraryKind, Numbers, Provi
 use swiftly_naming::{self as naming, NameKind, NamingContext, RelPath};
 
 mod books;
+mod steps;
 pub(crate) use books::{group_dir, is_book_ext};
+pub(crate) use steps::{FIRST_STEP, MusicSteps, cuts};
 
 use crate::keys;
 use crate::walk::{DirListing, WalkFile};
@@ -63,6 +65,7 @@ pub(crate) struct CueInput {
     pub durations: HashMap<(PathBuf, String), i64>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Container {
     pub kind: ItemKind,
     pub logical: String,
@@ -108,10 +111,6 @@ struct Builder {
     plan: Plan,
     container_at: HashMap<String, usize>,
     leaf_at: HashMap<String, usize>,
-    /// Season 0 numbers taken per series, so a special without a number gets the next free one.
-    used0: HashMap<String, std::collections::BTreeSet<u32>>,
-    /// Second pass: unnumbered specials are numbered now.
-    final_pass: bool,
 }
 
 impl Builder {
@@ -246,7 +245,7 @@ impl Builder {
     }
 }
 
-fn rel_path(roots: &[PathBuf], dir: &Path, name: &str) -> Option<RelPath> {
+pub(crate) fn rel_path(roots: &[PathBuf], dir: &Path, name: &str) -> Option<RelPath> {
     let root = roots
         .iter()
         .filter(|r| dir.starts_with(r))
@@ -299,7 +298,6 @@ pub(crate) fn build(
         books::plan(&mut b, listings);
         return b.plan;
     }
-    let mut deferred: Vec<(RelPath, LeafFile, &DirListing)> = Vec::new();
     let various = if kind == LibraryKind::Music && music_enabled {
         various_albums(listings, tags)
     } else {
@@ -352,31 +350,19 @@ pub(crate) fn build(
             match kind {
                 LibraryKind::Music => {
                     if music_enabled && is_audio {
-                        let t = tags.get(&(listing.path.clone(), f.name.clone()));
-                        let is_va = t.is_some_and(|t| {
-                            various.contains(&(listing.path.clone(), album_norm(t)))
-                        });
-                        let sidecar = has_lyric_sidecar(&f.name, &listing.files);
-                        match cue_slices(cues, listing, &f.name) {
-                            Some((sheet, slices)) => music_cue(&mut b, &rel, lf, t, &sheet, slices),
-                            None => music(&mut b, &rel, lf, t, sidecar, None, is_va),
-                        }
+                        steps::song(&mut b, &rel, lf, listing, tags, cues, &various);
                     }
                 }
                 _ if is_audio => {}
                 LibraryKind::Movies => movie(&mut b, &rel, lf, listing),
                 LibraryKind::Shows => {
-                    if let Some(lf) = episode(&mut b, &rel, lf, listing) {
-                        deferred.push((rel, lf, listing));
-                    }
+                    episode(&mut b, &rel, lf, listing);
                 }
                 LibraryKind::Videos => video(&mut b, &rel, lf),
                 LibraryKind::Photos => photos(&mut b, &rel, lf, listing),
                 LibraryKind::Mixed => {
                     if episodic || is_episode(&rel) {
-                        if let Some(lf) = episode(&mut b, &rel, lf, listing) {
-                            deferred.push((rel, lf, listing));
-                        }
+                        episode(&mut b, &rel, lf, listing);
                     } else {
                         movie(&mut b, &rel, lf, listing);
                     }
@@ -384,12 +370,6 @@ pub(crate) fn build(
                 _ => {}
             }
         }
-    }
-    // Specials without a number (`Show - OVA.mkv`): file name order, lowest free number of season 0.
-    b.final_pass = true;
-    deferred.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-    for (rel, lf, listing) in deferred {
-        episode(&mut b, &rel, lf, listing);
     }
     if kind == LibraryKind::Photos {
         folders_without_photos(&mut b.plan);
@@ -524,17 +504,95 @@ fn movie(b: &mut Builder, rel: &RelPath, mut lf: LeafFile, listing: &DirListing)
 }
 
 /// Returns the file back when its number has to wait for the second pass.
-fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -> Option<LeafFile> {
-    let p = naming::parse_video(rel, &NamingContext::new(naming::LibraryKind::Shows));
+/// A file's title without the name of the show in front, but only a whole one: "Darkness Falls" is
+/// no "Dark".
+fn own_title<'a>(title: &'a str, show: &str) -> &'a str {
+    let edge = |c: char| matches!(c, '-' | '.' | '_' | ' ');
+    let title = title.trim();
+    let own = match title.strip_prefix(show) {
+        Some(rest) if rest.starts_with(edge) && rest.contains(char::is_alphanumeric) => rest,
+        _ => title,
+    };
+    own.trim_matches(edge)
+}
+
+/// A file without any number in a season folder (`Show/Season 1/Pilot.mkv`): an episode of that
+/// season that has only its name.
+fn named_only(
+    rel: &RelPath,
+    p: &naming::ParsedName,
+    ctx: &NamingContext,
+) -> Option<naming::ParsedName> {
+    let comps = rel.components();
+    let (_, dirs) = comps.split_last()?;
+    let season = naming::parse_season_dir_in(dirs.last()?, ctx)?.number;
+    // The folders name the show as they do for a file that has a number.
+    let beside = RelPath::new(format!("{}/S{season}E1.mkv", dirs.join("/")));
+    let show = naming::parse_video(&beside, ctx);
+    let own = own_title(&p.title, &show.title);
+    if show.title.trim().is_empty() || own.is_empty() || is_advert(comps.last()?) {
+        return None;
+    }
+    Some(naming::ParsedName {
+        season: Some(season),
+        episode: None,
+        episode_title: Some(own.to_owned()),
+        confidence: naming::Confidence::Optimistic,
+        ..show
+    })
+}
+
+/// What a release puts beside its episodes: a clip named after a site, a sample.
+fn is_advert(name: &str) -> bool {
+    let stem = stem(name).to_lowercase();
+    let site = |w: &str| {
+        w.starts_with("www.")
+            || w.rsplit_once('.').is_some_and(|(host, end)| {
+                host.contains(char::is_alphabetic)
+                    && matches!(
+                        end,
+                        "com"
+                            | "net"
+                            | "org"
+                            | "to"
+                            | "info"
+                            | "me"
+                            | "io"
+                            | "tv"
+                            | "cc"
+                            | "ws"
+                            | "xyz"
+                    )
+            })
+    };
+    // Dots between all words (`The.Return.To`) are a release name, not an address.
+    let address = stem.starts_with("www.")
+        || stem
+            .split([' ', '_', '-', '[', ']', '(', ')'])
+            .any(|w| w.matches('.').count() == 1 && site(w));
+    address
+        || stem
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "sample" | "rarbg" | "etrg" | "yts" | "eztv"))
+}
+
+fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) {
+    let ctx = NamingContext::new(naming::LibraryKind::Shows);
+    let mut p = naming::parse_video(rel, &ctx);
     if let Some(k) = p.extra_kind {
         let owner = owner_dir(&b.roots, &listing.path);
         let series = series_of(&b.roots, &listing.path);
         b.extra(k, lf, listing, owner, series);
-        return None;
+        return;
+    }
+    if p.kind != NameKind::Episode
+        && let Some(named) = named_only(rel, &p, &ctx)
+    {
+        p = named;
     }
     if p.kind != NameKind::Episode || p.title.trim().is_empty() {
         b.plan.unmatched += 1;
-        return None;
+        return;
     }
     let year = p.year.map(i32::from);
     let ids: Vec<_> = p
@@ -545,19 +603,14 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
     let series_content = keys::series_content(&p.title, year, &ids);
     // Daily shows have a date and no numbers: season = year, episode = month and day. A file with
     // only an absolute number inside a series folder is kept: season 1 and the number stand in
-    // until the metadata job maps them. An OVA/special without a number takes the next free
-    // number of season 0.
-    let mut unnumbered = false;
+    // until the metadata job maps them. A file without a number (an OVA, one that has only its name)
+    // has none here either: a made-up one would be looked up, and that is another episode.
+    let mut has_number = true;
     let (season, episode, provisional) = match (p.season, p.episode, p.air_date) {
         (s, Some(e), _) => (s.unwrap_or(1), e, false),
-        (Some(0), None, None) => {
-            if !b.final_pass {
-                return Some(lf);
-            }
-            let used = b.used0.entry(series_content.clone()).or_default();
-            let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
-            unnumbered = true;
-            (0, n, false)
+        (Some(s), None, None) if p.abs_ep.is_none() => {
+            has_number = false;
+            (s, 0, false)
         }
         (s, None, Some(d)) => (
             s.unwrap_or(u32::from(d.year)),
@@ -573,23 +626,16 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
         }
         _ => {
             b.plan.unmatched += 1;
-            return None;
+            return;
         }
     };
-    if season == 0 && !provisional {
-        b.used0
-            .entry(series_content.clone())
-            .or_default()
-            .insert(episode);
-    }
     let season_content = keys::season_key(&series_content, season);
-    // An unnumbered special is keyed by its file name: the number shown may move when other
-    // specials come and go, its id and watch state do not.
+    // One without a number is keyed by its file name.
     let name_key = keys::norm(stem(&lf.file.name));
     let ep_content = if provisional {
         format!("{series_content}:A{episode}")
-    } else if unnumbered {
-        format!("{series_content}:S0:{name_key}")
+    } else if !has_number {
+        format!("{series_content}:S{season}:{name_key}")
     } else {
         keys::episode_key(&series_content, season, episode)
     };
@@ -604,8 +650,8 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
     });
     let ep_logical = if provisional {
         format!("episode:{series_content}:A{episode}")
-    } else if unnumbered {
-        format!("episode:{series_content}:S0:{name_key}")
+    } else if !has_number {
+        format!("episode:{series_content}:S{season}:{name_key}")
     } else {
         format!("episode:{series_content}:S{season}E{episode}")
     };
@@ -613,8 +659,8 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
         let sc = keys::series_content(&p.title, year, &ids);
         if provisional {
             format!("episode:{sc}:A{episode}")
-        } else if unnumbered {
-            format!("episode:{sc}:S0:{}", keys::norm(stem(&lf.file.name)))
+        } else if !has_number {
+            format!("episode:{sc}:S{season}:{}", keys::norm(stem(&lf.file.name)))
         } else {
             format!("episode:{sc}:S{season}E{episode}")
         }
@@ -656,7 +702,13 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
             !swiftly_naming::is_generic_episode_title(t)
                 || t.trim().chars().any(|c| c.is_ascii_digit())
         })
-        .unwrap_or_else(|| format!("Episode {episode}"));
+        .unwrap_or_else(|| {
+            if has_number {
+                format!("Episode {episode}")
+            } else {
+                own_title(stem(&lf.file.name), &p.title).to_owned()
+            }
+        });
     b.leaf(
         ep_content.clone(),
         Leaf {
@@ -669,7 +721,7 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
             year: None,
             numbers: Some(Numbers {
                 season: Some(season),
-                episode: Some(episode),
+                episode: has_number.then_some(episode),
                 end_episode: p.ep_end,
                 abs_episode: p.abs_ep.or(provisional.then_some(episode)),
                 abs_provisional: provisional,
@@ -684,7 +736,6 @@ fn episode(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) -
             cue: None,
         },
     );
-    None
 }
 
 fn video(b: &mut Builder, rel: &RelPath, lf: LeafFile) {
@@ -998,15 +1049,21 @@ fn music(
     let mut content = keys::track_key(&album_content, disc, no, &title);
     // One file is one track: a second file with the same disc, number and title (a copy, a
     // lossless twin) is its own track with a key of its own, never a second version of the first.
-    let had_twin = b.has_leaf(&content);
-    if had_twin {
-        content = format!("{content}:{}", keys::norm(rel.as_str()));
+    let twin = b.has_leaf(&content).then(|| {
+        let own = keys::norm(rel.as_str());
+        // Paths that differ in signs only have the same words.
+        let mut names = std::iter::once(own.clone()).chain((2..).map(|n| format!("{own}:{n}")));
+        let free = names.find(|n| !b.has_leaf(&format!("{content}:{n}")));
+        free.unwrap_or(own)
+    });
+    if let Some(own) = &twin {
+        content = format!("{content}:{own}");
     }
     let track_legacy = keys::legacy_of(&format!("track:{content}"), || {
         let album = keys::album_key(&artist, &album);
         let mut c = keys::track_key(&album, disc, no, &title);
-        if had_twin {
-            c = format!("{c}:{}", keys::norm(rel.as_str()));
+        if let Some(own) = &twin {
+            c = format!("{c}:{own}");
         }
         format!("track:{c}")
     });

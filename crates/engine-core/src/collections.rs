@@ -75,11 +75,17 @@ impl Core {
         let Some(m) = &self.inner.meta else {
             return Ok(Vec::new());
         };
-        let mut out = Vec::new();
-        for (id, title) in m.collections_of(item)? {
-            if self.visible_row(s, id).is_ok() {
-                out.push((id, title));
+        let mut out: Vec<(Id, String)> = Vec::new();
+        let versions = self.with_other_versions(&[item])?;
+        for version in &versions {
+            for (id, title) in m.collections_of(*version)? {
+                if !out.iter().any(|(x, _)| *x == id) && self.visible_row(s, id).is_ok() {
+                    out.push((id, title));
+                }
             }
+        }
+        if versions.len() > 1 {
+            out.sort_by_key(|(id, title)| (title.to_lowercase(), *id));
         }
         Ok(out)
     }
@@ -133,8 +139,10 @@ impl Core {
         if ids.len() > MAX_COLLECTION_IDS {
             return Err(EngineError::invalid("ids", "at most 10000 items per call"));
         }
+        // The collection shows a film with two versions once: both go.
+        let ids = self.with_other_versions(ids)?;
         self.coll_repo()?
-            .remove_collection_items(id, ids, self.now())
+            .remove_collection_items(id, &ids, self.now())
     }
 
     pub fn delete_collection(&self, s: &Session, id: Id) -> Result<()> {

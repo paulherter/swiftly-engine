@@ -52,6 +52,7 @@ fn album_add() -> AddAlbum {
         metadata_profile_id: 2,
         root_folder: "/music".into(),
         asked: vec![ALBUM.into()],
+        begun: None,
     }
 }
 
@@ -269,6 +270,7 @@ async fn client_adds_an_artist_and_refuses_what_lidarr_does_not_know() {
         root_folder: "/music".into(),
         monitor: "missing".into(),
         monitor_new_items: "all".into(),
+        begun: false,
     };
     assert_eq!(
         c.add_artist(&add, no_note()).await.unwrap(),
@@ -376,6 +378,10 @@ pub(super) struct Calls {
     queue: Option<Vec<Queued>>,
     /// The album is not out yet.
     unreleased: bool,
+    /// How often a search was started once more.
+    again: usize,
+    /// How such a search ends when Lidarr does not answer it.
+    search_fails: Option<ArrError>,
     /// Like the real Lidarr: an add takes a moment, and an album it has got meanwhile is refused.
     slow_add: bool,
 }
@@ -577,6 +583,13 @@ impl LidarrApi for MockLidarr {
     fn not_stuck(&self, album: i64, today: &str) -> Fut<'_, bool> {
         assert_eq!((album, today.len()), (7, 10));
         let r = Ok(self.0.lock().unwrap().unreleased);
+        Box::pin(async move { r })
+    }
+    fn search_album(&self, album: i64, mbid: &str) -> Fut<'_, Option<i64>> {
+        assert_eq!((album, mbid), (7, ALBUM));
+        let mut c = self.0.lock().unwrap();
+        c.again += 1;
+        let r = c.search_fails.clone().map_or(Ok(Some(90)), Err);
         Box::pin(async move { r })
     }
     fn album_files(&self, album: i64) -> Fut<'_, Vec<String>> {
@@ -1397,6 +1410,46 @@ async fn a_lidarr_that_is_away_is_asked_once_for_all() {
     assert_eq!(r.lidarr.0.lock().unwrap().added_albums.len(), 1);
 }
 
+#[tokio::test]
+async fn a_key_lidarr_does_not_take_lets_music_wait_for_the_right_one() {
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().add_error = Some(ArrError::Unauthorized);
+    let id = request(&r, MusicRequestKind::Album, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    let note = ArrError::Unauthorized.user_text();
+    assert_eq!(said(&r, id), (RequestState::Approved, Some(note)));
+    // The new key is saved: it goes out at once.
+    r.lidarr.0.lock().unwrap().add_error = None;
+    connect(&r);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+}
+
+#[tokio::test]
+async fn the_oldest_of_very_many_open_requests_is_sent_and_arrives() {
+    let r = rig();
+    connect(&r);
+    let ids: Vec<Id> = (0..205)
+        .map(|n| {
+            later(&r, 1);
+            request(&r, MusicRequestKind::Album, &nth_album(n))
+        })
+        .collect();
+    assert_eq!(r.music.lidarr_run().await.unwrap().sent, 205);
+    put_in_library(&r, ARTIST, &nth_album(0));
+    // Lidarr has it, the library holds one song of it: that needs a word of Lidarr's.
+    r.lidarr.0.lock().unwrap().album = Some(Some(LidarrProgress {
+        id: 7,
+        files: 1,
+        tracks: 1,
+    }));
+    for _ in 0..2 {
+        r.music.lidarr_run().await.unwrap();
+    }
+    assert_eq!(state(&r, ids[0]), RequestState::Available);
+}
+
 // ---- deleting a request ends only what is ours ----
 
 /// Shapes from Lidarr's `CommandResource`, `HistoryResource` and `QueueResource`.
@@ -1838,6 +1891,118 @@ async fn after_the_days_of_the_setting_the_request_gives_up() {
 }
 
 #[tokio::test]
+async fn an_album_nobody_had_is_searched_for_again_and_ever_more_seldom() {
+    let r = rig();
+    let id = searched(&r, &[], &[]).await;
+    let hour = 3_600_000;
+    let again = async |hours: i64| {
+        for _ in 0..hours {
+            later(&r, hour);
+            r.music.lidarr_run().await.unwrap();
+        }
+        r.lidarr.0.lock().unwrap().again
+    };
+    assert_eq!(again(5).await, 0);
+    assert_eq!(again(1).await, 1);
+    assert_eq!(said(&r, id), (RequestState::Processing, Some(EMPTY.into())));
+    assert_eq!(again(11).await, 1);
+    assert_eq!(again(1).await, 2);
+    assert_eq!(again(23).await, 2);
+    assert_eq!(again(1).await, 3);
+    // Not while it loads.
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.grabs = Some(vec!["LATE".into()]);
+        c.queue = Some(queue_of(&[7]));
+    }
+    assert_eq!(again(47).await, 3);
+    assert_eq!(again(1).await, 3);
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+}
+
+#[tokio::test]
+async fn a_search_whose_answer_was_lost_counts_as_one() {
+    let hours = async |fails: ArrError| {
+        let r = rig();
+        searched(&r, &[], &[]).await;
+        r.lidarr.0.lock().unwrap().search_fails = Some(fails);
+        for _ in 0..17 {
+            later(&r, 3_600_000);
+            r.music.lidarr_run().await.unwrap();
+        }
+        r.lidarr.0.lock().unwrap().again
+    };
+    // Lidarr may have begun: the next one is twelve hours later, as after an answer.
+    assert_eq!(hours(ArrError::Network("timed out".into())).await, 1);
+    assert_eq!(hours(ArrError::Http(504, String::new())).await, 1);
+    assert_eq!(hours(ArrError::Parse).await, 1);
+    // It said no, so nothing was searched.
+    assert!(hours(ArrError::Unauthorized).await > 1);
+}
+
+#[tokio::test]
+async fn an_album_that_is_not_out_is_not_searched_for_again() {
+    let r = rig();
+    searched(&r, &[], &[]).await;
+    r.lidarr.0.lock().unwrap().unreleased = true;
+    for _ in 0..40 {
+        later(&r, 3_600_000);
+        r.music.lidarr_run().await.unwrap();
+    }
+    assert_eq!(r.lidarr.0.lock().unwrap().again, 0);
+}
+
+#[tokio::test]
+async fn client_searches_again_only_for_the_album_it_means() {
+    let t = MockTransport::new()
+        .route("/album/7", 200, &album_now(ALBUM))
+        .route_method(Method::Post, "/command", 201, r#"{"id":91}"#);
+    let c = LidarrClient::new(t, base(), KEY);
+    assert_eq!(c.search_album(7, ALBUM).await, Ok(Some(91)));
+    assert_eq!(
+        body_of(c.transport().requests().last().unwrap()),
+        json!({"name": "AlbumSearch", "albumIds": [7]})
+    );
+    assert_eq!(c.search_album(7, OTHER).await, Err(ArrError::NotFound));
+    assert_eq!(c.transport().requests().len(), 3);
+}
+
+/// An album nobody had for so long that the request gave up.
+async fn given_up(r: &Rig) -> Id {
+    let id = searched(r, &[], &[]).await;
+    later(r, 8 * DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(r, id), RequestState::Failed);
+    id
+}
+
+#[tokio::test]
+async fn an_album_that_comes_after_we_gave_up_is_here() {
+    let r = rig();
+    let id = given_up(&r).await;
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Failed);
+    put_in_library(&r, ARTIST, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Available, None));
+}
+
+#[tokio::test]
+async fn an_album_that_loads_after_we_gave_up_is_on_its_way_again() {
+    let r = rig();
+    let id = given_up(&r).await;
+    r.lidarr.0.lock().unwrap().queue = Some(queue_of(&[7]));
+    later(&r, 11 * 60_000);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+    // It gets its full time once more.
+    r.lidarr.0.lock().unwrap().queue = Some(Vec::new());
+    later(&r, 3 * DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Processing);
+}
+
+#[tokio::test]
 async fn nobody_gives_up_on_an_album_that_is_not_out_or_without_an_answer() {
     let r = rig();
     let id = searched(&r, &[], &[]).await;
@@ -1934,6 +2099,7 @@ async fn client_switches_on_every_album_of_an_artist_lidarr_has_for_one_album() 
         root_folder: "/music".into(),
         monitor: "all".into(),
         monitor_new_items: "all".into(),
+        begun: false,
     };
     let sent = c.add_artist(&add, no_note()).await.unwrap();
     assert_eq!((sent.id, sent.albums), (8, Some(vec![2, 3])));
@@ -2137,6 +2303,7 @@ async fn client_says_which_albums_it_opens_before_the_search_can_fail() {
         root_folder: "/music".into(),
         monitor: "all".into(),
         monitor_new_items: "all".into(),
+        begun: false,
     };
     let heard = Arc::new(Mutex::new(Vec::new()));
     let note = |ok: bool| -> Opens {
@@ -2405,6 +2572,14 @@ struct House {
     /// What that refresh read when it began; it writes that back in the end.
     read: Option<(Option<Value>, Rows)>,
     asked: Vec<(Method, String, Value)>,
+    /// What becomes of the next add: done but the answer gets lost, or refused.
+    adds: Option<Adds>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Adds {
+    Lost,
+    Refused,
 }
 
 #[derive(Clone, Default)]
@@ -2534,6 +2709,10 @@ impl House {
                 }
                 (202, json!([]))
             }
+            (_, "/artist") if m == Method::Post => {
+                self.comes_in(b);
+                (201, json!({"id": 3}))
+            }
             (_, "/artist") => (200, json!([self.artist])),
             (_, p) if p.starts_with("/artist/") => (200, json!(self.artist)),
             (_, p) if p.starts_with("/album/") => {
@@ -2560,7 +2739,17 @@ impl swiftly_net::HttpTransport for Real {
         let path = r.url.path().rsplit("/api/v1").next().unwrap().to_owned();
         let mut h = self.0.lock().unwrap();
         h.asked.push((r.method, path.clone(), b.clone()));
+        let add = r.method == Method::Post && (path == "/album" || path == "/artist");
+        let adds = h.adds.take_if(|_| add);
+        if adds == Some(Adds::Refused) {
+            let why = r#"[{"errorMessage": "Root folder path is invalid"}]"#;
+            return Ok(swiftly_net::HttpResponse::new(400, why));
+        }
         let (code, v) = h.answer(r.method, &path, r.url.query().unwrap_or(""), &b);
+        if adds == Some(Adds::Lost) {
+            let why = swiftly_net::TransportReason::Other("connection reset".into());
+            return Err(swiftly_net::ErrorKind::Transport(why));
+        }
         let mut out = swiftly_net::HttpResponse::new(code, v.to_string());
         out.url = Some(r.url.clone());
         Ok(out)
@@ -2850,6 +3039,81 @@ async fn a_lidarr_that_is_only_busy_is_not_called_unreachable() {
     assert_eq!(l.stands(), stand(true, "none", &[77]));
     take_back(&r, &r.admin, id).await;
     assert_eq!(l.stands(), stand(false, "none", &[]));
+}
+
+/// Somebody's refresh of everything takes hours, and in that time the owner switches the artist off.
+#[tokio::test(start_paused = true)]
+async fn an_artist_the_owner_switches_off_during_a_long_refresh_stays_off() {
+    for l in [Real::default(), Real::owned(false, "all", &[])] {
+        let r = real_rig(&l);
+        l.0.lock().unwrap().foreign = true;
+        sent(&r, MusicRequestKind::Album, ALBUM).await;
+        // The second one finds the artist on.
+        sent(&r, MusicRequestKind::Album, SECOND).await;
+        assert_eq!(l.stands(), stand(true, "none", &[77, 78]));
+        l.0.lock().unwrap().artist.as_mut().unwrap()["monitored"] = json!(false);
+        l.0.lock().unwrap().foreign = false;
+        for _ in 0..3 {
+            r.music.lidarr_run().await.unwrap();
+            assert_eq!(l.stands(), stand(false, "none", &[77, 78]));
+        }
+    }
+}
+
+/// Rounds until Lidarr is through with what came in, and has heard everything.
+async fn rounds(r: &Rig) {
+    for _ in 0..8 {
+        later(r, 60_000);
+        r.music.lidarr_run().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_came_in_by_an_add_whose_answer_got_lost_is_still_ours() {
+    for (kind, mbid) in [
+        (MusicRequestKind::Album, ALBUM),
+        (MusicRequestKind::Artist, ARTIST),
+    ] {
+        // Taken back after the next try, or before it.
+        for tried in [true, false] {
+            let l = Real::default();
+            l.0.lock().unwrap().adds = Some(Adds::Lost);
+            let r = real_rig(&l);
+            let id = request(&r, kind, mbid);
+            r.music.lidarr_run().await.unwrap();
+            assert_eq!(state(&r, id), RequestState::Approved);
+            if tried {
+                rounds(&r).await;
+                assert_eq!(state(&r, id), RequestState::Processing);
+                assert!(l.stands().0, "{kind:?}");
+            }
+            take_back(&r, &r.admin, id).await;
+            rounds(&r).await;
+            assert_eq!(l.stands(), stand(false, "none", &[]), "{kind:?} {tried}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_owner_adds_after_a_refusal_is_not_ours() {
+    let l = Real::default();
+    l.0.lock().unwrap().adds = Some(Adds::Refused);
+    let r = real_rig(&l);
+    let id = request(&r, MusicRequestKind::Album, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Failed);
+    {
+        let owned = Real::owned(true, "all", &[77]);
+        let owned = owned.0.lock().unwrap();
+        let mut h = l.0.lock().unwrap();
+        (h.artist, h.albums) = (owned.artist.clone(), owned.albums.clone());
+    }
+    r.music.retry(&r.admin, id).unwrap();
+    rounds(&r).await;
+    assert_eq!(state(&r, id), RequestState::Processing);
+    take_back(&r, &r.admin, id).await;
+    rounds(&r).await;
+    assert_eq!(l.stands(), stand(true, "all", &[77]));
 }
 
 /// Seen in the lab: the refresh of all artists wrote its old copy over what was switched on meanwhile.

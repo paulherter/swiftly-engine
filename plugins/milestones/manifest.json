@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "milestones",
+  "name": "Milestones",
+  "version": "1.0.0",
+  "author": "Swiftly",
+  "about": "Sends a message at your 10th, 25th, 50th and every 100th film.",
+  "aboutDe": "Schickt eine Mitteilung beim 10., 25., 50. und jedem 100. Film.",
+  "events": ["playback_stop"],
+  "rights": ["notify"],
+  "settings": [
+    { "key": "text", "label": "Message", "labelDe": "Mitteilung", "kind": "text" }
+  ]
+}

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::ids::new_id;
-use crate::repo::{file, misc, missing};
+use crate::repo::{file, misc, missing, versions};
 use crate::sql::{DbResult, get_enum, get_id, get_json, get_opt_id, idb, to_i64, to_json};
 use crate::sync::Tx;
 
@@ -989,10 +989,12 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
         return Err(EngineError::invalid("content_key", "never the item id"));
     }
     if is_new {
+        // The file date at once: setting it afterwards would work out the newest of the series twice.
+        let came = up.files.iter().filter_map(|f| f.created_ms).min();
         tx.conn()
             .execute(
                 "INSERT INTO item(id, library_id, kind, parent_id, logical_key, content_key, title, original_title, sort_title, \
-                 year, premiere_at, confidence, added_at, modified_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",
+                 year, premiere_at, confidence, added_at, modified_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                 params![
                     idb(&id),
                     idb(&up.library),
@@ -1006,6 +1008,7 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
                     up.year,
                     up.premiere_at,
                     up.confidence.as_str(),
+                    came.unwrap_or(now),
                     now
                 ],
             )
@@ -1087,9 +1090,20 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
                 |r| r.get(0),
             )
             .db()?;
-        if old_key != up.content_key && same_item_media(tx, id, up)? {
+        // A version of a film shares the key of the others; what the scan read is its own one.
+        let joined = versions::own_key(tx.conn(), id)?.is_some();
+        let content_key = if joined && up.kind == ItemKind::Movie {
+            versions::set_own_key(tx, id, &up.content_key)?;
+            old_key.clone()
+        } else {
+            if joined {
+                versions::forget(tx, id)?;
+            }
+            up.content_key.clone()
+        };
+        if old_key != content_key && same_item_media(tx, id, up)? {
             // Same item, new identity (re-typed or re-matched): the watched state follows.
-            keep_user_data(tx, id, &old_key, &up.content_key)?;
+            keep_user_data(tx, id, &old_key, &content_key)?;
         }
         tx.conn()
             .execute(
@@ -1103,7 +1117,7 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
                     up.kind.as_str(),
                     parent_id.as_ref().map(idb),
                     up.logical_key,
-                    up.content_key,
+                    content_key,
                     title,
                     up.original_title,
                     sort_title,
@@ -1128,7 +1142,7 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
         && !n.abs_provisional
         && let Some(e) = n.episode
     {
-        demote_stand_ins_at(tx, id, p, e)?;
+        demote_stand_ins_at(tx, id, p, (e, n.end_episode.unwrap_or(e).max(e)))?;
     }
     for (provider, external_id) in &up.provider_ids {
         tx.conn()
@@ -1140,6 +1154,9 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
                 params![idb(&id), provider.as_str(), external_id, now],
             )
             .db()?;
+    }
+    if up.kind == ItemKind::Movie {
+        versions::settle(tx, id)?;
     }
     for f in &up.files {
         file::write_file(tx, id, f)?;
@@ -1168,8 +1185,9 @@ fn forget_match(tx: &mut Tx<'_>, id: Id, kind: ItemKind) -> Result<()> {
 
 /// `added_at` follows the files: the item gets the arrival date of its oldest file, and every
 /// container above it (season, series, album, artist) the earliest of its content. Items whose
-/// files carry no date keep the stamp they got when they were first seen. A pinned stamp (an
-/// imported date) never moves.
+/// files carry no date keep the stamp they got when they were first seen. It never moves forward: a
+/// better file in the place of an old one is no new title. A pinned stamp (an imported date) never
+/// moves.
 fn sync_added_at(c: &Connection, id: Id) -> Result<()> {
     let at: Option<i64> = c
         .query_row(
@@ -1180,7 +1198,7 @@ fn sync_added_at(c: &Connection, id: Id) -> Result<()> {
         .db()?;
     let Some(at) = at else { return Ok(()) };
     c.execute(
-        "UPDATE item SET added_at = ?2 WHERE id = ?1 AND added_at <> ?2 AND added_pinned = 0",
+        "UPDATE item SET added_at = ?2 WHERE id = ?1 AND added_at > ?2 AND added_pinned = 0",
         params![idb(&id), at],
     )
     .db()?;
@@ -1244,6 +1262,40 @@ fn cascade(c: &Connection, id: Id, new_key: &str) -> Result<Vec<(Id, String, Str
 /// replaced: played and favorite are ORed, the play count is the larger, and position, rating
 /// and last played come from the newer side (by `last_played_at`, then `updated_at`).
 fn move_user_data(tx: &mut Tx<'_>, old_key: &str, new_key: &str) -> Result<()> {
+    merge_user_data(tx, old_key, new_key, false)
+}
+
+/// What two entries of one title have together, under the key of `into`.
+pub(crate) fn merged_data(into: &UserItemData, old: &UserItemData) -> UserItemData {
+    let old_is_newer =
+        (old.last_played_at, old.updated_at) > (into.last_played_at, into.updated_at);
+    let (newer, older) = if old_is_newer {
+        (old, into)
+    } else {
+        (into, old)
+    };
+    UserItemData {
+        user_id: into.user_id,
+        content_key: into.content_key.clone(),
+        played: old.played || into.played,
+        play_count: old.play_count.max(into.play_count),
+        position_ms: newer.position_ms,
+        position_file: newer.position_file,
+        is_favorite: old.is_favorite || into.is_favorite,
+        favorited_at: old.favorited_at.max(into.favorited_at),
+        rating: newer.rating.or(older.rating),
+        last_played_at: newer.last_played_at.or(older.last_played_at),
+        updated_at: old.updated_at.max(into.updated_at),
+    }
+}
+
+/// [`move_user_data`]; with `keep` the old key also keeps what it has.
+pub(crate) fn merge_user_data(
+    tx: &mut Tx<'_>,
+    old_key: &str,
+    new_key: &str,
+    keep: bool,
+) -> Result<()> {
     if old_key == new_key {
         return Ok(());
     }
@@ -1266,35 +1318,16 @@ fn move_user_data(tx: &mut Tx<'_>, old_key: &str, new_key: &str) -> Result<()> {
                 content_key: new_key.to_owned(),
                 ..old
             },
-            Some(other) => {
-                let old_is_newer =
-                    (old.last_played_at, old.updated_at) > (other.last_played_at, other.updated_at);
-                let (newer, older) = if old_is_newer {
-                    (&old, &other)
-                } else {
-                    (&other, &old)
-                };
-                UserItemData {
-                    user_id: user,
-                    content_key: new_key.to_owned(),
-                    played: old.played || other.played,
-                    play_count: old.play_count.max(other.play_count),
-                    position_ms: newer.position_ms,
-                    position_file: newer.position_file,
-                    is_favorite: old.is_favorite || other.is_favorite,
-                    favorited_at: old.favorited_at.max(other.favorited_at),
-                    rating: newer.rating.or(older.rating),
-                    last_played_at: newer.last_played_at.or(older.last_played_at),
-                    updated_at: old.updated_at.max(other.updated_at),
-                }
-            }
+            Some(other) => merged_data(&other, &old),
         };
-        tx.conn()
-            .execute(
-                "DELETE FROM user_item_data WHERE user_id = ?1 AND content_key = ?2",
-                params![idb(&user), old_key],
-            )
-            .db()?;
+        if !keep {
+            tx.conn()
+                .execute(
+                    "DELETE FROM user_item_data WHERE user_id = ?1 AND content_key = ?2",
+                    params![idb(&user), old_key],
+                )
+                .db()?;
+        }
         crate::repo::userdata::set(tx, &merged)?;
         tx.touch_user_data(user, old_key);
     }
@@ -1449,6 +1482,7 @@ pub fn mark_missing(tx: &mut Tx<'_>, ids: &[Id], at: i64) -> Result<()> {
 /// Deletes item rows with files, header data, provider refs, art rows and search rows. User
 /// data and redirects stay. With `tombstones` every item is tombstoned and its parent touched.
 pub fn delete_items(tx: &mut Tx<'_>, ids: &[Id], tombstones: bool) -> Result<()> {
+    let stay = versions::before_delete(tx, ids)?;
     for id in ids {
         let info: Option<(Id, Option<Id>)> = tx
             .conn()
@@ -1520,7 +1554,7 @@ pub fn delete_items(tx: &mut Tx<'_>, ids: &[Id], tombstones: bool) -> Result<()>
             }
         }
     }
-    Ok(())
+    versions::after_delete(tx, ids, stay)
 }
 
 /// See [`engine_domain::ItemRepo::vanished_at_once`]: every scan marks what it misses with one time.
@@ -1618,13 +1652,24 @@ pub(crate) fn json_locked(fields: &[String]) -> Result<String> {
 }
 
 /// The `tag` values of an item and of its season and series.
+/// The tag `v`, marked when a plugin added it (`engine_domain::PLUGIN_MARK`).
+macro_rules! rule_tag_sql {
+    () => {
+        "CASE WHEN EXISTS (SELECT 1 FROM item_value o WHERE o.item_id = v.item_id \
+         AND o.kind = 'plugin_tag' AND ulower(trim(o.value)) = ulower(trim(v.value))) \
+         THEN char(1) || v.value ELSE v.value END"
+    };
+}
+
 pub fn inherited_tags(c: &Connection, id: Id) -> Result<Vec<String>> {
     let mut stmt = c
-        .prepare_cached(
-            "SELECT DISTINCT v.value FROM item_value v WHERE v.kind = 'tag' AND v.item_id IN ( \
+        .prepare_cached(concat!(
+            "SELECT DISTINCT ",
+            rule_tag_sql!(),
+            " FROM item_value v WHERE v.kind = 'tag' AND v.item_id IN ( \
                SELECT ?1 UNION SELECT parent_id FROM item WHERE id = ?1 \
                UNION SELECT parent_id FROM item WHERE id = (SELECT parent_id FROM item WHERE id = ?1))",
-        )
+        ))
         .db()?;
     stmt.query_map(params![idb(&id)], |r| r.get(0))
         .db()?
@@ -1638,10 +1683,11 @@ pub fn inherited_tags_many(c: &Connection, ids: &[Id]) -> Result<HashMap<Id, Vec
     for chunk in ids.chunks(CHUNK) {
         let mut stmt = c
             .prepare_cached(&format!(
-                // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
-                "SELECT DISTINCT i.id, v.value FROM item i LEFT JOIN item p ON p.id = i.parent_id \
+                // lint-security: allow SEC-55 (only "?" placeholders and a fixed text are interpolated)
+                "SELECT DISTINCT i.id, {} FROM item i LEFT JOIN item p ON p.id = i.parent_id \
                  JOIN item_value v ON v.kind = 'tag' AND v.item_id IN (i.id, i.parent_id, p.parent_id) \
                  WHERE i.id IN ({})",
+                rule_tag_sql!(),
                 marks(chunk.len())
             ))
             .db()?;
@@ -1750,7 +1796,8 @@ fn ensure_season(tx: &mut Tx<'_>, library: Id, series_id: Id, season: u32) -> Re
 fn live_episode_at(c: &Connection, season_item: Id, number: u32, except: Id) -> Result<bool> {
     let n: Option<i64> = c
         .query_row(
-            "SELECT 1 FROM item i JOIN episode e ON e.item_id = i.id WHERE i.parent_id = ?1 AND e.number = ?2 \
+            "SELECT 1 FROM item i JOIN episode e ON e.item_id = i.id WHERE i.parent_id = ?1 \
+             AND ?2 BETWEEN e.number AND MAX(e.number, COALESCE(e.end_number, 0)) \
              AND i.id <> ?3 AND i.missing_since IS NULL AND i.kind = 'episode' LIMIT 1",
             params![idb(&season_item), number, idb(&except)],
             |r| r.get(0),
@@ -1761,18 +1808,24 @@ fn live_episode_at(c: &Connection, season_item: Id, number: u32, except: Id) -> 
 }
 
 /// A real S/E file arrived at a place a mapped stand-in holds: the stand-in goes back to its
-/// stand-in place (season 1, its absolute number), so the place never shows two episodes.
-fn demote_stand_ins_at(tx: &mut Tx<'_>, real: Id, season_item: Id, number: u32) -> Result<()> {
+/// stand-in place (season 1, its absolute number), so the place never shows two episodes. A double
+/// episode holds every place from its first number to its last.
+fn demote_stand_ins_at(
+    tx: &mut Tx<'_>,
+    real: Id,
+    season_item: Id,
+    (first, last): (u32, u32),
+) -> Result<()> {
     let c = tx.conn();
     let mut stmt = c
         .prepare(
             "SELECT i.id, e.abs_number FROM item i JOIN episode e ON e.item_id = i.id \
              JOIN episode_abs a ON a.item_id = i.id AND a.mapped = 1 \
-             WHERE i.parent_id = ?1 AND e.number = ?2 AND i.id <> ?3 AND e.abs_number IS NOT NULL",
+             WHERE i.parent_id = ?1 AND e.number BETWEEN ?2 AND ?4 AND i.id <> ?3 AND e.abs_number IS NOT NULL",
         )
         .db()?;
     let rows: Vec<(Id, u32)> = stmt
-        .query_map(params![idb(&season_item), number, idb(&real)], |r| {
+        .query_map(params![idb(&season_item), first, idb(&real), last], |r| {
             Ok((get_id(r, 0)?, r.get::<_, i64>(1)? as u32))
         })
         .db()?

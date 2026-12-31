@@ -10,10 +10,27 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// `YYYYMMDD[HH[MM[SS]]] [+-HHMM|Z]`; no zone = UTC. `None` for anything else.
+/// The zone names guides write, as hours from UTC (summer time has a name of its own).
+fn named_zone(name: &str) -> Option<i64> {
+    Some(match name.to_ascii_uppercase().as_str() {
+        "" | "Z" | "UTC" | "GMT" | "WET" => 0,
+        "CET" | "MET" | "BST" | "WEST" => 1,
+        "CEST" | "MEST" | "EET" => 2,
+        "EEST" | "MSK" => 3,
+        "EDT" => -4,
+        "EST" | "CDT" => -5,
+        "CST" | "MDT" => -6,
+        "MST" | "PDT" => -7,
+        "PST" => -8,
+        _ => return None,
+    })
+}
+
+/// `YYYYMMDD[HH[MM[SS]]]` with `+-HH`, `+-HHMM`, `+-HH:MM` or the name of a zone; no zone = UTC.
+/// `None` for anything else.
 pub fn parse_xmltv_time(text: &str) -> Option<i64> {
     let t = text.trim();
-    let (stamp, zone) = match t.find([' ', '+', '-', 'Z']) {
+    let (stamp, zone) = match t.find(|c: char| !c.is_ascii_digit()) {
         Some(i) => (&t[..i], t[i..].trim()),
         None => (t, ""),
     };
@@ -31,23 +48,25 @@ pub fn parse_xmltv_time(text: &str) -> Option<i64> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
         return None;
     }
-    let offset = if zone.is_empty() || zone == "Z" {
-        0
-    } else {
-        let sign = match zone.as_bytes()[0] {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return None,
-        };
-        let digits = &zone[1..];
-        if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+    let offset = match zone.as_bytes().first() {
+        Some(sign @ (b'+' | b'-')) => {
+            let (oh, om) = match &zone[1..] {
+                z if z.len() == 5 => z.split_once(':')?,
+                z if z.is_ascii() && z.len() == 4 => z.split_at(2),
+                z => (z, "00"),
+            };
+            let two = |v: &str| -> Option<i64> {
+                (v.len() == 2 && v.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| v.parse().ok())
+                    .flatten()
+            };
+            let (oh, om) = (two(oh)?, two(om)?);
+            if oh > 14 || om > 59 {
+                return None;
+            }
+            (oh * 3600 + om * 60) * if *sign == b'+' { 1 } else { -1 }
         }
-        let (oh, om): (i64, i64) = (digits[..2].parse().ok()?, digits[2..].parse().ok()?);
-        if oh > 14 || om > 59 {
-            return None;
-        }
-        sign * (oh * 3600 + om * 60)
+        _ => named_zone(zone)? * 3600,
     };
     let secs = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s - offset;
     Some(secs * 1000)
@@ -72,5 +91,25 @@ mod tests {
         assert_eq!(parse_xmltv_time("2026-12-01"), None);
         assert_eq!(parse_xmltv_time("20261301000000"), None);
         assert_eq!(parse_xmltv_time("20261201000000 +9999"), None);
+    }
+
+    #[test]
+    fn zones_by_name_and_with_a_colon() {
+        let ten = parse_xmltv_time("20261201100000");
+        assert!(ten.is_some());
+        for same in [
+            "20261201100000 UTC",
+            "20261201100000 gmt",
+            "20261201110000 CET",
+            "20261201110000CET",
+            "20261201120000 CEST",
+            "20261201110000 +01:00",
+            "20261201110000 +01",
+            "20261201050000 EST",
+        ] {
+            assert_eq!(parse_xmltv_time(same), ten, "{same}");
+        }
+        assert_eq!(parse_xmltv_time("20261201100000 Mars"), None);
+        assert_eq!(parse_xmltv_time("20261201100000 +1:0"), None);
     }
 }

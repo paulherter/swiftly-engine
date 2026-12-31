@@ -2,7 +2,6 @@
 //! `getLyrics`. The queue is the same server queue the Swiftly route keeps
 //! (`engine_core::music_queue`), so a person picks it up on another app.
 
-use engine_core::music_queue::QUEUE_MAX;
 use engine_domain::{EngineError, ItemKind, ItemQuery, SortField, SortOrder};
 use serde_json::{Value, json};
 
@@ -11,11 +10,14 @@ use crate::map;
 use crate::params::Fail;
 use crate::{Call, Out, blocking};
 
+/// Of a longer queue the part around the current song is kept: other apps read it back in one answer.
+const QUEUE_MAX: usize = 2000;
+
 /// Most songs `getTopSongs` returns when `count` is not given.
 const TOP_DEFAULT: usize = 50;
 
 /// `savePlayQueue`: `id` (repeated) in play order, `current` (a song id) and `position` (ms).
-/// Without any `id` the queue is emptied. Of a longer queue than the server keeps the part around
+/// Without any `id` the queue is emptied. Of a longer queue the part around
 /// the current song stays, a few songs before it included. Shuffle and repeat of the saved queue stay as they were.
 pub(crate) async fn save(call: &Call) -> Result<Out, Fail> {
     let ids = call.p.ids("id")?;

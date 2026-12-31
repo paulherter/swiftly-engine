@@ -16,7 +16,7 @@
   let name = $state('');
   $effect(() => {
     const id = artist;
-    const next = new Pager<TrackRow>((cursor) => v1.musicTracks({ artistId: id || undefined, sort: 'played', cursor, limit: 100 }));
+    const next = new Pager<TrackRow>((cursor) => v1.musicTracks({ artistId: id || undefined, sort: 'played', cursor, limit: 100 }), `songs-of:${id}`);
     list = next;
     void next.load();
     name = '';

@@ -175,7 +175,8 @@ fn a_new_title_may_be_the_hidden_one_with_another_name() {
     f.src.items.iter_mut().find(|i| i.id == id(4)).unwrap().path = f.src.items[0]
         .path
         .as_ref()
-        .map(|p| p.replace("F1", "Saw 2004"));
+        // Not every "F1": the random folder above may have it in its name.
+        .map(|p| p.replace("/F1/F1.mkv", "/Saw 2004/Saw 2004.mkv"));
     f.src.items[3].name = "Saw 2004".into();
     f.src.marks.insert(id(4), tagged(&["horror"]));
     let mut kid = aged(1, "kid", 0);

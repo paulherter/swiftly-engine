@@ -56,6 +56,8 @@ export const allPages = (): SettingsPage[] => [
   { path: 'connections/remote', title: t('Fernzugriff'), server: true, rows: [t('Adresse'), t('Reverse-Proxy')] },
   { path: 'connections/webhooks', title: t('Webhooks'), server: true, rows: [t('Webhook hinzufügen')] },
   { path: 'connections/inbound', title: t('Eingehende Webhooks'), server: true, there: features.on('hooks'), rows: [t('Webhook hinzufügen')] },
+  { path: 'connections/plugins', title: t('Plugins'), server: true, rows: [t('Plugin hinzufügen')] },
+  { path: 'connections/plugins/add', title: t('Plugin hinzufügen'), server: true, rows: [t('Quelle hinzufügen')] },
   { path: 'connections/keys', title: t('Schlüssel für Programme'), server: true, rows: [t('Schlüssel anlegen')] },
   { path: 'connections/move', title: t('Umzug'), server: true, rows: ['Jellyfin', 'Emby', 'Plex', 'Seerr'] },
   { path: 'system', title: t('System'), n: 'gear', server: true, rows: [t('Name'), t('Version'), t('Läuft seit'), t('Neue Versionen ansehen'), t('Datenbank'), t('Freier Platz'), t('Zwischenspeicher'), t('Diagnose-Datei laden'), t('Für den Jahresrückblick merken'), t('Verlauf löschen'), t('Versteckte Funktionen')] },

@@ -426,9 +426,10 @@ impl Core {
                 Some((e, r))
             })
             .collect();
+        // A long playlist is read in parts, as every long list.
         let mut views = Vec::with_capacity(window.len());
-        for chunk in window.chunks(ItemQuery::MAX_LIMIT as usize) {
-            let rows = chunk.iter().map(|(_, r)| r.clone()).collect();
+        for part in window.chunks(ItemQuery::MAX_LIMIT as usize) {
+            let rows = part.iter().map(|(_, r)| r.clone()).collect();
             views.extend(self.enrich(s, rows, false)?);
         }
         let items = window

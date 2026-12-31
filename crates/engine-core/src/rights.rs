@@ -443,6 +443,8 @@ impl Core {
             for f in r
                 .files
                 .iter()
+                // Another version of the film is an entry of its own and stays.
+                .filter(|f| f.item_id.is_none_or(|i| i == r.id))
                 .filter(|f| matches!(f.kind, FileKind::Video | FileKind::Audio | FileKind::Image))
             {
                 let dir = self.r().dirs.get(f.dir_id)?.ok_or(EngineError::NotFound)?;

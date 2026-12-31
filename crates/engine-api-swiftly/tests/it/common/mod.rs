@@ -222,6 +222,43 @@ pub fn world_converting() -> World {
     w
 }
 
+/// A world with a converter that keeps its files below `cache`; there is no ffmpeg behind it.
+pub fn world_with_cache(cache: PathBuf) -> World {
+    let mut limits = engine_ffmpeg::Limits::auto(false);
+    limits.min_free_bytes = 0;
+    let m = engine_ffmpeg::TranscodeManager::new(
+        "/nowhere/ffmpeg".into(),
+        "/nowhere/ffprobe".into(),
+        cache,
+        engine_ffmpeg::HwInfo::none("test"),
+        limits,
+    );
+    world_core(
+        LiveConfig::default(),
+        None,
+        None,
+        true,
+        None,
+        None,
+        true,
+        |c| c.with_transcoder(m),
+    )
+}
+
+/// A world whose engine keeps the pictures of its people below `dir`.
+pub fn world_avatars(dir: PathBuf) -> World {
+    world_core(
+        LiveConfig::default(),
+        None,
+        None,
+        true,
+        None,
+        None,
+        true,
+        |c| c.with_avatar_dir(dir),
+    )
+}
+
 /// A world whose engine sits in a container with one card of `kind`: 172.18.0.6, gateway 172.18.0.1.
 /// `sure` = the server can tell its network.
 pub fn world_in_container(kind: &str, sure: bool) -> World {

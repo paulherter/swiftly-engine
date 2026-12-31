@@ -1,5 +1,6 @@
 import { errorText } from '../api/error-text';
 import { ApiError } from '../api/client';
+import { recall, remember } from './load';
 
 /** One state of the search page. `loading` keeps the last results (`previous`) so the page never blanks while typing on. */
 export type SearchView<T> =
@@ -18,6 +19,8 @@ export interface LiveSearchOptions<T> {
   /** Called once typing has paused for `delay` (the address follows this, not every letter). */
   onPause?: (text: string) => void;
   delay?: number;
+  /** Under this name the last answer is kept for the way back to the page. */
+  keep?: string;
 }
 
 export const SEARCH_DELAY_MS = 200;
@@ -45,15 +48,18 @@ export function createLiveSearch<T>(o: LiveSearchOptions<T>) {
     ctl = undefined;
   };
 
-  function fire(text: string) {
+  /** `behind`: the answer stands already and is only renewed: no parts of it, no waiting, and a failure leaves it there. */
+  function fire(text: string, behind = false) {
     timer = undefined;
     asked = text;
-    o.onPause?.(text);
-    o.onView({ kind: 'loading', previous: kept });
+    if (!behind) {
+      o.onPause?.(text);
+      o.onView({ kind: 'loading', previous: kept });
+    }
     const mine = (ctl = new AbortController());
     inflight = true;
     const part = (data: T) => {
-      if (mine.signal.aborted || !inflight || o.isEmpty(data)) return;
+      if (behind || mine.signal.aborted || !inflight || o.isEmpty(data)) return;
       kept = data;
       o.onView({ kind: 'results', data });
     };
@@ -63,9 +69,11 @@ export function createLiveSearch<T>(o: LiveSearchOptions<T>) {
         inflight = false;
         if (o.isEmpty(data)) {
           kept = null;
+          if (o.keep) remember(o.keep, { kind: 'empty' });
           o.onView({ kind: 'empty' });
         } else {
           kept = data;
+          if (o.keep) remember(o.keep, { kind: 'ready', data: { text, data } });
           o.onView({ kind: 'results', data });
         }
       },
@@ -73,16 +81,34 @@ export function createLiveSearch<T>(o: LiveSearchOptions<T>) {
         if (mine.signal.aborted) return;
         inflight = false;
         asked = '';
+        if (behind) return;
         if (e instanceof ApiError && e.kind === 'offline') o.onView({ kind: 'offline' });
         else o.onView({ kind: 'error', message: errorText(e) });
       }
     );
   }
 
+  /** Back on the page with the word it was left with: its answer stands at once. */
+  function resume(text: string): boolean {
+    const was = o.keep ? recall<{ text: string; data: T }>(o.keep) : undefined;
+    if (was?.kind !== 'ready' || was.data.text !== text) return false;
+    pending = text;
+    kept = was.data.data;
+    o.onView({ kind: 'results', data: kept });
+    fire(text, true);
+    // The address names the word here, too, or Back and a reload find an empty search.
+    timer = setTimeout(() => o.onPause?.(text), delay);
+    return true;
+  }
+  let opened = false;
+
   return {
     input(raw: string) {
       const text = raw.trim();
       if (text === pending) return;
+      const first = !opened;
+      opened = true;
+      if (first && resume(text)) return;
       pending = text;
       stop();
       if (!text) {

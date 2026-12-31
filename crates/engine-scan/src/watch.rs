@@ -2,9 +2,9 @@
 //! fallback and a health state (SCAN-12, SCAN-13, SCAN-14).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -30,6 +30,9 @@ const UNWATCHED_EVERY: Duration = Duration::from_secs(10);
 pub(crate) fn is_unwatched(path: &std::path::Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|r| path.starts_with(r))
 }
+
+/// How long a root the system refuses to watch is left alone.
+const ASK_AGAIN: Duration = Duration::from_secs(600);
 
 /// Distinct paths kept while debouncing; beyond this a full rescan replaces them.
 pub(crate) const MAX_PENDING: usize = 100_000;
@@ -106,6 +109,11 @@ impl PollSchedule {
             >= Self::interval(cfg, expecting, polling).max(self.busy * 2)
     }
 
+    /// [`PollSchedule::due`] with an interval of its own.
+    pub fn after(&self, now: Instant, interval: Duration) -> bool {
+        now.saturating_duration_since(self.last) >= interval.max(self.busy * 2)
+    }
+
     pub fn mark(&mut self, now: Instant) {
         self.mark_run(now, now);
     }
@@ -114,6 +122,130 @@ impl PollSchedule {
     pub fn mark_run(&mut self, started: Instant, ended: Instant) {
         self.last = ended;
         self.busy = ended.saturating_duration_since(started);
+    }
+}
+
+/// When the folders without file events are looked at by day. Pure like [`PollSchedule`].
+#[derive(Debug, Clone, Copy)]
+pub struct DayLook {
+    ran: PollSchedule,
+    /// When the last look began (Unix ms).
+    began: i64,
+    /// Nobody was there when it was due: asked again from here on.
+    ask_from: Instant,
+}
+
+/// The time somebody was last there is written down once a minute.
+const USED_SLACK_MS: i64 = 60_000;
+
+impl DayLook {
+    pub fn new(now: Instant, now_ms: i64) -> Self {
+        DayLook {
+            ran: PollSchedule::new(now),
+            began: now_ms,
+            ask_from: now,
+        }
+    }
+
+    pub fn due(
+        &mut self,
+        now: Instant,
+        cfg: &crate::ScanConfig,
+        used_since: Option<&crate::UsedSince>,
+    ) -> bool {
+        if now < self.ask_from || !self.ran.after(now, cfg.look_interval) {
+            return false;
+        }
+        let used = used_since.is_none_or(|f| f(self.began - USED_SLACK_MS));
+        if !used {
+            self.ask_from = now + cfg.look_interval / 30;
+        }
+        used
+    }
+
+    /// A look that began at `started` (`started_ms`) and ended at `ended`.
+    pub fn mark(&mut self, started: Instant, started_ms: i64, ended: Instant) {
+        self.ran.mark_run(started, ended);
+        self.began = started_ms;
+    }
+}
+
+/// Finds the folders in which something came or went, from the date of the known folders alone: one
+/// small question per folder instead of a list of all files. For places without file events.
+#[derive(Default)]
+pub struct FolderLook {
+    /// The date each folder had at the last look; before the first one the stored date counts.
+    seen: HashMap<PathBuf, i64>,
+}
+
+/// So many folders are asked for at once, so a slow share is not taken for one that hangs.
+const LOOK_CHUNK: usize = 200;
+
+impl FolderLook {
+    /// The changed folders at or below `places`, of libraries that are watched.
+    pub fn changed(&mut self, scanner: &Scanner, places: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if places.is_empty() {
+            return out;
+        }
+        let libs = scanner.repos.libraries.list().unwrap_or_default();
+        for lib in libs.iter().filter(|l| l.options.watch) {
+            let mut known = scanner.repos.dirs.list(lib.id).unwrap_or_default();
+            known.retain(|d| d.missing_since.is_none());
+            let inside = |p: &std::path::Path| lib.roots.iter().any(|r| p.starts_with(r));
+            for place in places.iter().filter(|p| inside(p)) {
+                let below: Vec<_> = known.iter().filter(|d| d.path.starts_with(place)).collect();
+                for chunk in below.chunks(LOOK_CHUNK) {
+                    let paths: Vec<PathBuf> = chunk.iter().map(|d| d.path.clone()).collect();
+                    let dates = scanner.reach.ask(place, move || {
+                        let date = |p: &PathBuf| std::fs::metadata(p).ok();
+                        let dates = paths.iter().map(date);
+                        dates
+                            .map(|m| m.map(|m| crate::walk::mtime_ns(&m)))
+                            .collect::<Vec<_>>()
+                    });
+                    let Some(dates) = dates else {
+                        break; // the drive does not answer
+                    };
+                    for (d, date) in chunk.iter().zip(dates) {
+                        // A folder that is gone changed the one around it.
+                        let Some(date) = date else { continue };
+                        let before = self.seen.insert(d.path.clone(), date);
+                        if before.unwrap_or(d.mtime_ns) != date {
+                            out.push(d.path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Reads the folders [`FolderLook::changed`] named. One that could not be read, or in which a
+    /// file is still growing, counts as changed at the next look too.
+    pub fn scan(&mut self, scanner: &Scanner, changed: &[PathBuf]) {
+        match scanner.scan_folders(changed) {
+            Ok(reports) => {
+                self.again(
+                    reports
+                        .iter()
+                        .flat_map(|r| r.growing.iter().chain(&r.missed)),
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "reading the changed folders failed, they are read again");
+                self.again(changed.iter());
+            }
+        }
+    }
+
+    /// These folders count as changed at the next look too.
+    pub fn again<'a>(&mut self, folders: impl Iterator<Item = &'a PathBuf>) {
+        for f in folders {
+            self.seen.insert(f.clone(), i64::MIN);
+        }
     }
 }
 
@@ -149,7 +281,19 @@ impl RootsSeen {
 /// network file systems, 9p). `mountinfo` is the text of `/proc/self/mountinfo`; the longest
 /// matching mount point decides.
 pub fn on_network_mount(mountinfo: &str, path: &std::path::Path) -> bool {
-    let mut best: Option<(usize, bool)> = None;
+    mount_type(mountinfo, path).is_some_and(|fstype| {
+        matches!(
+            fstype,
+            "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "9p" | "afs" | "ceph"
+        ) || fstype.starts_with("fuse.sshfs")
+            || fstype.starts_with("fuse.rclone")
+            || fstype == "fuse.mergerfs-nfs"
+    })
+}
+
+/// The file system type of the mount `path` lies on.
+pub(crate) fn mount_type<'a>(mountinfo: &'a str, path: &std::path::Path) -> Option<&'a str> {
+    let mut best: Option<(usize, &str)> = None;
     for line in mountinfo.lines() {
         let Some((left, right)) = line.split_once(" - ") else {
             continue;
@@ -162,17 +306,11 @@ pub fn on_network_mount(mountinfo: &str, path: &std::path::Path) -> bool {
         if !path.starts_with(&point) {
             continue;
         }
-        let net = matches!(
-            fstype,
-            "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "9p" | "afs" | "ceph"
-        ) || fstype.starts_with("fuse.sshfs")
-            || fstype.starts_with("fuse.rclone")
-            || fstype == "fuse.mergerfs-nfs";
         if best.is_none_or(|(len, _)| point.len() >= len) {
-            best = Some((point.len(), net));
+            best = Some((point.len(), fstype));
         }
     }
-    best.is_some_and(|(_, net)| net)
+    best.map(|(_, fstype)| fstype)
 }
 
 pub(crate) fn start(scanner: Arc<Scanner>) -> WatchHandle {
@@ -235,24 +373,137 @@ fn wait_after(wait: Duration, ran: Duration) -> Duration {
     }
 }
 
+enum Told {
+    Event(notify::Result<notify::Event>),
+    /// The events of this folder have come to an end.
+    Closed(u64),
+}
+
+/// Says so when its watch is over.
+struct Teller {
+    tx: mpsc::Sender<Told>,
+    no: u64,
+}
+
+impl notify::EventHandler for Teller {
+    fn handle_event(&mut self, ev: notify::Result<notify::Event>) {
+        let _ = self.tx.send(Told::Event(ev));
+    }
+}
+
+impl Drop for Teller {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Told::Closed(self.no));
+    }
+}
+
+enum Eye<W> {
+    Opening(mpsc::Receiver<notify::Result<W>>),
+    /// Holds the watch.
+    Open(#[allow(dead_code)] W),
+}
+
+/// The watched folders, each with an event source of its own. To begin with one goes through its
+/// whole tree and through every drive in it: that happens in a thread of its own, and on a drive
+/// that hangs it holds up neither the scanner nor the events of the other folders.
+struct Eyes<W> {
+    next: u64,
+    all: HashMap<PathBuf, (u64, Eye<W>)>,
+}
+
+impl<W: Send + 'static> Eyes<W> {
+    fn new() -> Self {
+        Eyes {
+            next: 0,
+            all: HashMap::new(),
+        }
+    }
+
+    /// `open` gets the number of this watch.
+    fn open(&mut self, at: &Path, open: impl FnOnce(u64) -> notify::Result<W> + Send + 'static) {
+        let no = self.next;
+        self.next += 1;
+        let (tx, rx) = mpsc::channel();
+        // Without a thread nobody answers, and that is an answer, too.
+        let _ = std::thread::Builder::new()
+            .name("scan-watch".into())
+            .spawn(move || {
+                let _ = tx.send(open(no));
+            });
+        self.all.insert(at.to_path_buf(), (no, Eye::Opening(rx)));
+    }
+
+    fn has(&self, at: &Path) -> bool {
+        self.all.contains_key(at)
+    }
+
+    fn close(&mut self, at: &Path) {
+        self.all.remove(at);
+    }
+
+    /// The folders whose watch began, or could not, since the last call.
+    fn opened(&mut self) -> Vec<(PathBuf, notify::Result<()>)> {
+        let mut out = Vec::new();
+        for (at, (_, eye)) in &mut self.all {
+            let Eye::Opening(rx) = eye else { continue };
+            let done = match rx.try_recv() {
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err(notify::Error::generic("no answer")),
+                Ok(Err(e)) => Err(e),
+                Ok(Ok(w)) => {
+                    *eye = Eye::Open(w);
+                    Ok(())
+                }
+            };
+            out.push((at.clone(), done));
+        }
+        for (at, _) in out.iter().filter(|(_, done)| done.is_err()) {
+            self.all.remove(at);
+        }
+        out
+    }
+
+    /// Whether this is a watch that should still be there.
+    fn is_open(&self, no: u64) -> bool {
+        self.all
+            .values()
+            .any(|(n, eye)| *n == no && matches!(eye, Eye::Open(_)))
+    }
+}
+
+fn open_watch(at: &Path, tx: mpsc::Sender<Told>) -> impl FnOnce(u64) -> Opened + Send + 'static {
+    let at = at.to_path_buf();
+    move |no| {
+        let mut w = notify::recommended_watcher(Teller { tx, no })?;
+        w.watch(&at, RecursiveMode::Recursive)?;
+        Ok(w)
+    }
+}
+
+type Opened = notify::Result<notify::RecommendedWatcher>;
+
+/// When paths whose drive gave no answer are looked at again.
+const UNANSWERED_AGAIN: Duration = Duration::from_secs(30);
+
 /// `look`: begin with a scan of every watched library.
 fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicBool, look: bool) {
-    let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let watcher = notify::recommended_watcher(move |ev| {
-        let _ = tx.send(ev);
-    });
-    let mut watcher = match watcher {
-        Ok(w) => Some(w),
-        Err(e) => {
-            set(
-                health,
-                WatchHealth::Polling {
-                    reason: format!("no watcher: {e}"),
-                },
-            );
-            None
-        }
+    let (tx, rx) = mpsc::channel::<Told>();
+    // Whether there is any event source here at all.
+    let source = if scanner.file_events {
+        notify::recommended_watcher(|_| {}).map(drop)
+    } else {
+        Err(notify::Error::generic("switched off"))
     };
+    let events = source.is_ok();
+    if let Err(e) = source {
+        set(
+            health,
+            WatchHealth::Polling {
+                reason: format!("no watcher: {e}"),
+            },
+        );
+    }
+    let mut eyes: Eyes<notify::RecommendedWatcher> = Eyes::new();
     let mut watched: Vec<PathBuf> = Vec::new();
     let mut seen = RootsSeen::default();
     // Events were lost (a flood, a full kernel queue): everything is read once it is quiet, by
@@ -261,6 +512,11 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
     // Roots on a network share: events do not arrive there, local roots keep inotify.
     let mut net_roots: Vec<PathBuf> = Vec::new();
     let mut sched = PollSchedule::new(Instant::now());
+    // Roots the system refuses to watch (too many folders), and when it was asked last: asking
+    // walks the whole tree, so not every time.
+    let mut refused: HashMap<PathBuf, Instant> = HashMap::new();
+    let mut look_at = FolderLook::default();
+    let mut day_look = DayLook::new(Instant::now(), crate::now_ms());
     // A full rescan that is due but waits for the gate (the night window).
     let mut full_due = false;
     let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
@@ -282,9 +538,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             }
         }
         // Register new roots now and then (libraries come and go).
-        if let Some(w) = watcher.as_mut()
-            && roots_checked.elapsed() > Duration::from_secs(30)
-        {
+        if events && roots_checked.elapsed() > Duration::from_secs(30) {
             roots_checked = Instant::now();
             if let Ok(libs) = scanner.repos.libraries.list() {
                 let mut back: Vec<engine_domain::Id> = Vec::new();
@@ -292,36 +546,73 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     .iter()
                     .flat_map(|l| l.roots.iter().map(move |r| (l, r)))
                 {
-                    if seen.came_back(root, folder_id(root)) {
-                        let _ = w.unwatch(root);
+                    let at = root.clone();
+                    let now = scanner.reach.ask(root, move || folder_id(&at)).flatten();
+                    if seen.came_back(root, now) {
+                        eyes.close(root);
                         watched.retain(|r| r != root);
                         net_roots.retain(|r| r != root);
+                        refused.remove(root);
                         if lib.options.watch && !back.contains(&lib.id) {
                             back.push(lib.id);
                         }
                     }
-                    if watched.contains(root) {
+                    // Nothing to watch while the drive is away; one that hangs would hold this
+                    // thread, and with it every other library.
+                    let refused_lately = refused.get(root).is_some_and(|t| t.elapsed() < ASK_AGAIN);
+                    if now.is_none() || eyes.has(root) || refused_lately {
                         continue;
                     }
                     if let Ok(mi) = std::fs::read_to_string("/proc/self/mountinfo")
                         && on_network_mount(&mi, root)
+                        && !net_roots.contains(root)
                     {
                         // inotify registers on a network mount but never fires for files
                         // other clients write: trust only the rescans for this root.
                         net_roots.push(root.clone());
                     }
-                    match w.watch(root, RecursiveMode::Recursive) {
-                        Ok(()) => watched.push(root.clone()),
-                        Err(e) => set(
-                            health,
-                            WatchHealth::Polling {
-                                reason: format!("cannot watch {}: {e}", root.display()),
-                            },
-                        ),
+                    eyes.open(root, open_watch(root, tx.clone()));
+                }
+                // Drives inside a library folder: the watch of the folder around them ended with
+                // the drive, and a share among them sends no events.
+                let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                for m in scanner.mounts.list() {
+                    let around = |l: &&engine_domain::Library| {
+                        l.roots.iter().any(|r| m.starts_with(r) && *r != m)
+                    };
+                    let Some(lib) = libs.iter().find(around) else {
+                        continue;
+                    };
+                    let at = m.clone();
+                    let now = scanner.reach.ask(&m, move || folder_id(&at)).flatten();
+                    if seen.came_back(&m, now) {
+                        eyes.close(&m);
+                        eyes.open(&m, open_watch(&m, tx.clone()));
+                        if lib.options.watch && !back.contains(&lib.id) {
+                            back.push(lib.id);
+                        }
+                    }
+                    if on_network_mount(&mountinfo, &m) && !net_roots.contains(&m) {
+                        net_roots.push(m);
                     }
                 }
                 for id in back {
                     let _ = scanner.scan_library(id);
+                }
+            }
+        }
+        for (at, done) in eyes.opened() {
+            match done {
+                Ok(()) => {
+                    refused.remove(&at);
+                    if !watched.contains(&at) {
+                        watched.push(at);
+                    }
+                }
+                Err(e) => {
+                    let reason = format!("cannot watch {}: {e}", at.display());
+                    set(health, WatchHealth::Polling { reason });
+                    refused.insert(at, Instant::now());
                 }
             }
         }
@@ -334,7 +625,7 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             );
         }
         match rx.recv_timeout(tick) {
-            Ok(Ok(ev)) => {
+            Ok(Told::Event(Ok(ev))) => {
                 if ev.need_rescan() {
                     lost = Some(Instant::now());
                 }
@@ -352,15 +643,14 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     }
                 }
             }
-            Ok(Err(e)) => set(
+            Ok(Told::Event(Err(e))) => set(
                 health,
                 WatchHealth::Polling {
                     reason: format!("watch error: {e}"),
                 },
             ),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                if watcher.is_some() {
+            Ok(Told::Closed(no)) => {
+                if eyes.is_open(no) {
                     set(
                         health,
                         WatchHealth::Failed {
@@ -369,12 +659,15 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
                     );
                     return;
                 }
-                std::thread::sleep(tick);
             }
+            Err(RecvTimeoutError::Timeout) => {}
+            // This thread holds the other end.
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(tick),
         }
         // Debounce: a path is scanned once it has been quiet for `debounce` (SCAN-14).
         let quiet: Vec<PathBuf> = pending
             .iter()
+            // One that lies in the future waits.
             .filter(|(_, at)| at.elapsed() >= scanner.cfg.debounce)
             .map(|(p, _)| p.clone())
             .collect();
@@ -382,7 +675,34 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             for p in &quiet {
                 pending.remove(p);
             }
-            let _ = scanner.scan_paths(&quiet);
+            let reports = scanner.scan_paths(&quiet).unwrap_or_default();
+            // No event comes a second time. A folder that is away as a whole is read when it is back.
+            for p in reports
+                .into_iter()
+                .filter(|r| !r.offline)
+                .flat_map(|r| r.missed)
+            {
+                let later = Instant::now() + UNANSWERED_AGAIN;
+                pending.entry(p).or_insert(later);
+            }
+        }
+        // Where no events arrive, the folders themselves say by day what is new; at night the full
+        // rescans do.
+        let by_day = scanner.full_scan_gate.as_ref().is_some_and(|g| !g());
+        if by_day && day_look.due(Instant::now(), &scanner.cfg, scanner.used_since.as_ref()) {
+            let (started, started_ms) = (Instant::now(), crate::now_ms());
+            let blind: Vec<PathBuf> = if events {
+                net_roots.iter().chain(refused.keys()).cloned().collect()
+            } else {
+                // No event comes from anywhere.
+                let libs = scanner.repos.libraries.list().unwrap_or_default();
+                libs.into_iter().flat_map(|l| l.roots).collect()
+            };
+            let changed = look_at.changed(scanner, &blind);
+            if !changed.is_empty() {
+                look_at.scan(scanner, &changed);
+            }
+            day_look.mark(started, started_ms, Instant::now());
         }
         let expecting = scanner.expecting.as_ref().is_some_and(|f| f());
         let has_net = !net_roots.is_empty();
@@ -392,10 +712,11 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             // share, now (no night window). `sched` keeps a gap of twice the run time.
             let started = Instant::now();
             if let Ok(libs) = scanner.repos.libraries.list() {
-                for lib in libs
-                    .iter()
-                    .filter(|l| l.roots.iter().any(|r| net_roots.contains(r)))
-                {
+                for lib in libs.iter().filter(|l| {
+                    let on_share =
+                        |r: &PathBuf| net_roots.iter().any(|n: &PathBuf| n.starts_with(r));
+                    l.roots.iter().any(on_share)
+                }) {
                     let _ = scanner.scan_library(lib.id);
                 }
             }
@@ -452,6 +773,41 @@ mod tests {
         assert!(lost_is_due(s(2), s(2), true));
         assert!(!lost_is_due(s(19), s(2), false), "files still arrive");
         assert!(lost_is_due(s(20), s(2), false), "not for ever");
+    }
+
+    #[test]
+    fn a_folder_that_hangs_while_its_watch_begins_holds_up_no_other() {
+        let (dead, fine) = (Path::new("/dead"), Path::new("/fine"));
+        let (wake, wait) = mpsc::channel::<()>();
+        let mut eyes: Eyes<u8> = Eyes::new();
+        let until = |eyes: &mut Eyes<u8>| {
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                let new = eyes.opened();
+                if !new.is_empty() {
+                    return new;
+                }
+                assert!(Instant::now() < end, "nothing opened");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let at = Instant::now();
+        eyes.open(dead, move |_| {
+            let _ = wait.recv();
+            Ok(1)
+        });
+        eyes.open(fine, |_| Ok(2));
+        assert!(at.elapsed() < Duration::from_secs(1));
+        let new = until(&mut eyes);
+        assert_eq!((new.len(), new[0].0.as_path()), (1, fine));
+        assert!(eyes.has(dead) && !eyes.is_open(0) && eyes.is_open(1));
+        wake.send(()).expect("it still waits");
+        assert_eq!(until(&mut eyes)[0].0, dead);
+        assert!(eyes.is_open(0));
+        // One the system refuses is asked again later.
+        eyes.open(dead, |_| Err(notify::Error::generic("too many")));
+        assert!(until(&mut eyes)[0].1.is_err());
+        assert!(!eyes.has(dead));
     }
 
     #[test]

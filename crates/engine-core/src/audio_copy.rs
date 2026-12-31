@@ -95,6 +95,8 @@ pub fn send_growing(ran: Duration, written: u64, expect: u64) -> bool {
 pub struct Builds {
     wanted: Mutex<HashMap<PathBuf, Wanted>>,
     grace: Duration,
+    /// How long a build runs that began then; tests pass a fake.
+    ran: Box<dyn Fn(Instant) -> Duration + Send + Sync>,
 }
 
 impl Default for Builds {
@@ -102,6 +104,7 @@ impl Default for Builds {
         Builds {
             wanted: Mutex::default(),
             grace: LEFT_GRACE,
+            ran: Box::new(|began| began.elapsed()),
         }
     }
 }
@@ -178,7 +181,7 @@ impl CopyClient {
         let m = self.builds.map();
         match m.get(&self.path) {
             Some(w) if w.build.is_some() => {
-                Build::Running(w.began.map_or(Duration::ZERO, |t| t.elapsed()))
+                Build::Running(w.began.map_or(Duration::ZERO, &self.builds.ran))
             }
             Some(w) => match w.ended {
                 Some(true) => Build::Done,
@@ -514,6 +517,18 @@ impl Core {
         }
     }
 
+    /// Tests set how long every build has run ([`send_growing`]). Call right after construction.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_copy_clock(mut self, ran: Box<dyn Fn(Instant) -> Duration + Send + Sync>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.audio_builds = Arc::new(Builds {
+                ran,
+                ..Builds::default()
+            });
+        }
+        self
+    }
+
     /// Says that a client waits for the copy at `done` ([`Self::audio_copy_plan`]).
     pub fn copy_client(&self, done: &Path) -> CopyClient {
         self.inner.audio_builds.client(done)
@@ -679,6 +694,7 @@ mod tests {
         let b = Arc::new(Builds {
             wanted: Mutex::default(),
             grace: Duration::from_millis(100),
+            ..Builds::default()
         });
         let p = Path::new("/c/x.mp3");
         assert!(matches!(b.start(p), Start::Later), "nobody waits");

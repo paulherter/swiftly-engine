@@ -5,7 +5,8 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use engine_domain::{Distinct, EngineError, Id, ItemKind, ItemQuery, SortField, SortOrder};
+use engine_domain::search_text::TitleSearch;
+use engine_domain::{Distinct, EngineError, Id, ItemKind, ItemQuery};
 use serde_json::{Value, json};
 use swiftly_proto::item::{BaseItemDto, QueryResult};
 
@@ -328,24 +329,31 @@ pub async fn search_hints(State(st): State<AppState>, mut a: Authed) -> ApiResul
     let s = a.session;
     let term2 = term.clone();
     let (items, people) = blocking(&st.core, move |c| {
-        let page = c.items(
-            &s,
-            ItemQuery {
-                kinds,
-                recursive: true,
-                search: Some(term2.clone()),
-                sort: vec![(SortField::SortName, SortOrder::Ascending)],
-                start,
-                limit,
-                hide_missing: true,
-                ..ItemQuery::default()
-            },
-        )?;
-        let people = if want_people && start == 0 {
-            c.persons(&s, &term2, 0, 10)?.items
+        let list = ItemQuery {
+            kinds,
+            recursive: true,
+            start,
+            limit,
+            hide_missing: true,
+            ..ItemQuery::default()
+        };
+        let search = TitleSearch::new(&term2);
+        let mut page = c.search_items(&s, list.clone(), &term2, false, false)?;
+        let mut people = if want_people {
+            c.find_persons(&s, &search, false, 10)?
         } else {
             Vec::new()
         };
+        // A guess never stands beside a hit, be it a title or a person.
+        if page.total == Some(0) && people.is_empty() && search.may_be_misspelled() {
+            page = c.search_items(&s, list, &term2, true, false)?;
+            if want_people {
+                people = c.find_persons(&s, &search, true, 10)?;
+            }
+        }
+        if start > 0 {
+            people.clear();
+        }
         Ok((page, people))
     })
     .await?;

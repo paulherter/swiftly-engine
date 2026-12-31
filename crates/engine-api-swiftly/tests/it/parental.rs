@@ -32,12 +32,14 @@ const LISTS: &[&str] = &[
     "/sync",
     "/libraries",
     "/items/{movie}/similar",
+    "/items/{series}/next",
 ];
 
 const DETAILS: &[&str] = &[
     "/items/{h}",
     "/items/{h}/people",
     "/items/{h}/similar",
+    "/items/{h}/next",
     "/items/{h}/extras",
     "/items/{h}/photo",
 ];

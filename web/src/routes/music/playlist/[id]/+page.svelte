@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { ApiError, v1 } from '#lib/api/client';
-  import type { MusicPlaylist } from '#lib/api/music';
+  import type { MusicPlaylist, TrackRow } from '#lib/api/music';
   import { duration } from '#lib/format';
   import { t } from '#lib/i18n';
   import { songCount } from '#lib/music-library-rules';
@@ -15,12 +15,14 @@
   import { moved } from '#lib/reorder-rules';
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
+  import { allOf, changed, joined, PART, restOf } from '#lib/long-list';
   import { musicList } from '#lib/pages';
   import { Visit } from '#lib/state/visit.svelte';
   import { libraryChanged } from '#lib/state/music-library.svelte';
   import NameSheet from '#lib/ui/NameSheet.svelte';
   import { playAll } from '#lib/ui/music/actions';
   import Detail from '#lib/ui/music/Detail.svelte';
+  import More from '#lib/ui/music/More.svelte';
   import Movable from '#lib/ui/music/Movable.svelte';
   import Page from '#lib/ui/music/Page.svelte';
   import { playLast, playNext } from '#lib/ui/music/song-menu';
@@ -36,9 +38,28 @@
   $effect(() => { if (list) frame.title = list.name; });
   stands(() => (list ? (list.cover ? { kind: 'cover', cover: list.cover } : { kind: 'plain' }) : undefined));
 
+  let growing = false;
+  /** The next part, once the end of the list is near. */
+  async function more() {
+    const d = view.kind === 'ready' ? view.data : undefined;
+    if (growing || !d?.nextAfter) return;
+    growing = true;
+    const of = id;
+    try {
+      const next = await v1.musicPlaylist(of, { limit: PART, after: d.nextAfter });
+      if (of === visit.id && visit.view.kind === 'ready' && visit.view.data.nextAfter === d.nextAfter) visit.put(joined(visit.view.data, next));
+    } catch (e) {
+      // The song it would go on behind was taken out somewhere else.
+      if (of === visit.id && e instanceof ApiError && e.code === 'not_found') void visit.load();
+    } finally {
+      growing = false;
+    }
+  }
+  const later = (d: MusicPlaylist, then: (l: TrackRow[]) => void) => void allOf(id, d).then(then, () => void toast(t('Das hat nicht geklappt'), 'warn'));
+
   /** Shown at once; when the server does not take it, what the server has comes back. */
   async function change(d: MusicPlaylist, next: Pick<MusicPlaylist, 'tracks' | 'entryIds'>, call: () => Promise<unknown>) {
-    visit.put({ ...d, ...next, playlist: { ...d.playlist, trackCount: next.tracks.length, durationMs: next.tracks.reduce((n, x) => n + (x.durationMs ?? 0), 0) } });
+    visit.put(changed(d, next));
     try {
       await call();
       libraryChanged();
@@ -76,7 +97,7 @@
       title: d.playlist.name,
       rows: [
         ...(d.tracks.length
-          ? ([{ n: 'next', label: t('Als Nächstes'), pick: () => playNext(d.tracks) }, { n: 'queue', label: t('Ans Ende der Warteschlange'), pick: () => playLast(d.tracks) }, 'line', { n: 'sort', label: t('Bearbeiten'), pick: () => (editing = true) }] as const)
+          ? ([{ n: 'next', label: t('Als Nächstes'), pick: () => later(d, playNext) }, { n: 'queue', label: t('Ans Ende der Warteschlange'), pick: () => later(d, playLast) }, 'line', { n: 'sort', label: t('Bearbeiten'), pick: () => (editing = true) }] as const)
           : []),
         { n: 'pencil', label: t('Umbenennen'), pick: () => (naming = true) },
         { n: 'trash', label: t('Löschen'), warn: true, pick: () => void remove(d.playlist.name) }
@@ -92,8 +113,8 @@
       title={d.playlist.name}
       cover={d.playlist.cover}
       facts={[songCount(d.playlist.trackCount), d.playlist.durationMs ? duration(d.playlist.durationMs) : ''].filter(Boolean).join(' · ')}
-      play={d.tracks.length ? () => playAll(d.tracks, `playlist:${id}`) : undefined}
-      shuffle={() => playAll(d.tracks, `playlist:${id}`, true)}
+      play={d.tracks.length ? () => playAll(d.tracks, `playlist:${id}`, false, restOf(id, d)) : undefined}
+      shuffle={() => playAll(d.tracks, `playlist:${id}`, true, restOf(id, d))}
       more={(b) => menu(b, d)}
     >
       {#if !d.tracks.length}
@@ -102,9 +123,11 @@
         <div class="s-editing">
           <div class="s-done"><Btn kind="side" compact onclick={() => (editing = false)}>{t('Fertig')}</Btn></div>
           <Movable rows={d.tracks.map((track, i) => ({ id: d.entryIds[i], track }))} onmove={(e, to) => move(d, String(e), to)} onremove={(e) => drop(d, String(e))} />
+          {#if d.nextAfter}<More at={d.tracks.length} {more} />{/if}
         </div>
       {:else}
-        <Songs tracks={d.tracks} source="playlist:{id}" rowKey={(_, i) => d.entryIds[i]} extra={(i) => [{ n: 'minus', label: t('Aus dieser Playlist entfernen'), pick: () => drop(d, d.entryIds[i]) }]} />
+        <Songs tracks={d.tracks} rest={restOf(id, d)} source="playlist:{id}" rowKey={(_, i) => d.entryIds[i]} extra={(i) => [{ n: 'minus', label: t('Aus dieser Playlist entfernen'), pick: () => drop(d, d.entryIds[i]) }]} />
+        {#if d.nextAfter}<More at={d.tracks.length} {more} />{/if}
       {/if}
     </Detail>
   {/snippet}

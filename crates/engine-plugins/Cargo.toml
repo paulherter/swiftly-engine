@@ -1,0 +1,34 @@
+[package]
+name = "engine-plugins"
+description = "Plugins: sandboxed WebAssembly that hears events and may do a few checked things"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-domain.workspace = true
+engine-requests = { path = "../engine-requests" }
+swiftly-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+unicode-normalization = "0.1"
+rand.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# 48 is a long-term version (security fixes for two years). Only the compiler and the runtime: no WASI, no files, no
+# sockets, no threads, no component model, no cache on the disk.
+wasmtime = { version = "48.0.12", default-features = false, features = ["cranelift", "runtime", "std"] }
+# The parser wasmtime reads modules with, to see what one costs before it is translated.
+wasmparser = { version = "0.254.1", default-features = false, features = ["std", "simd", "validate", "features"] }
+
+[dev-dependencies]
+engine-testkit.workspace = true
+tempfile = "3"
+wat = "1"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net", "io-util", "sync"] }
+
+[lints]
+workspace = true

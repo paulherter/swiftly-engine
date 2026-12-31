@@ -3,17 +3,17 @@
   import { PLAYER_URL } from '#lib/links';
   import { page } from '$app/state';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
+  import { sameVersion } from '#lib/extras-rules';
   import { isShelfItem } from '#lib/state/shelves';
   import { resolve } from '$app/paths';
   import { v1, ApiError, browserCapabilities, engineUrl, forgetLineSpeed, measureBandwidth, networkNo } from '#lib/api/client';
   import { numberOf, type ErrorNumber } from '#lib/api/core';
-  import { everyPage } from '#lib/api/every-page';
-  import type { Item, PlanPart, PlanResponse } from '#lib/api/types';
+  import type { Item, MediaFile, PlanPart, PlanResponse } from '#lib/api/types';
   import { holdLine, lineFree } from '#lib/player/live-line';
   import { enterFullscreen, enterOnRotate, exitFullscreen, fsApi, isFullscreen } from '#lib/player/fullscreen';
   import type { MenuInput } from '#lib/player/menus';
   import { chapterAt, planChapters } from '#lib/player/chapters';
-  import { cardState, countdownDone, endAction, nextOf } from '#lib/player/next';
+  import { cardState, cardWindow, countdownDone, endAction } from '#lib/player/next';
   import { partAfter, partAt, partBase, wholeMs } from '#lib/player/parts';
   import { DEFAULT_PREFS, loadPlayPrefs, type PlayPrefs } from '#lib/player/prefs';
   import { defaultAudio, defaultSubtitle, subtitleReport } from '#lib/player/select';
@@ -48,7 +48,7 @@
   import Volume from '#lib/player/ui/Volume.svelte';
   import NextCard from '#lib/player/ui/NextCard.svelte';
   import type { QualityLevel } from '#lib/player/engine/types';
-  import { SKIP_S, audioFile, audioRoute, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, needsHlsFor, ordered, placeFile, planNeedsPlayer, ranDry, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedNumber, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
+  import { SKIP_S, audioFile, audioRoute, awayWaitMs, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, mayRenew, needsHlsFor, placeFile, planLimit, planNeedsPlayer, ranDry, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedNumber, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
   import { NativeEngine, ownHlsPlayer } from '#lib/player/engine/native';
   import { SideAudio, type SideState } from '#lib/player/engine/sideaudio';
   import { decoderPresent, setSideAudioSetting, sideAudioSetting, sideAudioSupported } from '#lib/player/engine/sideaudio/availability';
@@ -169,7 +169,8 @@
   let holdAfterMove = false;
   let moveToken = 0;
   /** The place in the film, in ms. */
-  const place = () => (moving ? time : Math.round(base + (video?.currentTime ?? 0) * 1000));
+  // A file that did not load has no place of its own: then the last one that was known counts.
+  const place = () => (moving || !video?.readyState ? time : Math.round(base + (video?.currentTime ?? 0) * 1000));
   /** The length of the film in s, from the length of the loaded file. */
   const wholeS = (fileS: number) => wholeMs(parts) / 1000 || base / 1000 + fileS;
   let engine: NativeEngine | null = null;
@@ -195,9 +196,11 @@
   // One quiet retry when the first picture does not come (a cold remux can miss the first segment's wait).
   let started = false;
   let retried = false;
-  // When the running film last got a new session, and until when a server on its way up is asked again for it.
+  // When the running film last got a new session and how much of it was played since (a jump is no playing). While it waits for
+  // one, a server that is away is asked again.
   let renewedAt = 0;
-  let renewUntil = 0;
+  let renewedPlayed = 0;
+  let renewing = false;
   // Busy answers to the play request in a row; the player waits and asks again a few times before it gives up.
   let busyTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -224,7 +227,7 @@
     const my = ++loadToken;
     clearTimeout(busyTimer);
     // Where a session ends that nobody will watch: before the first picture the title keeps the place it had.
-    const keep = started ? at : storedMs(item);
+    const keep = started ? at : (wanted ?? storedMs(item));
     notice = '';
     try {
       [caps, lineKbps] = await Promise.all([browserCapabilities(), lineNow()]);
@@ -272,7 +275,7 @@
       } else if (needsHlsFor(p.method, p.streams, audioIndex)) {
         // Safari's own player opens every list at its beginning and jumps then: there the place would start ffmpeg twice.
         const begins = ownHlsPlayer(video ?? document.createElement('video')) ? undefined : p.startMs;
-        p.hls = hlsPath(item.id, p.playSessionId, p.fileId, audioIndex ?? p.audioIndex, p.method, begins);
+        p.hls = hlsPath(item.id, p.playSessionId, p.fileId, audioIndex ?? p.audioIndex, p.method, begins, planLimit(p.url));
       } else if (planNeedsPlayer(p, audioIndex)) {
         view = { kind: 'unsupported', reason: unsupportedReason(p.reasons), causes: unsupportedCauses(p.reasons), plan: p };
         return;
@@ -282,10 +285,18 @@
         // points); Safari's and hls.js' own playlist wait is shorter and ends in an error. Ask once here,
         // without a time limit, so the player gets an answer that is already there.
         const warm = await fetch(engineUrl(p.hls ?? p.url), { credentials: 'same-origin' }).catch(() => null);
-        if (warm?.status === 429) throw new ApiError('server', 'busy', 'rate_limited', Number(warm.headers.get('retry-after')) || 0);
         if (my !== loadToken) return;
+        if (!warm || warm.status === 429) {
+          // The next try opens a session of its own: this one ends here, or it holds a place on the server.
+          stoppedSession = p.playSessionId;
+          dropSession(p.playSessionId, keep);
+        }
+        // Nobody answered: the player would only find out itself, and call the film broken.
+        if (!warm) throw new ApiError('offline', 'The server did not answer.');
+        if (warm.status === 429) throw new ApiError('server', 'busy', 'rate_limited', Number(warm.headers.get('retry-after')) || 0);
       }
       planAudio = p.audioIndex;
+      renewing = false;
       view = { kind: 'ready', plan: p, path: p.hls || isHls(p.url) ? 'hls' : 'direct' };
     } catch (e) {
       if (my !== loadToken) return;
@@ -302,18 +313,50 @@
         }
         return;
       }
-      if (e instanceof ApiError && e.kind === 'offline' && Date.now() < renewUntil) {
+      const again = renewing && e instanceof ApiError && e.kind === 'offline' ? awayWaitMs(Date.now() - renewedAt) : null;
+      if (again !== null) {
         busyTimer = setTimeout(() => {
           if (my === loadToken) void plan(at, into);
-        }, 2000);
+        }, again);
         return;
       }
       view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e), number: numberOf(e) };
     }
   }
 
-  async function start() {
+  /**
+   * Loaded anew in the middle of a film: its address still names the place where it once began. The router also loads the page anew for an
+   * address that was typed in: that one means what it says, so the tab keeps which address the player had when the page closed.
+   */
+  const reloaded = () => fromApp === false && playedAt === page.url.href && (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload';
+  const PLAYED = 'swiftly-played-at';
+  const playedAt = (() => {
+    try {
+      const at = sessionStorage.getItem(PLAYED);
+      sessionStorage.removeItem(PLAYED);
+      return at;
+    } catch {
+      return null;
+    }
+  })();
+  // How many titles this page has opened: only its first one was loaded anew, and it stays that until another one comes.
+  let opens = 0;
+  // The address of the title that is open. A new one typed in by hand is not taken over before the page closes.
+  let playing = '';
+  // Where a film that ran goes on. Kept over every try that fails, until its first picture is there or another title comes.
+  let wanted: number | undefined;
+  // The version that was named for the episode before: the next one goes on in the same.
+  let version: MediaFile | undefined;
+  const keepVersion = () => void (version = fileId ? item?.files.find((f) => f.id === fileId) : undefined);
+
+  /** `again`: "Erneut versuchen". What ran before goes on where it was, with the same version and tracks. */
+  async function start(again = false) {
     if (gone) return;
+    if (!again) (opens++, (wanted = undefined));
+    else if (started && !live) wanted = lastPlace();
+    const at = wanted;
+    const first = opens === 1;
+    playing = page.url.href;
     // A new title or "Nochmal versuchen": the previous session ends first, so it never holds a slot, and its picture and sound with it.
     endSession();
     session = '';
@@ -325,7 +368,8 @@
     loaded = null;
     started = false;
     retried = false;
-    renewedAt = renewUntil = 0;
+    renewedAt = renewedPlayed = 0;
+    renewing = false;
     away = false;
     stationTries = 0;
     playingSince = 0;
@@ -338,7 +382,7 @@
     // Another title: until its own names are there it has none, not those of the one before.
     if (!live && item?.id !== id) heading = { title: '', sub: '' };
     item = null;
-    picked = false;
+    picked = at !== undefined;
     prefsLoad = loadPlayPrefs().then((p) => void (prefs = p));
     if (liveKind === 'channel') return void startLive();
     // What the plan needs is asked for beside the title, not after it.
@@ -359,14 +403,18 @@
         if (!gone && item?.id === it.id) heading = names;
       });
       void loadNext(it);
-      const q = queryParam(page.url, 'start');
+      const alike = version && it.kind === 'episode' ? sameVersion(version, it.files)?.id : undefined;
+      version = undefined;
+      if (at !== undefined) return void (await plan(at));
+      const stored = resumeMs(it);
+      const q = first && stored > 0 && reloaded() ? '' : queryParam(page.url, 'start');
       const f = queryParam(page.url, 'file');
       // Going on where one stopped means the same cut; from a named place or the start it is the first one.
-      fileId = f || (q === '' && resumeMs(it) > 0 ? placeFile(it)?.id : undefined);
+      fileId = f || (q === '' && stored > 0 ? placeFile(it)?.id : undefined) || alike;
       audioIndex = undefined;
       subIndex = null;
       subsOff = false;
-      await plan(q === '' ? resumeMs(it) : Number(q) || 0);
+      await plan(q === '' ? stored : Number(q) || 0);
     } catch (e) {
       if (my !== loadToken) return;
       view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e), number: numberOf(e) };
@@ -616,8 +664,8 @@
     stoppedSession = session;
     dropSession(session, lastPlace());
   }
-  /** The place to keep when the session ends: before the first picture the one the title had. */
-  const lastPlace = () => (casting ? Math.round(time) : started ? place() : storedMs(item));
+  /** The place to keep when the session ends: before the first picture the one the film is to go on at, or the one the title had. */
+  const lastPlace = () => (casting ? Math.round(time) : started ? place() : (wanted ?? storedMs(item)));
   /** Leaving the player, in whatever way and phase: picture, sound and session end now, and nothing late starts again. */
   function shutdown() {
     if (gone) return;
@@ -641,9 +689,11 @@
    * on its way up. False when that was tried a moment ago: then the file itself is the trouble.
    */
   function renew(): boolean {
-    if (live || casting || moving || !started || view.kind !== 'ready' || Date.now() - renewedAt < 60_000) return false;
+    if (live || casting || moving || !started || view.kind !== 'ready') return false;
+    if (!mayRenew({ sinceMs: Date.now() - renewedAt, playedMs: renewedPlayed })) return false;
     renewedAt = Date.now();
-    renewUntil = renewedAt + 60_000;
+    renewedPlayed = 0;
+    renewing = true;
     void goPart(place(), !!video?.paused, partHere());
     return true;
   }
@@ -678,6 +728,8 @@
   const partHere = () => (view.kind === 'ready' ? parts.find((x) => x.fileId === (view as Extract<PlayerView, { kind: 'ready' }>).plan.fileId) : undefined);
   async function replan(at = casting ? Math.round(time) : place(), into = partHere()) {
     const my = ++moveToken;
+    // Another sound or version for a film that stands: it stays standing. (`goPart` says so itself.)
+    if (!moving && started && view.kind === 'ready') holdAfterMove = casting ? false : !!video?.paused;
     attached = null;
     waiting = true;
     await endStream();
@@ -1048,6 +1100,11 @@
     }
   }
 
+  // Behind a page that says what is wrong nothing goes on playing.
+  $effect(() => {
+    if (view.kind !== 'ready') video?.pause();
+  });
+
   $effect(() => {
     if (video) {
       video.volume = volume;
@@ -1057,7 +1114,14 @@
 
   $effect(() => {
     // The tab closes or loads anew: no way back into this session.
-    const h = () => endSession();
+    const h = () => {
+      endSession();
+      try {
+        sessionStorage.setItem(PLAYED, playing);
+      } catch {
+        /* no store: the address counts */
+      }
+    };
     window.addEventListener('pagehide', h);
     return () => {
       window.removeEventListener('pagehide', h);
@@ -1154,6 +1218,7 @@
   /** Another episode from the strip: the new address starts it (and ends this session). */
   function openEpisode(e: string) {
     closeMenu();
+    keepVersion();
     void goto(resolve('/play/[id]', { id: e }), { replace: true });
   }
 
@@ -1169,18 +1234,20 @@
     nextEp = null;
     cardDismissed = false;
     cardSince = 0;
-    if (it.kind !== 'episode' || !it.parentId) return;
+    if (it.kind !== 'episode') return;
     try {
-      const season = await everyPage((cursor) => v1.items({ parentId: it.parentId, limit: 500, cursor }));
-      if (item?.id === it.id) nextEp = nextOf(ordered(season), it.id) ?? null;
+      const next = await v1.next(it.id);
+      if (item?.id === it.id) nextEp = next.episode ?? null;
     } catch {
-      // No card without the list.
+      // No card without an answer.
     }
   }
-  const card = $derived(cardState({ timeS: time / 1000, durationS: duration, hasNext: !!nextEp, dismissed: cardDismissed, since: cardSince, auto: prefs.autoPlayNext }));
+  const segments = $derived(view.kind === 'ready' ? view.plan.segments?.map((s) => ({ ...s, startMs: s.startMs + base, endMs: s.endMs + base })) : undefined);
+  const cardFrom = $derived(cardWindow(duration, segments));
+  const card = $derived(cardState({ timeS: time / 1000, durationS: duration, hasNext: !!nextEp, dismissed: cardDismissed, since: cardSince, auto: prefs.autoPlayNext, windowS: cardFrom }));
   // The card stands only while the controls and menus are closed (app: PlayerScreen.swift `offeringPresent`); its place in the button row is then a plain "Nächste Folge".
   const cardUp = $derived(card.kind === 'shown' && !menu && !controls);
-  const nextPill = $derived(!cardUp && controls && cardState({ timeS: time / 1000, durationS: duration, hasNext: !!nextEp, dismissed: false, since: 0, auto: true }).kind === 'shown');
+  const nextPill = $derived(!cardUp && controls && cardState({ timeS: time / 1000, durationS: duration, hasNext: !!nextEp, dismissed: false, since: 0, auto: true, windowS: cardFrom }).kind === 'shown');
   async function playNext() {
     const n = nextEp;
     if (!n || gone) return;
@@ -1190,6 +1257,7 @@
     await endStream().catch(() => {});
     // Closed, or already in another title, while the server ended the old stream.
     if (my !== loadToken) return;
+    keepVersion();
     await goto(`${resolve('/play/[id]', { id: n.id })}?start=0`, { replace: true });
   }
   // The countdown runs while the card is up and the film plays; at the end it starts the next one.
@@ -1210,7 +1278,6 @@
     return () => clearInterval(h);
   });
   // ---- skip intro / recap / credits: the server marks the sections (`plan.segments`), the pill offers the jump ----
-  const segments = $derived(view.kind === 'ready' ? view.plan.segments?.map((s) => ({ ...s, startMs: s.startMs + base, endMs: s.endMs + base })) : undefined);
   const offer = $derived(view.kind === 'ready' && !live ? skipOffer(time, duration * 1000, segments) : null);
   let skipClock = $state.raw<SkipClock>(skipClockIdle);
   let skipLast = 0;
@@ -1398,9 +1465,15 @@
       // The line is slower than it was measured: the next film asks again.
       if (video && !live && !moving && ranDry(video, started)) forgetLineSpeed();
     }}
-    onplaying={() => ((waiting = away = paused = false), (started = true), (playingSince ||= Date.now()))}
+    onplaying={() => ((waiting = away = paused = false), (started = true), (wanted = undefined), (playingSince ||= Date.now()))}
     oncanplay={() => (waiting = false)}
     ontimeupdate={() => {
+      // A new address puts the clock to 0 and tells of it before anything is loaded: that is no place in the film.
+      if (!video?.readyState) return;
+      if (!moving && video) {
+        const step = base + video.currentTime * 1000 - time;
+        if (step > 0 && step < 2000) renewedPlayed += step;
+      }
       if (!scrubbing && !moving && video) time = base + video.currentTime * 1000;
       if (video && Date.now() - lastReport > 10_000 && !video.paused) report('progress');
       engine?.tick();
@@ -1513,7 +1586,7 @@
     </div>
   {:else if view.kind === 'offline'}
     <StatusPage title={awayTitle()} text={awayText()} n="nowifi">
-      <Btn compact n="reload" onclick={() => start()}>{t('Erneut versuchen')}</Btn>
+      <Btn compact n="reload" onclick={() => start(true)}>{t('Erneut versuchen')}</Btn>
       <Btn kind="side" compact onclick={close}>{t('Schließen')}</Btn>
     </StatusPage>
   {:else if view.kind === 'unsupported'}
@@ -1527,7 +1600,7 @@
   {:else}
     <StatusPage title={t('Das startet nicht')} text={view.app ? `${errorText(view.message)} ${live ? t('Läuft in Swiftly Player') : t('Die Swiftly Player App spielt es ab.')}` : away ? `${errorText(view.message)} ${t('Swiftly versucht es weiter.')}` : errorText(view.message)} number={view.number} n="warn">
       {#if view.app && PLAYER_URL}<Btn compact n="out" href={PLAYER_URL}>{t('Swiftly Player holen')}</Btn>{/if}
-      <Btn kind={view.app && PLAYER_URL ? 'side' : 'main'} compact n="reload" onclick={() => start()}>{t('Erneut versuchen')}</Btn>
+      <Btn kind={view.app && PLAYER_URL ? 'side' : 'main'} compact n="reload" onclick={() => start(true)}>{t('Erneut versuchen')}</Btn>
       <Btn kind="side" compact onclick={close}>{t('Schließen')}</Btn>
     </StatusPage>
   {/if}

@@ -7,7 +7,8 @@
   import Sign from '../../parts/Sign.svelte';
   import Cover from './Cover.svelte';
   import Plus from './Plus.svelte';
-  import { songMenu } from './song-menu';
+  import Names from './Names.svelte';
+  import { people, songMenu } from './song-menu';
   import Time from './Time.svelte';
   import Transport from './Transport.svelte';
   import MusicCast from './MusicCast.svelte';
@@ -60,7 +61,7 @@
         {#if pane !== 'cover'}<span class="s-art s-c"><Cover cover={tr.cover} name={tr.title} width={240} eager /></span>{/if}
         <span class="s-words">
           <b>{tr.title}</b>
-          {#if music.status === 'error' && music.problem}<span class="s-warn">{music.problem}</span>{:else}<span><button type="button" disabled={!tr.album} onclick={album}>{trackArtist(tr)}</button></span>{/if}
+          {#if music.status === 'error' && music.problem}<span class="s-warn">{music.problem}</span>{:else}<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions --><span onclick={(e) => (e.target as Element).closest('a') && (music.open = false)}>{#if !music.book && people(tr).length}<Names people={people(tr)} />{:else}<button type="button" disabled={!tr.album} onclick={album}>{trackArtist(tr)}</button>{/if}</span>{/if}
         </span>
         {#if !music.book}<Plus track={tr} disc />{/if}
       </div>

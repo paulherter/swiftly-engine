@@ -183,25 +183,27 @@ async fn played(w: &World, t: &str, item: Id) {
 }
 
 #[tokio::test]
-async fn next_up_walks_through_the_placed_specials() {
+async fn next_up_leaves_the_specials_to_who_watches_them() {
     let s = show();
     let t = s.w.login("alice").await;
     let id = |name: &str| s.by_name.iter().find(|(n, _)| n == name).unwrap().1;
     async fn next(w: &World, t: &str) -> Vec<String> {
+        w.clock
+            .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
         let url = format!("/Shows/NextUp?userId={}", w.alice);
         titles(&w.send(get(&url).token(t)).await.json())
     }
-    // Nothing played after E3 but E1..E3: the special that airs after season 1 comes next.
+    // B airs after season 1 and C before season 2: neither stands in the way of S2E1.
     for e in ["E1", "E2", "E3"] {
         played(&s.w, &t, id(e)).await;
     }
-    assert_eq!(next(&s.w, &t).await, ["B"]);
-    played(&s.w, &t, id("B")).await;
-    assert_eq!(next(&s.w, &t).await, ["C"]);
-    played(&s.w, &t, id("C")).await;
     assert_eq!(next(&s.w, &t).await, ["F1"]);
-    // A special without airs info is never offered.
+    // Somebody watches B: on from its place in the series.
+    played(&s.w, &t, id("B")).await;
+    assert_eq!(next(&s.w, &t).await, ["F1"]);
     played(&s.w, &t, id("F1")).await;
+    assert_eq!(next(&s.w, &t).await, ["F2"]);
+    // At the end no special is offered either.
     played(&s.w, &t, id("F2")).await;
     assert!(next(&s.w, &t).await.is_empty());
 }

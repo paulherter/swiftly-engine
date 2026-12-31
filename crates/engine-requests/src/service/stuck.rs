@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use engine_domain::requests::{ArrService, Request, RequestKind, RequestState};
+use engine_domain::requests::{ArrService, Request, RequestEvent, RequestKind, RequestState};
 use engine_domain::{EngineError, Id, Result};
 
 use super::{Actor, Requests};
@@ -390,6 +390,34 @@ impl Requests {
                     == RequestState::Failed)
             }
         }
+    }
+
+    /// Given up, and the service loads it after all: it is on its way again, with its full time. True when it changed.
+    pub(super) fn goes_on(&self, seen: &Request, q: &QueueItem) -> Result<bool> {
+        let mut r = self.c.repo.get(seen.id)?;
+        if r.state != RequestState::Failed || q.tracked == Tracked::Error {
+            return Ok(false);
+        }
+        // Somebody asked for it once more meanwhile: that request tells of it.
+        if let Some(tmdb) = r.tmdb_id
+            && !self
+                .c
+                .repo
+                .find_active_all(r.kind, tmdb, r.is_4k)?
+                .is_empty()
+        {
+            return Ok(false);
+        }
+        self.apply(&mut r, &RequestEvent::Retry)?;
+        self.apply(&mut r, &RequestEvent::Sent)?;
+        r.error = None;
+        r.progress = Some(q.progress);
+        if !self.c.repo.update_if_state(&r, RequestState::Failed)? {
+            return Ok(false);
+        }
+        self.stuck_touch(r.id);
+        self.emit(r.id);
+        Ok(true)
     }
 
     /// The search is over and the service took nothing, although the title is out. Asked every [`LOOK_MS`]; `None`: no answer yet

@@ -45,12 +45,14 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 rusqlite = { version = "0.43", features = ["bundled"] }
 engine-api-swiftly = { path = ".", features = ["test-peer", "openapi"] }
 engine-testkit.workspace = true
+engine-ffmpeg = { path = "../engine-ffmpeg" }
 engine-db = { path = "../engine-db", features = ["testing"] }
 engine-requests = { path = "../engine-requests", features = ["testing"] }
 engine-subtitles = { path = "../engine-subtitles", features = ["testing"] }
 engine-scrobble = { path = "../engine-scrobble", features = ["testing"] }
 http-body-util.workspace = true
 ring = "0.17"
+tempfile = "3"
 base64 = "0.22"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std", "alloc"] }

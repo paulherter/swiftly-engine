@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use crate::message::{AddedWhat, Msg, Notice, PlayExtra};
 use crate::send::{self, Job, Outcome};
-use crate::service::{Inner, Notify};
+use crate::service::{Inner, Listener, Notify};
 
 pub(crate) enum Input {
     Notice(Notice),
@@ -149,11 +149,20 @@ pub(crate) fn jellyfin_type(k: ItemKind) -> &'static str {
 }
 
 /// Most messages one batch of new titles may make; the rest is summed up in one line.
+/// How long the new titles of one scan wait for a listener that is behind, and how often they look.
+const LISTENER_WAIT: std::time::Duration = std::time::Duration::from_secs(1800);
+const LISTENER_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const MAX_GROUPS: usize = 10;
 
 /// One message per series (episodes), per movie or album while there are few, and summaries
 /// for the rest. Seasons, series rows, artists and collections are not announced themselves.
 pub fn group_added(ids: &[Id], lookup: &dyn Lookup, at: i64) -> Vec<Notice> {
+    grouped(ids, lookup, at, true)
+}
+
+/// `sum`: many titles become one line, as people read it. Without it every film, series and album
+/// is there, as a program needs it.
+fn grouped(ids: &[Id], lookup: &dyn Lookup, at: i64, sum: bool) -> Vec<Notice> {
     struct Series {
         id: Id,
         name: String,
@@ -210,7 +219,7 @@ pub fn group_added(ids: &[Id], lookup: &dyn Lookup, at: i64) -> Vec<Notice> {
             year: None,
         });
     }
-    if movies.len() <= 3 {
+    if movies.len() <= 3 || !sum {
         for (id, name, year) in movies {
             out.push(Msg::Added {
                 name,
@@ -256,7 +265,7 @@ pub fn group_added(ids: &[Id], lookup: &dyn Lookup, at: i64) -> Vec<Notice> {
             year: None,
         });
     }
-    if out.len() > MAX_GROUPS {
+    if sum && out.len() > MAX_GROUPS {
         let rest: u32 = out
             .split_off(MAX_GROUPS - 1)
             .iter()
@@ -460,12 +469,30 @@ impl Notify {
         tokio::spawn(async move {
             let lookup = Arc::clone(&me.inner.lookup);
             let at = me.now();
-            let notices =
-                tokio::task::spawn_blocking(move || group_added(&ids, lookup.as_ref(), at))
-                    .await
-                    .unwrap_or_default();
+            let listens = me.listens(NotifyEvent::ItemAdded).is_some();
+            let (each, notices) = tokio::task::spawn_blocking(move || {
+                let each = if listens {
+                    grouped(&ids, lookup.as_ref(), at, false)
+                } else {
+                    Vec::new()
+                };
+                (each, group_added(&ids, lookup.as_ref(), at))
+            })
+            .await
+            .unwrap_or_default();
             for n in notices {
-                me.dispatch(n).await;
+                me.send(n).await;
+            }
+            let until = tokio::time::Instant::now() + LISTENER_WAIT;
+            for n in each {
+                while tokio::time::Instant::now() < until
+                    && me
+                        .listens(NotifyEvent::ItemAdded)
+                        .is_some_and(|l| !l.room(NotifyEvent::ItemAdded))
+                {
+                    tokio::time::sleep(LISTENER_PAUSE).await;
+                }
+                me.tell(&n);
             }
         });
     }
@@ -591,8 +618,26 @@ impl Notify {
         false
     }
 
-    /// Finds the targets that want this message and starts one delivery each.
+    /// Tells the listener, finds the targets that want this message and starts one delivery each.
     pub(crate) async fn dispatch(&self, n: Notice) {
+        self.tell(&n);
+        self.send(n).await;
+    }
+
+    fn listens(&self, ev: NotifyEvent) -> Option<&Arc<dyn Listener>> {
+        self.inner.listener.get().filter(|l| l.wants(ev))
+    }
+
+    /// Hands it to the listener inside the server.
+    fn tell(&self, n: &Notice) {
+        let Some(ev) = n.event() else { return };
+        if let Some(l) = self.listens(ev) {
+            let body = crate::render_webhook(n, "en", &self.inner.facts(), None);
+            l.hear(ev, n.person(), n.item(), body);
+        }
+    }
+
+    async fn send(&self, n: Notice) {
         let Some(ev) = n.event() else { return };
         let repo = Arc::clone(&self.inner.repo);
         let targets = match tokio::task::spawn_blocking(move || repo.list()).await {

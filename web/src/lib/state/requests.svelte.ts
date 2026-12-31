@@ -22,9 +22,13 @@ class RequestsFlag {
     }
   }
   ready = $state(false);
+  /** The engine itself answers, with rows that go on and with the streaming services (a connected Seerr has neither). */
+  rows = $state(false);
   async refresh() {
     try {
-      this.set((await v1.system()).requestsEnabled === true);
+      const s = await v1.system();
+      this.rows = s.features.includes('discover-services') && s.requestsSource !== 'seerr';
+      this.set(s.requestsEnabled === true);
     } catch {
       /* offline: keep what we knew */
     }

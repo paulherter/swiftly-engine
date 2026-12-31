@@ -437,3 +437,71 @@ async fn a_key_nobody_could_ask_about_is_not_saved() {
     let now = w.send(get("/admin/subtitles").token(&root)).await.json();
     assert_eq!(now["configured"], false);
 }
+
+#[tokio::test]
+async fn a_download_never_replaces_a_subtitle_that_is_already_there() {
+    let (w, _fake, root, _bob) = setup(5).await;
+    put(&w, &root, json!({"apiKey": KEY})).await;
+    let own = w.root.join("movies").join("Movie (2020).en.srt");
+    let mine = "1\n00:00:01,000 --> 00:00:02,000\nCorrected by hand\n";
+    std::fs::write(&own, mine).unwrap();
+    let load = || async {
+        let r = w
+            .send(
+                get(&format!("/items/{}/subtitles", w.movie))
+                    .method(Method::POST)
+                    .json(json!({"subtitleId": "os.en.-.101"}))
+                    .token(&root),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", text(&r));
+    };
+    load().await;
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), mine);
+    let second = w.root.join("movies").join("Movie (2020).en.2.srt");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), SRT);
+    // The same one again is there already.
+    load().await;
+    assert!(!w.root.join("movies").join("Movie (2020).en.3.srt").exists());
+    let view = w.core.item(&w.session(&root), w.movie).unwrap();
+    let english = view.sources[0].external.iter();
+    let english = english.filter(|e| e.language.as_deref() == Some("en"));
+    assert_eq!(english.count(), 2);
+}
+
+#[tokio::test]
+async fn downloads_at_the_same_moment_all_arrive_under_their_own_name() {
+    let (w, _fake, root, _bob) = setup(5).await;
+    let target = w
+        .core
+        .subtitle_target(&w.session(&root), w.movie, None)
+        .unwrap();
+    let texts: Vec<String> = (0..12)
+        .map(|i| format!("{SRT}{i}\n").repeat(2000))
+        .collect();
+    let start = std::sync::Barrier::new(texts.len());
+    let mut names: Vec<std::path::PathBuf> = std::thread::scope(|s| {
+        let all: Vec<_> = texts
+            .iter()
+            .map(|t| {
+                s.spawn(|| {
+                    start.wait();
+                    let to = engine_core::subs_remote::SubLocation::NextToMedia;
+                    let path = w
+                        .core
+                        .save_subtitle(&target, "en", false, false, t.as_bytes(), to)
+                        .unwrap();
+                    assert!(std::fs::read_to_string(&path).unwrap() == *t, "{path:?}");
+                    path
+                })
+            })
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), texts.len());
+    let left = std::fs::read_dir(w.root.join("movies")).unwrap().flatten();
+    let left = left.filter(|e| e.file_name().to_string_lossy().ends_with(".part"));
+    assert_eq!(left.count(), 0);
+}

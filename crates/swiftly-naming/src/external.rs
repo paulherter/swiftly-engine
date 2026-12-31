@@ -71,6 +71,25 @@ const MORE_LANGS: &[&[&str]] = &[
     &["af", "afr"],
 ];
 
+/// Full names for the languages above and a few more ways to write one. Unlike the short codes no word of a title.
+const NAMES: &[(&str, &str)] = &[
+    ("romanian", "ro"),
+    ("slovak", "sk"),
+    ("bulgarian", "bg"),
+    ("croatian", "hr"),
+    ("serbian", "sr"),
+    ("slovenian", "sl"),
+    ("estonian", "et"),
+    ("latvian", "lv"),
+    ("lithuanian", "lt"),
+    ("icelandic", "is"),
+    ("catalan", "ca"),
+    ("persian", "fa"),
+    ("farsi", "fa"),
+    ("malay", "ms"),
+    ("brazilian", "pt-br"),
+];
+
 /// Whether two tags name one language, in any spelling: `de`, `deu`, `ger`, `de-DE`, `German`.
 pub fn same_language(a: &str, b: &str) -> bool {
     fn code(l: &str) -> String {
@@ -91,7 +110,9 @@ pub fn same_language(a: &str, b: &str) -> bool {
     !a.is_empty() && a == code(b)
 }
 
-fn language(tok: &str) -> Option<String> {
+/// The language a part of a file name means: `en`, `eng`, `English`, `pt-BR`. Two letters, with the region in
+/// small letters where one is named.
+pub fn language_tag(tok: &str) -> Option<String> {
     let t = tok.to_lowercase();
     let (base, region) = match t.split_once('-') {
         Some((b, r)) => (b, Some(r)),
@@ -110,7 +131,8 @@ fn language(tok: &str) -> Option<String> {
             });
         }
     }
-    None
+    let named = NAMES.iter().find(|(name, _)| *name == t)?;
+    Some(named.1.to_owned())
 }
 
 pub fn external_file(video_stem: &str, path: &RelPath) -> Option<ExternalFile> {
@@ -155,7 +177,7 @@ pub fn external_file(video_stem: &str, path: &RelPath) -> Option<ExternalFile> {
             "forced" | "foreign" => out.forced = true,
             "sdh" | "cc" => out.hi = true,
             "hi" => hi_tok = true,
-            _ => match language(tok) {
+            _ => match language_tag(tok) {
                 Some(l) if out.lang.is_none() => out.lang = Some(l),
                 _ => title.push(tok),
             },

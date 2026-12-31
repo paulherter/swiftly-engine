@@ -35,6 +35,8 @@ pub struct FakeRepos {
 #[derive(Clone)]
 struct State {
     counter: u128,
+    /// Rows handed out by `ItemRepo::query`.
+    listed: usize,
     now: i64,
     libraries: BTreeMap<Id, Library>,
     closed: Vec<PathBuf>,
@@ -166,6 +168,18 @@ impl State {
 
     /// The artist tag of a track's file when it is not just the album artist (what the search
     /// index of the real store holds).
+    /// When the newest episode of a series that is still there came; of anything else its own date.
+    fn newest_content(&self, i: &ItemRow) -> i64 {
+        let above = |e: &ItemRow| self.items.get(&e.parent_id?)?.parent_id;
+        self.items
+            .values()
+            .filter(|e| e.kind == ItemKind::Episode && e.missing_since.is_none())
+            .filter(|e| i.kind == ItemKind::Series && above(e) == Some(i.id))
+            .map(|e| e.added_at)
+            .max()
+            .unwrap_or(i.added_at)
+    }
+
     fn guest_tag(&self, track: &ItemRow) -> Option<String> {
         let tag = self
             .files
@@ -255,6 +269,11 @@ impl State {
         let rating = i.official_rating.as_deref().filter(|r| !r.is_empty());
         !f.exclude_kinds.contains(&i.kind)
             && !f.exclude_ids.contains(&i.id)
+            && (f.provider_ids.is_empty()
+                || self.provider_refs.iter().any(|r| {
+                    let of = |(p, n): &(Provider, String)| *p == r.provider && *n == r.external_id;
+                    r.item_id == i.id && f.provider_ids.iter().any(of)
+                }))
             && f.among.as_ref().is_none_or(|a| a.contains(&i.id))
             && f.below.iter().all(|g| below(g))
             && f.name_starts_with
@@ -607,6 +626,7 @@ impl State {
             return Err(EngineError::invalid("content_key", "never the item id"));
         }
         let previous = self.items.get(&id);
+        let known = previous.is_some();
         let row = ItemRow {
             id,
             library_id: up.library,
@@ -697,11 +717,11 @@ impl State {
                 self.media.insert(file_id, info.clone());
             }
         }
-        // Like the real store: `added_at` follows the oldest file date, and every container
-        // above takes the earliest of its content.
+        // Like the real store: `added_at` follows the oldest file date and never moves forward, and
+        // every container above takes the earliest of its content.
         if let Some(at) = up.files.iter().filter_map(|f| f.created_ms).min() {
             if let Some(item) = self.items.get_mut(&id) {
-                item.added_at = at;
+                item.added_at = if known { item.added_at.min(at) } else { at };
             }
             let mut up_id = self.items.get(&id).and_then(|i| i.parent_id);
             while let Some(p) = up_id {
@@ -816,6 +836,7 @@ impl FakeRepos {
         FakeRepos {
             state: Arc::new(Mutex::new(State {
                 counter: 0x1000,
+                listed: 0,
                 now: 1_000_000,
                 libraries: BTreeMap::new(),
                 closed: Vec::new(),
@@ -934,6 +955,11 @@ impl FakeRepos {
     }
 
     /// Test helper for a metadata write: changes any field of an item (new rev).
+    pub fn rows_listed(&self) -> usize {
+        self.lock().listed
+    }
+
+    /// Test helper: changes a stored row.
     pub fn edit_item(&self, id: Id, change: impl FnOnce(&mut ItemRow)) -> Result<()> {
         let mut state = self.lock();
         change(state.items.get_mut(&id).ok_or(EngineError::NotFound)?);
@@ -1109,8 +1135,16 @@ impl LibraryRepo for FakeRepos {
         let lib = state.libraries.get_mut(&id).ok_or(EngineError::NotFound)?;
         if lib.scan_rule_version != version {
             lib.scan_rule_version = version;
-            for d in state.dirs.values_mut().filter(|d| d.library == id) {
-                d.fingerprint = 0;
+            for d in state
+                .dirs
+                .values_mut()
+                .filter(|d| d.library == id && d.fingerprint != 0)
+            {
+                d.fingerprint = if version == 0 {
+                    0
+                } else {
+                    engine_domain::READ_BY_OLDER_RULES
+                };
             }
             state.touch_library(id);
         }
@@ -1512,6 +1546,60 @@ impl ItemRepo for FakeRepos {
         Ok(state.resolve(id).and_then(|real| state.item_view(real)))
     }
 
+    fn titles_like(
+        &self,
+        kinds: &[ItemKind],
+        scope: &engine_domain::search_text::TitleScope,
+    ) -> Result<Vec<engine_domain::search_text::TitleRow>> {
+        use engine_domain::search_text::TitleScope;
+        let state = self.lock();
+        let fold = engine_domain::fold_name;
+        Ok(state
+            .items
+            .values()
+            .filter(|i| kinds.contains(&i.kind) && i.missing_since.is_none())
+            .filter_map(|i| {
+                let artist = (i.kind == ItemKind::Track)
+                    .then(|| state.guest_tag(i))
+                    .flatten();
+                let texts = [
+                    Some(fold(&i.title)),
+                    i.original_title.as_deref().map(fold),
+                    artist.as_deref().map(fold),
+                ];
+                let meant = match scope {
+                    TitleScope::Words(words) => texts
+                        .iter()
+                        .flatten()
+                        .any(|t| words.iter().any(|w| t.contains(w.as_str()))),
+                    TitleScope::Start(s) => {
+                        fold(&i.title).starts_with(s.as_str())
+                            || fold(&i.sort_title).starts_with(s.as_str())
+                    }
+                    TitleScope::All => true,
+                };
+                let parent = i.parent_id.and_then(|p| state.items.get(&p));
+                let grand = parent
+                    .and_then(|p| p.parent_id)
+                    .and_then(|p| state.items.get(&p));
+                meant.then(|| engine_domain::search_text::TitleRow {
+                    id: i.id,
+                    kind: i.kind,
+                    title: i.title.clone(),
+                    original_title: i.original_title.clone(),
+                    sort_title: i.sort_title.clone(),
+                    year: i.year,
+                    artist,
+                    above: [parent, grand]
+                        .into_iter()
+                        .flatten()
+                        .map(|a| a.title.clone())
+                        .collect(),
+                })
+            })
+            .collect())
+    }
+
     fn track_artist_tags(&self, query: &ItemQuery) -> Result<Vec<String>> {
         let pairs = self.track_artist_albums(query)?;
         let tags: std::collections::BTreeSet<String> = pairs.into_iter().map(|p| p.0).collect();
@@ -1551,6 +1639,43 @@ impl ItemRepo for FakeRepos {
         Ok(out.into_iter().collect())
     }
 
+    /// As the real store: a track without genres has its album's, else its artist's.
+    fn track_genres(&self, query: &ItemQuery) -> Result<Option<Vec<(String, u64, u64)>>> {
+        let mut q = query.clone();
+        q.kinds = vec![ItemKind::Track];
+        q.start = 0;
+        let mut found: std::collections::BTreeMap<String, (u64, HashSet<Id>)> = Default::default();
+        loop {
+            let page = self.query(&q)?;
+            let state = self.lock();
+            for row in &page.items {
+                let album = row.parent_id;
+                let artist = album
+                    .and_then(|a| state.items.get(&a))
+                    .and_then(|a| a.parent_id);
+                let own = [Some(row.id), album, artist]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|id| state.genres.get(&id).filter(|g| !g.is_empty()));
+                for g in own.into_iter().flatten() {
+                    let e = found.entry(g.clone()).or_default();
+                    e.0 += 1;
+                    e.1.extend(album);
+                }
+            }
+            drop(state);
+            let n = page.items.len() as u32;
+            if n < q.limit {
+                break;
+            }
+            q.start += n;
+        }
+        let rows = found
+            .into_iter()
+            .map(|(g, (songs, albums))| (g, songs, albums.len() as u64));
+        Ok(Some(rows.collect()))
+    }
+
     fn distinct(&self, query: &ItemQuery, what: engine_domain::Distinct) -> Result<Vec<String>> {
         let mut q = query.clone();
         (q.start, q.limit) = (0, ItemQuery::MAX_LIMIT);
@@ -1575,6 +1700,9 @@ impl ItemRepo for FakeRepos {
     }
 
     fn query(&self, query: &ItemQuery) -> Result<Page<ItemRow>> {
+        if query.ids.len() > query.ids_allowed() {
+            return Err(EngineError::invalid("ids", "too many values"));
+        }
         let needs_user = query.is_played.is_some()
             || query.is_favorite.is_some()
             || query.is_resumable.is_some()
@@ -1585,7 +1713,7 @@ impl ItemRepo for FakeRepos {
                 "played/favorite/resumable filters need a user",
             ));
         }
-        let state = self.lock();
+        let mut state = self.lock();
         let wanted_ids: Vec<Id> = query
             .ids
             .iter()
@@ -1811,8 +1939,9 @@ impl ItemRepo for FakeRepos {
                         .sort_title
                         .to_lowercase()
                         .cmp(&b.sort_title.to_lowercase()),
-                    SortField::DateCreated | SortField::DateLastContentAdded => {
-                        a.added_at.cmp(&b.added_at)
+                    SortField::DateCreated => a.added_at.cmp(&b.added_at),
+                    SortField::DateLastContentAdded => {
+                        state.newest_content(a).cmp(&state.newest_content(b))
                     }
                     SortField::PremiereDate => a.premiere_at.cmp(&b.premiere_at),
                     SortField::CommunityRating => a
@@ -1898,7 +2027,8 @@ impl ItemRepo for FakeRepos {
             .skip(query.start as usize)
             .take(limit)
             .filter_map(|i| state.item_view(i.id))
-            .collect();
+            .collect::<Vec<ItemRow>>();
+        state.listed += items.len();
         Ok(Page {
             items,
             total: Some(total),
@@ -2082,6 +2212,56 @@ impl ItemRepo for FakeRepos {
             .filter(|i| i.content_key == key)
             .map(|i| i.id)
             .collect())
+    }
+
+    fn versions_of(&self, ids: &[Id]) -> Result<HashMap<Id, Vec<Id>>> {
+        let state = self.lock();
+        let no = |id: Id, p: Provider| {
+            (state.provider_refs.iter())
+                .find(|r| r.item_id == id && r.provider == p)
+                .map(|r| r.external_id.clone())
+        };
+        // Like engine-db: step by step over both numbers, then TMDB decides.
+        let mut out = HashMap::new();
+        for id in ids {
+            let Some(me) = state.items.get(id) else {
+                continue;
+            };
+            let films: Vec<Id> = (state.items.values())
+                .filter(|i| i.kind == ItemKind::Movie && i.library_id == me.library_id)
+                .map(|i| i.id)
+                .collect();
+            if !films.contains(id) {
+                continue;
+            }
+            let shares = |a: Id, b: Id| {
+                [Provider::Tmdb, Provider::Imdb]
+                    .into_iter()
+                    .any(|p| no(a, p).is_some() && no(a, p) == no(b, p))
+            };
+            let mut same = vec![*id];
+            let mut at = 0;
+            while at < same.len() {
+                for f in &films {
+                    if !same.contains(f) && shares(same[at], *f) {
+                        same.push(*f);
+                    }
+                }
+                at += 1;
+            }
+            let mine = no(*id, Provider::Tmdb);
+            let numbers: std::collections::HashSet<String> =
+                same.iter().filter_map(|x| no(*x, Provider::Tmdb)).collect();
+            if numbers.len() > 1 {
+                same.retain(|x| mine.is_some() && no(*x, Provider::Tmdb) == mine);
+            }
+            same.retain(|x| x != id);
+            same.sort_unstable();
+            if !same.is_empty() {
+                out.insert(*id, same);
+            }
+        }
+        Ok(out)
     }
 
     fn set_content_key(&self, id: Id, new_key: &str) -> Result<()> {
@@ -2729,6 +2909,17 @@ impl JobRepo for FakeRepos {
         job.state = JobState::Done;
         job.leased_until = None;
         job.finished_at = Some(now);
+        Ok(())
+    }
+
+    fn put_back(&self, id: Id, error: &str, not_before: i64) -> Result<()> {
+        let mut state = self.lock();
+        let job = state.jobs.get_mut(&id).ok_or(EngineError::NotFound)?;
+        job.state = JobState::Queued;
+        job.attempts = job.attempts.saturating_sub(1);
+        job.error = Some(error.to_owned());
+        job.spec.not_before = Some(not_before);
+        job.leased_until = None;
         Ok(())
     }
 

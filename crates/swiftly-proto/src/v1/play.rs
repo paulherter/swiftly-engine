@@ -418,6 +418,9 @@ pub struct SearchResults {
     pub episodes: Vec<super::Item>,
     pub music: Vec<super::Item>,
     pub people: Vec<PersonHit>,
+    /// The series of every episode in `episodes`, by episode id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub episode_series: std::collections::BTreeMap<String, super::HomeSeries>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -56,6 +56,14 @@ pub struct WatchView {
     pub request: Option<RequestRef>,
 }
 
+impl WatchView {
+    /// For somebody who may not open what the library has of it.
+    pub fn not_here(&mut self) {
+        self.item_id = None;
+        self.request = self.request.take().filter(super::open_or_own);
+    }
+}
+
 /// The user's own switch for auto-requests.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +282,7 @@ impl Requests {
                 .map(|r| RequestRef {
                     id: (r.user_id == a.id).then(|| r.id.to_string()),
                     state: r.state,
+                    own: r.user_id == a.id,
                 });
             out.push(WatchView {
                 kind: w.kind,

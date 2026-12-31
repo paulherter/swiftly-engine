@@ -12,6 +12,9 @@ use crate::Core;
 use crate::safefile::open_inside;
 use crate::session::Session;
 
+/// Most subtitles of one language and kind for one video.
+const MAX_SAME_NAME: u32 = 20;
+
 /// Where a downloaded subtitle file goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubLocation {
@@ -176,6 +179,7 @@ impl Core {
 
     /// Writes a downloaded subtitle as `<video name>.<language>[.sdh][.forced].srt` and returns
     /// where it went. The file is written whole and moved into place, so a reader never sees half.
+    /// A file that is there already stays, whoever made it: the new one gets a number (`.en.2.srt`).
     pub fn save_subtitle(
         &self,
         t: &SubtitleTarget,
@@ -200,7 +204,6 @@ impl Core {
         if forced {
             name.push_str(".forced");
         }
-        name.push_str(".srt");
         let folder = match location {
             SubLocation::NextToMedia => t
                 .path
@@ -214,7 +217,6 @@ impl Core {
                 base.join(t.file_id.to_string())
             }
         };
-        let full = folder.join(&name);
         let fail = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
                 EngineError::invalid(
@@ -228,7 +230,33 @@ impl Core {
         if location == SubLocation::DataDir {
             std::fs::create_dir_all(&folder).map_err(fail)?;
         }
-        let tmp = folder.join(format!(".{name}.part"));
+        // From the look for a free name until the file stands there only one saves: two at the same
+        // moment would take the same name.
+        static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = SAVING.lock().unwrap_or_else(|p| p.into_inner());
+        let mut free = None;
+        for n in 1..=MAX_SAME_NAME {
+            let full = folder.join(if n == 1 {
+                format!("{name}.srt")
+            } else {
+                format!("{name}.{n}.srt")
+            });
+            if std::fs::symlink_metadata(&full).is_err() {
+                free = Some(full);
+                break;
+            }
+            // The same one again.
+            if std::fs::read(&full).is_ok_and(|b| b == bytes) {
+                return Ok(full);
+            }
+        }
+        let full = free.ok_or_else(|| {
+            EngineError::invalid(
+                "subtitles",
+                "there are too many subtitles in this language already",
+            )
+        })?;
+        let tmp = folder.join(format!(".{name}.srt.part"));
         let mut f = std::fs::File::create(&tmp).map_err(fail)?;
         let written = f.write_all(bytes).and_then(|()| f.sync_all());
         drop(f);

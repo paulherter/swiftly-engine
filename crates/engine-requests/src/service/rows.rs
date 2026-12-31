@@ -24,6 +24,18 @@ const ROW_ITEMS: usize = 20;
 const MAX_PAGE: u32 = 500;
 pub(super) const MAX_LOOKUPS: usize = 40;
 const LOOKUP_DEADLINE: Duration = Duration::from_secs(8);
+/// First pages that outlive the titles and ratings people look at in between.
+const KEEP_FIRST: usize = 128;
+/// Pages of TMDB kept in editions (see [`Edition`]), and editions of one list.
+const EDITION_PAGES: usize = 600;
+const EDITIONS_OF_A_LIST: usize = 3;
+/// A page that lost titles (age limit, blocked, doubles) is filled up to this many, from at most
+/// so many pages of TMDB, and only as long as the answer has not taken this long. While nothing at
+/// all is left it reads on further.
+const FULL_ENOUGH: usize = 10;
+const PAGES_AT_ONCE: u32 = 3;
+const PAGES_WHILE_EMPTY: u32 = 10;
+const FILL_UNTIL: Duration = Duration::from_secs(3);
 
 const SLIDERS_KEY: &str = "discover.sliders";
 const HOME_KEY: &str = "discover.home";
@@ -44,6 +56,74 @@ pub(super) struct TmdbState {
     pub(super) renewing_ratings: bool,
     /// Rows that are being renewed behind an answer right now.
     renewing: BTreeSet<String>,
+    /// The kept first pages of lists: they leave the cache last (see [`KEEP_FIRST`]).
+    first_pages: BTreeSet<String>,
+    /// The lists people are turning the pages of.
+    editions: Vec<Edition>,
+    /// (country, streaming service) -> does it stream anything there, and until when that counts
+    pub(super) streams: BTreeMap<(String, i64), (i64, bool)>,
+}
+
+/// A list as it stood when its first page was read. The first page is renewed all the time, and a
+/// title that moves over the edge of a page in between would be missing on both: whoever began with
+/// one edition gets the pages after it from the same one.
+#[derive(Debug)]
+struct Edition {
+    /// The name of its first page in the cache.
+    list: String,
+    /// When that page came (Unix ms); names the edition.
+    id: i64,
+    /// The last look at it, by the order of the looks.
+    used: u64,
+    /// page of TMDB -> its titles, and the page after it
+    pages: BTreeMap<u32, Page>,
+}
+
+type Page = (Arc<Vec<Raw>>, Option<u32>);
+
+impl TmdbState {
+    fn edition(&mut self, list: &str, id: i64) -> Option<&mut Edition> {
+        let next = self.editions.iter().map(|e| e.used).max().unwrap_or(0) + 1;
+        let found = self
+            .editions
+            .iter_mut()
+            .find(|e| e.id == id && e.list == list)?;
+        found.used = next;
+        Some(found)
+    }
+
+    fn keep_page(&mut self, list: &str, id: i64, page: u32, kept: Page) {
+        if let Some(e) = self.edition(list, id) {
+            e.pages.insert(page, kept);
+        } else {
+            let used = self.editions.iter().map(|e| e.used).max().unwrap_or(0) + 1;
+            self.editions.push(Edition {
+                list: list.to_owned(),
+                id,
+                used,
+                pages: BTreeMap::from([(page, kept)]),
+            });
+        }
+        // The one just used stays.
+        let longest_ago = |all: &[Edition], of: Option<&str>| {
+            all.iter()
+                .enumerate()
+                .filter(|(_, e)| of.is_none_or(|l| e.list == l))
+                .min_by_key(|(_, e)| e.used)
+                .map(|(i, _)| i)
+        };
+        if self.editions.iter().filter(|e| e.list == list).count() > EDITIONS_OF_A_LIST
+            && let Some(i) = longest_ago(&self.editions, Some(list))
+        {
+            self.editions.swap_remove(i);
+        }
+        while self.editions.len() > 1
+            && self.editions.iter().map(|e| e.pages.len()).sum::<usize>() > EDITION_PAGES
+            && let Some(i) = longest_ago(&self.editions, None)
+        {
+            self.editions.swap_remove(i);
+        }
+    }
 }
 
 /// A question to TMDB whose answer is kept.
@@ -74,6 +154,26 @@ impl Call {
             Call::Trending => "list trending".to_owned(),
             Call::Popular(k) => format!("list popular {}", k.as_str()),
             Call::Upcoming(k) => format!("list upcoming {}", k.as_str()),
+        }
+    }
+
+    /// How long (ms) its answer is a fresh one. Which services there are hardly ever changes.
+    fn fresh_ms(&self) -> i64 {
+        match self {
+            Call::Raw(path, _) if path.starts_with("watch/providers/") => 86_400_000,
+            _ => RAW_CACHE_MS,
+        }
+    }
+
+    /// What a page shows before anybody turns it.
+    fn is_first_page(&self) -> bool {
+        match self {
+            Call::Raw(path, query) => {
+                path.starts_with("watch/providers/")
+                    || ((path.starts_with("discover/") || path.starts_with("trending/"))
+                        && query.iter().all(|(k, v)| k != "page" || v == "1"))
+            }
+            _ => true,
         }
     }
 
@@ -117,6 +217,18 @@ fn rest_after(words: &str) -> i64 {
     } else {
         15_000
     }
+}
+
+/// The answer that leaves a full cache: the oldest one that is no first page of a list, or the oldest
+/// first page once there are more than [`KEEP_FIRST`] of them.
+fn leaves_first(rt: &Runtime) -> Option<String> {
+    let first = &rt.tmdb.first_pages;
+    let of_lists = first.len() > KEEP_FIRST;
+    rt.raw
+        .iter()
+        .filter(|(k, _)| first.contains(*k) == of_lists)
+        .min_by_key(|(_, (at, _))| *at)
+        .map(|(k, _)| k.clone())
 }
 
 /// Takes a call out of `inflight` when it ends or is dropped.
@@ -400,8 +512,26 @@ pub struct RowItem {
     pub status: ItemStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_library_item_id: Option<String>,
+    /// The request behind `status`, only for who may open it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// The viewer keeps it on the watchlist.
+    pub on_watchlist: bool,
 }
 
+/// One page of a row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RowPage {
+    pub items: Vec<RowItem>,
+    /// Where the row goes on; `None` at its end. A page may be made of several of TMDB, so this is
+    /// not always the next number.
+    pub next_page: Option<u32>,
+    /// The state of the list this page belongs to: sent along with `next_page`, the pages fit
+    /// together. Only rows of TMDB have one.
+    pub edition: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
 struct Raw {
     kind: RequestKind,
     id: i64,
@@ -414,6 +544,7 @@ struct Raw {
 
 /// TMDB's `results` as titles; people and entries without an id or a title are skipped.
 fn parse_results(v: &Value, default: Option<RequestKind>) -> Vec<Raw> {
+    let mut seen = HashSet::new();
     let text = |x: &Value, k: &str| {
         x.get(k)
             .and_then(Value::as_str)
@@ -434,6 +565,9 @@ fn parse_results(v: &Value, default: Option<RequestKind>) -> Vec<Raw> {
             };
             let id = x.get("id").and_then(Value::as_i64)?;
             let title = text(x, "title").or_else(|| text(x, "name"))?;
+            if !seen.insert((kind, id)) {
+                return None;
+            }
             let date = text(x, "release_date").or_else(|| text(x, "first_air_date"));
             let year = date.as_deref().and_then(|d| d.get(..4)?.parse().ok());
             let release_date = date.and_then(|d| engine_domain::requests::iso_date(&d));
@@ -467,6 +601,41 @@ pub(super) fn day_of(ms: i64) -> String {
 
 /// Path, query and the kind results have when they carry none.
 type TmdbCall = (String, Vec<(String, String)>, Option<RequestKind>);
+
+/// The page after `page` in a TMDB list, if it has one.
+fn page_after(v: &Value, page: u32) -> Option<u32> {
+    let all = v.get("total_pages").and_then(Value::as_u64)?;
+    (page < MAX_PAGE && u64::from(page) < all).then_some(page + 1)
+}
+
+/// A streaming service in the country of the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Streams {
+    pub(super) region: String,
+    pub(super) service: i64,
+}
+
+impl Streams {
+    /// What it streams, free, with a subscription or with ads: not what it only rents out or sells.
+    fn narrow(&self, query: &mut Vec<(String, String)>) {
+        for (k, v) in [
+            ("watch_region", self.region.clone()),
+            ("with_watch_monetization_types", "flatrate|free|ads".into()),
+            ("with_watch_providers", self.service.to_string()),
+        ] {
+            query.push((k.to_owned(), v));
+        }
+    }
+}
+
+/// The most popular titles of a kind at a service, as the row asks for them.
+pub(super) fn popular_at(at: &Streams, kind: RequestKind) -> Option<Call> {
+    let s = Slider::new(RowKind::Popular, Some(kind));
+    let (path, mut query, _) = tmdb_call(&s, "", 1)?;
+    at.narrow(&mut query);
+    query.sort();
+    Some(Call::Raw(path, query))
+}
 
 /// The TMDB call of a row: path, query, and the kind its results have when they carry none.
 fn tmdb_call(s: &Slider, today: &str, page: u32) -> Option<TmdbCall> {
@@ -598,14 +767,15 @@ impl Requests {
         Ok(format!("{}:{}", self.source()?.language(), call.name()))
     }
 
-    fn raw_fresh(&self, key: &str) -> Option<Kept> {
+    /// `since`: an answer from before that time does not count, however fresh it is.
+    fn raw_fresh(&self, call: &Call, key: &str, since: i64) -> Option<(i64, Kept)> {
         let now = self.now();
         let mut rt = self.rt();
         let v = rt
             .raw
             .get(key)
-            .filter(|(at, _)| now - *at < RAW_CACHE_MS)
-            .map(|(_, v)| v.clone());
+            .filter(|(at, _)| now - *at < call.fresh_ms() && *at >= since)
+            .cloned();
         if v.is_some() {
             rt.tmdb.hits += 1;
         }
@@ -625,8 +795,14 @@ impl Requests {
     /// The answer to a call: a fresh copy from the cache, else one call (equal calls at the same
     /// time share it); an old copy when TMDB fails or the budget is used up.
     pub(super) async fn kept(&self, call: &Call) -> Result<Kept> {
+        Ok(self.kept_since(call, i64::MIN).await?.1)
+    }
+
+    /// Like [`Requests::kept`], for an answer from `since` or later, and when it came. When TMDB
+    /// fails it can be an older one all the same.
+    async fn kept_since(&self, call: &Call, since: i64) -> Result<(i64, Kept)> {
         let key = self.call_key(call)?;
-        if let Some(v) = self.raw_fresh(&key) {
+        if let Some(v) = self.raw_fresh(call, &key, since) {
             return Ok(v);
         }
         // Equal calls at the same time wait for one; the entry goes away with the guard, also
@@ -648,7 +824,7 @@ impl Requests {
             gate: Arc::clone(&gate),
         };
         let _turn = gate.lock().await;
-        match self.raw_fresh(&key) {
+        match self.raw_fresh(call, &key, since) {
             Some(v) => Ok(v),
             None => self.raw_fetch(call, key).await,
         }
@@ -656,13 +832,18 @@ impl Requests {
 
     /// Like [`Requests::kept`], but what is kept answers at once, however old: it is renewed behind
     /// the answer, once for everybody. Only a call nobody made yet waits for TMDB.
-    async fn kept_first(&self, call: Call) -> Result<Kept> {
+    pub(super) async fn kept_first(&self, call: Call) -> Result<Kept> {
+        Ok(self.kept_first_at(call).await?.1)
+    }
+
+    /// [`Requests::kept_first`], and when that answer came.
+    async fn kept_first_at(&self, call: Call) -> Result<(i64, Kept)> {
         let key = self.call_key(&call)?;
-        if let Some(v) = self.raw_fresh(&key) {
+        if let Some(v) = self.raw_fresh(&call, &key, i64::MIN) {
             return Ok(v);
         }
-        let Some((_, old)) = self.raw_kept(&key) else {
-            return self.kept(&call).await;
+        let Some(old) = self.raw_kept(&key) else {
+            return self.kept_since(&call, i64::MIN).await;
         };
         let first = {
             let mut rt = self.rt();
@@ -682,7 +863,7 @@ impl Requests {
 
     /// One call to TMDB under the shared budget; an old copy answers when it fails, and after a
     /// failure the same call is not tried again for a while.
-    async fn raw_fetch(&self, call: &Call, key: String) -> Result<Kept> {
+    async fn raw_fetch(&self, call: &Call, key: String) -> Result<(i64, Kept)> {
         let source = Arc::clone(self.source()?);
         let now = self.now();
         {
@@ -702,7 +883,7 @@ impl Requests {
                 let oldest = rt.tmdb.calls.front().copied().unwrap_or(now);
                 let wait = (TMDB_WINDOW_MS - (now - oldest)).max(1_000) as u64;
                 return match rt.raw.get(&key) {
-                    Some((_, v)) => {
+                    Some(v) => {
                         let v = v.clone();
                         rt.tmdb.stale += 1;
                         Ok(v)
@@ -722,16 +903,17 @@ impl Requests {
                 let rt = &mut *guard;
                 rt.tmdb.failed.remove(&key);
                 if rt.raw.len() >= CACHE_MAX
-                    && let Some(oldest) = rt
-                        .raw
-                        .iter()
-                        .min_by_key(|(_, (at, _))| *at)
-                        .map(|(k, _)| k.clone())
+                    && !rt.raw.contains_key(&key)
+                    && let Some(old) = leaves_first(rt)
                 {
-                    rt.raw.remove(&oldest);
+                    rt.raw.remove(&old);
+                    rt.tmdb.first_pages.remove(&old);
+                }
+                if call.is_first_page() {
+                    rt.tmdb.first_pages.insert(key.clone());
                 }
                 rt.raw.insert(key, (now, v.clone()));
-                Ok(v)
+                Ok((now, v))
             }
             Err(e) => {
                 tracing::warn!(path = call.label(), error = %e, "a TMDB call failed");
@@ -742,7 +924,7 @@ impl Requests {
                 }
                 rt.tmdb.failed.insert(key.clone(), now + rest_after(&e));
                 match rt.raw.get(&key) {
-                    Some((_, v)) => {
+                    Some(v) => {
                         let v = v.clone();
                         rt.tmdb.stale += 1;
                         Ok(v)
@@ -815,7 +997,9 @@ impl Requests {
     pub(super) async fn ready_list(&self, a: &Actor, call: Call) -> Result<Vec<Marked>> {
         self.need_request(a)?;
         self.throttle(a)?;
-        let cards = self.kept(&call).await?.cards()?;
+        let mut cards = self.kept_first(call).await?.cards()?;
+        let blocked = self.blocked_titles()?;
+        cards.retain(|c| !blocked.contains(&(c.kind, c.tmdb_id)));
         self.marked(a, cards)
     }
 
@@ -853,11 +1037,12 @@ impl Requests {
             backdrop: r.backdrop,
             status: status_of(m.in_library, m.request.as_ref().map(|q| q.state)),
             in_library_item_id,
+            request_id: m.request.and_then(|q| q.id),
+            on_watchlist: m.on_watchlist,
         })
     }
 
-    /// The titles of a row (page 1..=500). `RecentlyAdded` is filled from the library by the
-    /// server layer and answers `invalid` here.
+    /// The titles of a row (page 1..=500), see [`Requests::row_page`].
     pub async fn row_items(
         &self,
         a: &Actor,
@@ -865,15 +1050,30 @@ impl Requests {
         s: &Slider,
         page: u32,
     ) -> Result<Vec<RowItem>> {
-        let items = self.row_items_all(a, s, page).await?;
-        Ok(self.filter_rows(policy, items).await)
+        Ok(self.row_page(a, policy, s, page, None, None).await?.items)
     }
 
-    async fn row_items_all(&self, a: &Actor, s: &Slider, page: u32) -> Result<Vec<RowItem>> {
+    /// One page of a row, and where it goes on. `service` (an id of [`Requests::services`]) narrows a
+    /// popular row to what that service streams in the country of the server. Blocked titles, titles
+    /// above the person's age limit and titles of the pages before are left out; what that costs is
+    /// filled up from the next pages. `edition` is the one the page before came with: without it, or
+    /// when it is gone, the page comes from the newest one and nothing is known of what came before.
+    /// `RecentlyAdded` is filled from the library by the server layer
+    /// and answers `invalid` here.
+    pub async fn row_page(
+        &self,
+        a: &Actor,
+        policy: &Policy,
+        s: &Slider,
+        page: u32,
+        service: Option<i64>,
+        edition: Option<i64>,
+    ) -> Result<RowPage> {
         self.need_request(a)?;
         if !(1..=MAX_PAGE).contains(&page) {
             return Err(EngineError::invalid("page", "use 1 to 500"));
         }
+        let at = service.map(|id| self.streams_at(s, id)).transpose()?;
         self.throttle(a)?;
         match s.kind {
             RowKind::RecentlyAdded => Err(EngineError::invalid("row", "filled from the library")),
@@ -881,51 +1081,159 @@ impl Requests {
                 Err(EngineError::invalid("row", "filled by the music side"))
             }
             RowKind::RecentlyRequested => {
-                let filter = RequestFilter {
-                    user: None,
-                    state: None,
-                    limit: ROW_ITEMS as u32,
-                    offset: (page - 1) * ROW_ITEMS as u32,
-                };
-                let mut out: Vec<RowItem> = Vec::new();
-                for r in self.list(a, filter)? {
-                    let Some(id) = r.tmdb_id else { continue };
-                    if out.iter().any(|o| o.tmdb_id == id && o.kind == r.kind) {
-                        continue;
-                    }
-                    if matches!(r.state, RequestState::Declined | RequestState::Failed) {
-                        continue;
-                    }
-                    out.push(self.row_item(
-                        a,
-                        Raw {
-                            kind: r.kind,
-                            id,
-                            title: r.title,
-                            year: r.year,
-                            release_date: None,
-                            poster: r.poster,
-                            backdrop: None,
-                        },
-                    )?);
-                    if out.len() == ROW_ITEMS {
-                        break;
-                    }
-                }
-                Ok(out)
+                let (items, next_page) = self.requested_page(a, page)?;
+                Ok(RowPage {
+                    items: self.filter_rows(policy, items).await,
+                    next_page,
+                    edition: None,
+                })
             }
             _ => {
-                let today = day_of(self.now());
-                let (path, mut query, default) = tmdb_call(s, &today, page)
-                    .ok_or_else(|| EngineError::invalid("row", "not a TMDB row"))?;
-                query.sort();
-                let v = self.kept_first(Call::Raw(path, query)).await?.json()?;
-                parse_results(&v, default)
-                    .into_iter()
-                    .map(|r| self.row_item(a, r))
-                    .collect()
+                self.tmdb_page(a, policy, s, page, at.as_ref(), edition)
+                    .await
             }
         }
+    }
+
+    fn streams_at(&self, s: &Slider, service: i64) -> Result<Streams> {
+        let region = self.source()?.region();
+        if s.kind != RowKind::Popular || !(1..=9_999_999).contains(&service) || region.is_empty() {
+            return Err(EngineError::invalid(
+                "service",
+                "only a popular row has services, by their number",
+            ));
+        }
+        Ok(Streams { region, service })
+    }
+
+    fn requested_page(&self, a: &Actor, page: u32) -> Result<(Vec<RowItem>, Option<u32>)> {
+        let filter = RequestFilter {
+            user: None,
+            state: None,
+            limit: ROW_ITEMS as u32,
+            offset: (page - 1) * ROW_ITEMS as u32,
+        };
+        let list = self.list(a, filter)?;
+        let next = (list.len() == ROW_ITEMS && page < MAX_PAGE).then_some(page + 1);
+        let mut out: Vec<RowItem> = Vec::new();
+        for r in list {
+            let Some(id) = r.tmdb_id else { continue };
+            if out.iter().any(|o| o.tmdb_id == id && o.kind == r.kind) {
+                continue;
+            }
+            if matches!(r.state, RequestState::Declined | RequestState::Failed) {
+                continue;
+            }
+            out.push(self.row_item(
+                a,
+                Raw {
+                    kind: r.kind,
+                    id,
+                    title: r.title,
+                    year: r.year,
+                    release_date: None,
+                    poster: r.poster,
+                    backdrop: None,
+                },
+            )?);
+        }
+        Ok((out, next))
+    }
+
+    async fn tmdb_page(
+        &self,
+        a: &Actor,
+        policy: &Policy,
+        s: &Slider,
+        page: u32,
+        at: Option<&Streams>,
+        edition: Option<i64>,
+    ) -> Result<RowPage> {
+        let today = day_of(self.now());
+        let call = |page: u32| {
+            let (path, mut query, default) = tmdb_call(s, &today, page)
+                .ok_or_else(|| EngineError::invalid("row", "not a TMDB row"))?;
+            if let Some(at) = at {
+                at.narrow(&mut query);
+            }
+            query.sort();
+            Ok::<_, EngineError>((Call::Raw(path, query), default))
+        };
+        let list = self.call_key(&call(1)?.0)?;
+        let blocked = self.blocked_titles()?;
+        // What the person got before: only known within the edition they name.
+        let mut before = HashSet::new();
+        let mut id = None;
+        if page > 1 {
+            let mut rt = self.rt();
+            if let Some(e) = edition.and_then(|id| rt.tmdb.edition(&list, id)) {
+                id = Some(e.id);
+                for (titles, _) in e.pages.range(..page).map(|(_, p)| p) {
+                    before.extend(titles.iter().map(|r| (r.kind, r.id)));
+                }
+            } else {
+                id = rt
+                    .tmdb
+                    .editions
+                    .iter()
+                    .filter(|e| e.list == list)
+                    .map(|e| e.id)
+                    .max();
+            }
+        }
+        let started = tokio::time::Instant::now();
+        let mut out = RowPage::default();
+        for p in page..page.saturating_add(PAGES_WHILE_EMPTY) {
+            let kept = id.and_then(|id| {
+                let mut rt = self.rt();
+                rt.tmdb.edition(&list, id)?.pages.get(&p).cloned()
+            });
+            let (titles, next) = match kept {
+                Some(k) => k,
+                None => {
+                    let (call, default) = call(p)?;
+                    let got = match id {
+                        // The first page answers from what is kept, and that names the edition.
+                        None => self.kept_first_at(call).await,
+                        Some(id) => self.kept_since(&call, id).await,
+                    };
+                    let (at, v) = match got {
+                        Ok(v) => v,
+                        // What the pages before gave stands; the next look goes on from here.
+                        Err(_) if p > page => break,
+                        Err(e) => return Err(e),
+                    };
+                    let v = v.json()?;
+                    let kept = (Arc::new(parse_results(&v, default)), page_after(&v, p));
+                    let id = *id.get_or_insert(at);
+                    // TMDB failed and an older page stands in: it is not one of this edition.
+                    if at >= id {
+                        self.rt().tmdb.keep_page(&list, id, p, kept.clone());
+                    }
+                    kept
+                }
+            };
+            let fresh = titles
+                .iter()
+                .filter(|r| !blocked.contains(&(r.kind, r.id)) && before.insert((r.kind, r.id)))
+                .map(|r| self.row_item(a, r.clone()))
+                .collect::<Result<Vec<_>>>()?;
+            let fresh = self.filter_rows(policy, fresh).await;
+            let lost = fresh.len() < titles.len();
+            out.items.extend(fresh);
+            out.next_page = next;
+            let read = p - page + 1;
+            if next.is_none()
+                || !lost
+                || out.items.len() >= FULL_ENOUGH
+                || (read >= PAGES_AT_ONCE && !out.items.is_empty())
+                || started.elapsed() >= FILL_UNTIL
+            {
+                break;
+            }
+        }
+        out.edition = id;
+        Ok(out)
     }
 }
 

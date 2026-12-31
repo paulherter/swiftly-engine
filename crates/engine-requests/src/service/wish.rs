@@ -23,6 +23,14 @@ const MAX_BLOCK_REASON: usize = 300;
 /// Error keys the apps translate.
 pub const QUOTA_EXCEEDED: &str = "request_quota_exceeded";
 pub const TITLE_BLOCKED: &str = "request_blocked";
+/// The answer for a title nobody, or not this person, can ask for.
+pub fn title_blocked() -> EngineError {
+    EngineError::Refused {
+        code: TITLE_BLOCKED,
+        message: "Dieser Titel ist gesperrt und kann nicht angefragt werden.".into(),
+        retry_after: None,
+    }
+}
 
 /// What an admin changes while approving; `None` leaves a part as the requester chose it.
 #[derive(Debug, Clone, Default)]
@@ -440,13 +448,22 @@ impl Requests {
             return Ok(());
         };
         if repo.find(kind, tmdb, tvdb)?.is_some() {
-            return Err(EngineError::Refused {
-                code: TITLE_BLOCKED,
-                message: "Dieser Titel ist gesperrt und kann nicht angefragt werden.".into(),
-                retry_after: None,
-            });
+            return Err(title_blocked());
         }
         Ok(())
+    }
+
+    /// The titles nobody can ask for, for the lists that offer some. An entry with only a TVDB id is
+    /// not among them: the lists carry TMDB ids.
+    pub(super) fn blocked_titles(&self) -> Result<super::HashSet<(RequestKind, i64)>> {
+        let Some(repo) = &self.blocklist else {
+            return Ok(super::HashSet::new());
+        };
+        let all = repo.list()?;
+        Ok(all
+            .into_iter()
+            .filter_map(|e| Some((e.kind, e.tmdb_id?)))
+            .collect())
     }
 
     pub fn blocklist(&self, a: &Actor) -> Result<Vec<BlockEntry>> {

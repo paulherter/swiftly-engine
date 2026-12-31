@@ -377,6 +377,16 @@ impl Core {
         } else {
             ResumeFrom::default()
         };
+        let credits = if report.kind == ProgressKind::Start {
+            None
+        } else {
+            self.credits_from(&row, runtime)
+        };
+        let outcome = || match credits {
+            // Reports come in whole seconds.
+            Some(c) if pos + 1000 >= c => StopOutcome::Played,
+            _ => stop_outcome(pos, runtime, from),
+        };
         match report.kind {
             // A short song never keeps a resume point, also not from a progress report that a
             // client sends after its stop (Feishin does).
@@ -395,7 +405,7 @@ impl Core {
             // played (no play count: that came with the start), the first 5 % (or what the server is set to)
             // keep no resume point.
             ProgressKind::Progress if matches!(row.kind, ItemKind::Movie | ItemKind::Episode) => {
-                match stop_outcome(pos, runtime, from) {
+                match outcome() {
                     StopOutcome::Played => {
                         d.played = true;
                         d.position_ms = 0;
@@ -409,7 +419,7 @@ impl Core {
                     && runtime.is_some_and(|r| r > 0 && r < MIN_RESUME_DURATION_MS);
                 d.position_ms = if short_song { 0 } else { pos }
             }
-            ProgressKind::Stop => match stop_outcome(pos, runtime, from) {
+            ProgressKind::Stop => match outcome() {
                 StopOutcome::Played => {
                     completed = true;
                     d.played = true;
@@ -453,6 +463,29 @@ impl Core {
 }
 
 impl Core {
+    /// Where the credits of a film or an episode begin, when they run to its end: who leaves from
+    /// there on has seen it, also before 90 %. A mark far from the end is a wrong one, and one that
+    /// ends elsewhere belongs to a version of another length or a scene follows it.
+    fn credits_from(&self, row: &engine_domain::ItemRow, runtime: Option<i64>) -> Option<i64> {
+        let run = runtime.filter(|r| *r > 0)?;
+        if !matches!(row.kind, ItemKind::Movie | ItemKind::Episode)
+            // Of a film in parts only the first one was searched.
+            || row.files.iter().any(|f| f.part_no.is_some())
+        {
+            return None;
+        }
+        let marks = self.inner.segments.as_ref()?.list(row.id).ok()?;
+        marks
+            .iter()
+            .filter(|m| {
+                m.kind == engine_domain::SegmentKind::Outro
+                    && (m.end_ms - run).abs() <= CREDITS_TOLERANCE_MS
+                    && m.start_ms * 100 >= run * CREDITS_FROM_PCT
+            })
+            .map(|m| m.start_ms)
+            .min()
+    }
+
     /// The named version of a title with several files and its length: a longer cut is not over
     /// where the short one ends.
     fn version_length(
@@ -604,6 +637,10 @@ impl Core {
 pub const MIN_RESUME_PCT: i64 = 5;
 pub const MAX_RESUME_PCT: i64 = 90;
 pub const MIN_RESUME_DURATION_MS: i64 = 5 * 60_000;
+/// Credits begin in the last fifth. The card for the next episode in the web player has the same
+/// two limits (`web/src/lib/player/next.ts`).
+const CREDITS_FROM_PCT: i64 = 80;
+const CREDITS_TOLERANCE_MS: i64 = 2000;
 
 /// Decides what a stop at `position_ms` means for an item of `runtime_ms` (unknown: keep). `from` is where a title
 /// counts as begun; a short item keeps Jellyfin's 5 % whatever is chosen, it has no resume point anyway.

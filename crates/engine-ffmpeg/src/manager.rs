@@ -423,6 +423,8 @@ pub struct Waiter {
     deadline: Instant,
     attempts: u32,
     need_job: bool,
+    /// Its restart has to wait until the one before is old enough ([`Limits::restart_gap`]).
+    held: bool,
     /// What ffmpeg had read [`Limits::hang_after`] before the deadline, and when that was asked.
     read: Option<(u64, Instant)>,
 }
@@ -745,6 +747,12 @@ impl TranscodeManager {
                 }
             });
         Ok(info)
+    }
+
+    /// A session that was cleaned away is opened again for one of its parts: cut as [`Self::open_at`]
+    /// cut it, but only the request for that part starts ffmpeg, and there.
+    pub fn reopen_at(&self, r: OpenRequest, at: f64) -> Result<SessionInfo, EngineError> {
+        self.open_cut(r, Some(at))
     }
 
     /// Opens (or reuses) the session and returns its segment plan.
@@ -1129,6 +1137,7 @@ impl TranscodeManager {
             deadline: Instant::now() + l.wait_timeout,
             attempts: 0,
             need_job: true,
+            held: false,
             read: None,
         })
     }
@@ -1226,8 +1235,20 @@ impl TranscodeManager {
             } else {
                 w.idx
             };
-            if !self.ensure_job(&s, idx)? {
+            // While this one waited out the gap the player jumped on: its newer request gets the job.
+            // A player asks for neighbours in any order, so near means near on either side.
+            let newest = *lock(&s.last_index);
+            if w.held && !w.want_init && idx.abs_diff(newest) > self.inner.limits.far_seek {
+                return Err(EngineError::Busy {
+                    retry_after: Duration::from_secs(1),
+                });
+            }
+            // Starting at the earlier of two neighbours serves both.
+            let earlier = w.held && newest < idx && !s.dir.join(format!("{newest}.m4s")).is_file();
+            let from = if earlier { newest } else { idx };
+            if !self.ensure_job(&s, from)? {
                 // A second jump right after the first: the segment waits out the gap and asks again.
+                w.held = true;
                 return Ok(None);
             }
         }
@@ -1315,7 +1336,7 @@ impl TranscodeManager {
         }
     }
 
-    /// `Ok(false)`: the running audio job should restart but the previous restart is younger than the
+    /// `Ok(false)`: the running job should restart but the previous restart is younger than the
     /// gap; the caller waits and asks again (a scrubbing player jumps twice within a second).
     fn ensure_job(&self, s: &Arc<Session>, index: u32) -> Result<bool, EngineError> {
         // One start per session at a time: the second caller then sees the first one's job.
@@ -1330,11 +1351,17 @@ impl TranscodeManager {
         let mut was_alive = false;
         if let Some(j) = g.as_mut() {
             let alive = matches!(j.child.try_wait(), Ok(None));
-            let produced = highest_segment(&s.dir).map_or(j.start.saturating_sub(1), |h| {
+            let highest = highest_segment(&s.dir);
+            let produced = highest.map_or(j.start.saturating_sub(1), |h| {
                 h.max(j.start.saturating_sub(1))
             });
             was_alive = alive;
-            restart = !alive || index < j.start || index > produced.saturating_add(l.far_seek);
+            // What lies far behind the player was deleted (`cleanup_behind`), and the running job never
+            // goes back to write it again. Before its first part nothing is written, so nothing was deleted.
+            let deleted = highest.is_some_and(|h| (j.start..h).contains(&index))
+                && !s.dir.join(format!("{index}.m4s")).is_file();
+            restart =
+                !alive || deleted || index < j.start || index > produced.saturating_add(l.far_seek);
             if !restart && j.stopped {
                 signal_group(&j.child, false);
                 j.stopped = false;
@@ -1357,20 +1384,19 @@ impl TranscodeManager {
                 r.pop_front();
             }
             let in_gap = r.back().is_some_and(|t| t.elapsed() < l.restart_gap);
-            // Audio restarts cost next to nothing and a scrubbing player jumps twice a second: wait
-            // out the gap. A video restart is refused (the player retries).
-            if in_gap && r.len() < l.restart_burst && s.base.video == VideoMode::None {
-                return Ok(false);
-            }
-            if in_gap || r.len() >= l.restart_burst {
+            if r.len() >= l.restart_burst {
                 tracing::warn!(
                     restarts = r.len(),
-                    in_gap,
-                    "transcode refused: restarts too close together"
+                    "transcode refused: too many jumps this minute"
                 );
                 return Err(EngineError::Busy {
                     retry_after: Duration::from_secs(1),
                 });
+            }
+            // A scrubbing player jumps twice a second: the request waits out the gap. No player asks
+            // again after a refusal: hls.js gives up on any 4xx, Safari calls the film broken.
+            if in_gap {
+                return Ok(false);
             }
             drop(r);
         }

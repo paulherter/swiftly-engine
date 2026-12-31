@@ -8,7 +8,7 @@ use engine_domain::{EngineError, Id};
 use crate::guard::{Source, client, parse_source, path_allowed, same_place};
 use crate::ingest::{
     ChannelRow, channel_rows, link_by_name, plan_channels, plan_programs, program_rows,
-    same_channels,
+    same_channels, unknown_channels,
 };
 use crate::m3u::parse_m3u;
 use crate::store::{GuideSource, LiveTvStore};
@@ -128,7 +128,7 @@ async fn tuner_inner(
         .await?
         .ok_or("unknown tuner")?;
     let list = read_playlist(&t.source, roots).await?;
-    write_playlist(store, id, list, now, false).await
+    write_playlist(store, id, list, now).await
 }
 
 /// The channels of a playlist that was read; there is at least one.
@@ -181,13 +181,13 @@ async fn read_playlist(source: &str, roots: &[PathBuf]) -> Result<Playlist, Stri
     })
 }
 
-/// `moved`: the list comes from another address than the stored channels.
+/// Writes a list that was read. The same channels keep their id also where only their address changed: many a
+/// provider puts another login or token into it on every read.
 async fn write_playlist(
     store: &Arc<dyn LiveTvStore>,
     id: Id,
     list: Playlist,
     now: i64,
-    moved: bool,
 ) -> Result<Report, String> {
     let Playlist {
         fresh,
@@ -196,10 +196,16 @@ async fn write_playlist(
     } = list;
     let s = Arc::clone(store);
     let plan = blocking(move || {
-        if moved {
-            let mut old = s.channels()?;
-            old.retain(|c| c.tuner == id);
-            s.rename_channels(id, same_channels(&fresh, &old))?;
+        let mut old = s.channels()?;
+        old.retain(|c| c.tuner == id);
+        let mut renamed = same_channels(&fresh, &old);
+        // One that was missing for a while may come back at another address as well.
+        let back = unknown_channels(&fresh, &old, &renamed);
+        if !back.is_empty() {
+            renamed.extend(same_channels(&back, &s.gone_channels(id)?));
+        }
+        if !renamed.is_empty() {
+            s.rename_channels(id, renamed)?;
         }
         let stored = s.channel_hashes(id)?;
         let plan = plan_channels(fresh, &stored);
@@ -265,7 +271,7 @@ pub async fn change_tuner(
     .await?;
     if let Some(list) = list {
         // The address is saved: an error from here on stands at the tuner, the next refresh tries again.
-        let err = write_playlist(store, id, list, now, true).await.err();
+        let err = write_playlist(store, id, list, now).await.err();
         let s = Arc::clone(store);
         on_store(move || s.set_tuner_status(id, now, err)).await?;
     }

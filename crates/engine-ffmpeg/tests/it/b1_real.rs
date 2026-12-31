@@ -2,12 +2,13 @@
 //! Skipped when ffmpeg is missing (or has no chromaprint muxer for the fingerprint test).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use engine_ffmpeg::segments;
+use engine_domain::SegmentKind;
+use engine_ffmpeg::segments::{self, Window};
 use engine_ffmpeg::trickplay::{self, Layout};
 
 use crate::common::have_ffmpeg;
@@ -131,79 +132,136 @@ fn a_generated_film_gets_one_sheet_per_hundred_keyframe_thumbnails() {
     assert!(trickplay::is_current(&dir, 1, 2));
 }
 
+/// `secs` of a tune of its own. Tunes and not noise: two stretches of noise sound alike to
+/// chromaprint, whatever their seeds are.
+fn tune(secs: u32, seed: u32) -> String {
+    let voice = |k: u32| {
+        let step = format!("floor(t/0.{})", 2 + k);
+        let dice = format!("mod(abs(sin({step}*12.9898+{seed}*{k}.17)*43758.5453),1)");
+        format!("0.3*sin(2*PI*t*110*pow(2,floor(36*{dice})/12))")
+    };
+    format!("aevalsrc='{}+{}':s=22050:d={secs}", voice(1), voice(3))
+}
+
+/// An episode of these tunes `(seconds, seed)`, one after the other.
+fn episode(dir: &Path, name: &str, parts: &[(u32, u32)]) -> (PathBuf, u32) {
+    let p = dir.join(name);
+    let names: String = (0..parts.len()).map(|i| format!("[p{i}]")).collect();
+    let tunes: String = parts
+        .iter()
+        .enumerate()
+        .map(|(i, (secs, seed))| format!("{}[p{i}];", tune(*secs, *seed)))
+        .collect();
+    let f = format!("{tunes}{names}concat=n={}:v=0:a=1", parts.len());
+    run(&["-filter_complex", &f, p.to_str().unwrap()]);
+    (p, parts.iter().map(|x| x.0).sum())
+}
+
+/// Start and end in seconds of what each episode shares with its nearest four.
+fn found(kind: SegmentKind, eps: &[(PathBuf, u32)]) -> Vec<Option<(f64, f64)>> {
+    let stop = AtomicBool::new(false);
+    let print = |(p, secs): &(PathBuf, u32), n: usize| {
+        let windows = Window::of(kind, *secs);
+        let w = windows[n.min(windows.len() - 1)];
+        let fp = w.print(|from, len| {
+            segments::fingerprint(Path::new("ffmpeg"), false, p, from, len, &stop, &stop)
+        });
+        (w, fp.unwrap())
+    };
+    let prints: Vec<Vec<(Window, Vec<u32>)>> = (0..2)
+        .map(|n| eps.iter().map(|e| print(e, n)).collect())
+        .collect();
+    (0..eps.len())
+        .map(|i| {
+            prints.iter().find_map(|all| {
+                let (w, me) = &all[i];
+                let mut near: Vec<usize> = (0..all.len()).filter(|j| *j != i).collect();
+                near.sort_by_key(|j| j.abs_diff(i));
+                near.truncate(segments::PARTNERS);
+                let others: Vec<_> = near.into_iter().map(|j| all[j].clone()).collect();
+                let (a, b, _) = segments::detect(kind, (w, me), &others)?;
+                let (a, b) = segments::to_file_ms(w, (a, b), i64::from(eps[i].1) * 1000);
+                Some((a as f64 / 1000.0, b as f64 / 1000.0))
+            })
+        })
+        .collect()
+}
+
+/// Within a second and a half, and never later than the shared part ends: a jump that lands in the
+/// story is worse than one that lands a moment too early.
+fn near(got: Option<(f64, f64)>, want: (u32, u32), what: &str) {
+    let (a, b) = got.unwrap_or_else(|| panic!("{what}: nothing found"));
+    let (from, to) = (f64::from(want.0), f64::from(want.1));
+    assert!(
+        (a - from).abs() <= 1.5 && b <= to + 0.3 && b >= to - 1.5,
+        "{what}: {a}..{b} instead of {from}..{to}"
+    );
+}
+
 #[test]
 fn two_generated_episodes_share_a_found_intro() {
     if !have_chromaprint() {
         return;
     }
     let t = tempfile::tempdir().unwrap();
-    // episode = 12 s / 25 s of its own tune, the same 30 s "theme", then its own tune again. Tunes and
-    // not noise: two stretches of noise sound alike to chromaprint, whatever their seeds are.
-    let tune = |secs: u32, seed: u32| {
-        let voice = |k: u32| {
-            let step = format!("floor(t/0.{})", 2 + k);
-            let dice = format!("mod(abs(sin({step}*12.9898+{seed}*{k}.17)*43758.5453),1)");
-            format!("0.3*sin(2*PI*t*110*pow(2,floor(36*{dice})/12))")
-        };
-        format!("aevalsrc='{}+{}':s=44100:d={secs}", voice(1), voice(3))
-    };
-    let mk = |name: &str, lead: u32, seed: u32| {
-        let p = t.path().join(name);
-        let f = format!(
-            "{}[a];{}[b];{}[c];[a][b][c]concat=n=3:v=0:a=1",
-            tune(lead, seed),
-            tune(30, 4242),
-            tune(60, seed + 1)
-        );
-        run(&["-filter_complex", &f, p.to_str().unwrap()]);
-        p
-    };
-    let (a, b) = (mk("a.wav", 12, 1), mk("b.wav", 25, 7));
-    let fa = segments::fingerprint(
-        Path::new("ffmpeg"),
-        false,
-        &a,
-        0,
-        100,
-        &AtomicBool::new(false),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    let fb = segments::fingerprint(
-        Path::new("ffmpeg"),
-        false,
-        &b,
-        0,
-        100,
-        &AtomicBool::new(false),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    let got = segments::detect_season(&vec![(0_u8, fa), (1, fb)]);
-    let (st, en, _) = got[&0];
-    assert!(
-        (st - 12.0).abs() <= 2.0 && (en - 42.0).abs() <= 2.0,
-        "episode a: {st}..{en}"
-    );
-    let (st, en, _) = got[&1];
-    assert!(
-        (st - 25.0).abs() <= 2.0 && (en - 55.0).abs() <= 2.0,
-        "episode b: {st}..{en}"
-    );
+    let mk = |name, parts: &[(u32, u32)]| episode(t.path(), name, parts);
+    let a = mk("a.wav", &[(12, 1), (30, 4242), (90, 2)]);
+    let b = mk("b.wav", &[(25, 7), (30, 4242), (90, 8)]);
+    let got = found(SegmentKind::Intro, &[a.clone(), b]);
+    near(got[0], (12, 42), "episode a");
+    near(got[1], (25, 55), "episode b");
     // Nothing in common: no button is better than a wrong one.
-    let c = t.path().join("c.wav");
-    let f = format!(
-        "{}[a];{}[b];[a][b]concat=n=2:v=0:a=1",
-        tune(20, 77),
-        tune(80, 99)
+    let c = mk("c.wav", &[(20, 77), (110, 99)]);
+    assert_eq!(found(SegmentKind::Intro, &[a, c]), [None, None]);
+}
+
+/// Ten episodes: the first one opens differently, the opening changes with the sixth, cold opens of
+/// different lengths, one intro behind the first four minutes, credits to the end or with a scene
+/// after them, and one episode without either.
+#[test]
+fn a_generated_season_with_everything_that_makes_it_hard() {
+    if !have_chromaprint() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let (first, second, credits) = ((40, 9001), (35, 9002), (50, 9003));
+    let mut eps = Vec::new();
+    let mut want = Vec::new();
+    for n in 1..=10_u32 {
+        let own = |k: u32| n * 100 + k;
+        let cold = if n == 4 { 260 } else { n * 11 };
+        let scene = if n % 3 == 0 { 12 } else { 0 };
+        let open = match n {
+            1 | 9 => (30, own(1)),
+            2..=5 => first,
+            _ => second,
+        };
+        let end = if n == 9 { (50, own(2)) } else { credits };
+        let mut parts = vec![(cold, own(3)), open, (330, own(4)), end];
+        if scene > 0 {
+            parts.push((scene, own(5)));
+        }
+        let e = episode(t.path(), &format!("{n}.wav"), &parts);
+        let to = e.1 - scene;
+        want.push((
+            (n != 1 && n != 9).then_some((cold, cold + open.0)),
+            (n != 9).then_some((to - 50, to)),
+        ));
+        eps.push(e);
+    }
+    let (intros, outros) = (
+        found(SegmentKind::Intro, &eps),
+        found(SegmentKind::Outro, &eps),
     );
-    run(&["-filter_complex", &f, c.to_str().unwrap()]);
-    let print = |p: &Path| {
-        let stop = AtomicBool::new(false);
-        segments::fingerprint(Path::new("ffmpeg"), false, p, 0, 100, &stop, &stop).unwrap()
-    };
-    let got = segments::detect_season(&vec![(0_u8, print(&a)), (1, print(&c))]);
-    assert!(got.is_empty(), "{got:?}");
+    for (i, (intro, outro)) in want.into_iter().enumerate() {
+        for (kind, got, want) in [("intro", intros[i], intro), ("credits", outros[i], outro)] {
+            let what = format!("{kind} of episode {}", i + 1);
+            match want {
+                Some(w) => near(got, w, &what),
+                None => assert_eq!(got, None, "{what}"),
+            }
+        }
+    }
 }
 
 #[test]

@@ -21,7 +21,7 @@ use crate::repo::requests::Picture;
 use crate::repo::{
     acoustid, activity, apikey, device, dir, file, heal, image, invite, issues, item, job, library,
     livetv, meta, misc, missing, notice, notify, optimized, playevent, playlist, scrobble, segment,
-    user, userdata,
+    user, userdata, versions,
 };
 
 /// All repositories over one database. Cloning shares the database.
@@ -203,6 +203,9 @@ impl LibraryRepo for Store {
 }
 
 impl DirRepo for Store {
+    fn get_many(&self, ids: &[Id]) -> Result<HashMap<Id, DirRow>> {
+        self.db.read_blocking(|c| dir::get_many(c, ids))
+    }
     fn upsert(
         &self,
         d: &DirRef,
@@ -279,6 +282,9 @@ impl FileRepo for Store {
     }
     fn durations(&self, file_ids: &[Id]) -> Result<HashMap<Id, i64>> {
         self.db.read_blocking(|c| file::durations(c, file_ids))
+    }
+    fn media_infos(&self, file_ids: &[Id]) -> Result<HashMap<Id, Tier1Info>> {
+        self.db.read_blocking(|c| file::media_infos(c, file_ids))
     }
     fn media_info(&self, file_id: Id) -> Result<Option<Tier1Info>> {
         self.db.read_blocking(|c| file::media_info(c, file_id))
@@ -370,6 +376,14 @@ impl ItemRepo for Store {
             })
         })
     }
+    fn titles_like(
+        &self,
+        kinds: &[engine_domain::ItemKind],
+        scope: &engine_domain::search_text::TitleScope,
+    ) -> Result<Vec<engine_domain::search_text::TitleRow>> {
+        self.db
+            .read_blocking(|c| query::titles_like(c, kinds, scope))
+    }
     fn track_artist_tags(&self, q: &ItemQuery) -> Result<Vec<String>> {
         self.db.read_blocking(|c| query::track_artist_tags(c, q))
     }
@@ -453,6 +467,9 @@ impl ItemRepo for Store {
     }
     fn find_by_content_key(&self, key: &str) -> Result<Vec<Id>> {
         self.db.read_blocking(|c| item::item_ids_with_key(c, key))
+    }
+    fn versions_of(&self, ids: &[Id]) -> Result<HashMap<Id, Vec<Id>>> {
+        self.db.read_blocking(|c| versions::others_many(c, ids))
     }
     fn set_content_key(&self, id: Id, new_key: &str) -> Result<()> {
         let key = new_key.to_owned();
@@ -1049,6 +1066,11 @@ impl JobRepo for Store {
         self.db
             .write_blocking(move |tx| job::fail(tx, id, &error, now))
     }
+    fn put_back(&self, id: Id, error: &str, not_before: i64) -> Result<()> {
+        let error = error.to_owned();
+        self.db
+            .write_blocking(move |tx| job::put_back(tx, id, &error, not_before))
+    }
     fn get(&self, id: Id) -> Result<Option<JobRow>> {
         self.db.read_blocking(|c| job::get(c, id))
     }
@@ -1203,6 +1225,16 @@ impl engine_domain::MetaRepo for Store {
     fn values(&self, item: Id, kind: &str) -> Result<Vec<String>> {
         self.db.read_blocking(|c| meta::values(c, item, kind))
     }
+    fn claim_tags(&self, item: Id, tags: &[String]) -> Result<bool> {
+        let tags = tags.to_vec();
+        self.db
+            .write_blocking(move |tx| meta::claim_tags(tx, item, &tags))
+    }
+    fn plugin_tag(&self, item: Id, tag: &str, on: bool) -> Result<bool> {
+        let tag = tag.to_owned();
+        self.db
+            .write_blocking(move |tx| meta::plugin_tag(tx, item, &tag, on))
+    }
     fn people(&self, item: Id) -> Result<Vec<engine_domain::PersonView>> {
         self.db.read_blocking(|c| meta::people_of(c, item))
     }
@@ -1212,6 +1244,12 @@ impl engine_domain::MetaRepo for Store {
     fn persons(&self, term: &str, start: u32, limit: u32) -> Result<Vec<engine_domain::PersonRow>> {
         self.db
             .read_blocking(|c| meta::persons(c, term, start, limit))
+    }
+    fn names_like(
+        &self,
+        scope: &engine_domain::search_text::TitleScope,
+    ) -> Result<Vec<engine_domain::search_text::PersonName>> {
+        self.db.read_blocking(|c| query::names_like(c, scope))
     }
     fn person_by_name(&self, name: &str) -> Result<Option<engine_domain::PersonRow>> {
         self.db.read_blocking(|c| meta::person_by_name(c, name))
@@ -1886,6 +1924,10 @@ impl engine_livetv::LiveTvStore for Store {
     fn channels(&self) -> Result<Vec<engine_livetv::Channel>> {
         self.db.read_blocking(livetv::channels)
     }
+    fn gone_channels(&self, tuner: Id) -> Result<Vec<engine_livetv::Channel>> {
+        self.db
+            .read_blocking(move |c| livetv::gone_channels(c, tuner))
+    }
     fn channel(&self, id: Id) -> Result<Option<engine_livetv::Channel>> {
         self.db.read_blocking(move |c| livetv::channel(c, id))
     }
@@ -1933,6 +1975,21 @@ impl engine_livetv::LiveTvStore for Store {
         let ids = guide_ids.to_vec();
         self.db
             .read_blocking(move |c| livetv::programs(c, &ids, min_end, max_start, limit))
+    }
+    fn program_times(
+        &self,
+        guide_ids: &[String],
+        min_end: i64,
+        max_start: i64,
+        keep: u32,
+    ) -> Result<(Vec<usize>, Vec<engine_livetv::ProgramTime>)> {
+        let ids = guide_ids.to_vec();
+        self.db
+            .read_blocking(move |c| livetv::program_times(c, &ids, min_end, max_start, keep))
+    }
+    fn programs_by_id(&self, ids: Vec<Id>) -> Result<Vec<engine_livetv::ProgramRow>> {
+        self.db
+            .read_blocking(move |c| livetv::programs_by_id(c, &ids))
     }
     fn program(&self, id: Id) -> Result<Option<engine_livetv::ProgramRow>> {
         self.db.read_blocking(move |c| livetv::program(c, id))

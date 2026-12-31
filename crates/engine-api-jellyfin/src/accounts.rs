@@ -248,6 +248,7 @@ pub async fn next_up(
             .query
             .get("nextupdatecutoff")
             .and_then(crate::livetv::parse_iso),
+        rewatching: a.query.bool("enablerewatching").unwrap_or(false),
     };
     let start = i64::from(q.start);
     let fields = crate::handlers::list_fields(&a);

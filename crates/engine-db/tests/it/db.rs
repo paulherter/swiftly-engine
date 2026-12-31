@@ -529,6 +529,177 @@ fn added_at_follows_the_oldest_file_date_up_the_tree() {
     assert!(ItemRepo::by_id(&t.store, m).unwrap().unwrap().added_at > 5_000);
 }
 
+/// What it takes to mark one episode missing: the same in a long season as in a short one, or a
+/// share that drops out costs the square of its episodes.
+#[test]
+fn an_episode_of_a_long_season_goes_as_quickly_as_any() {
+    let t = open();
+    let l = lib(&t.store, "TV", "/tv");
+    let steps = |name: &str, episodes: usize| {
+        let mut batch = vec![up(l.id, ItemKind::Series, name, &format!("ck:{name}"))];
+        let mut season = up(l.id, ItemKind::Season, name, &format!("ck:{name}:1"));
+        season.parent = Some(ParentRef::InBatch(0));
+        batch.push(season);
+        batch.extend((0..episodes).map(|n| {
+            let mut e = up(l.id, ItemKind::Episode, name, &format!("ck:{name}:1:{n}"));
+            e.logical_key = format!("{name}:{n}");
+            e.parent = Some(ParentRef::InBatch(1));
+            e
+        }));
+        let one = ItemRepo::upsert_batch(&t.store, batch).unwrap()[2];
+        t.store
+            .db()
+            .write_blocking(move |tx| {
+                let mut stmt = tx
+                    .conn()
+                    .prepare("UPDATE item SET missing_since = 5 WHERE id = ?1")
+                    .unwrap();
+                stmt.execute([one.as_bytes().as_slice()]).unwrap();
+                Ok(stmt.get_status(rusqlite::StatementStatus::VmStep))
+            })
+            .unwrap()
+    };
+    let (short, long) = (steps("Short", 10), steps("Long", 2_000));
+    assert!(long < short * 2, "{long} steps against {short}");
+}
+
+/// A collection, a person or a search can name more titles than a filter of an app: they are one
+/// list with one order and one number.
+#[test]
+fn a_list_of_many_ids_is_one_list() {
+    let t = open();
+    let l = lib(&t.store, "Films", "/films");
+    let batch = (0..1_200)
+        .map(|n| {
+            up(
+                l.id,
+                ItemKind::Movie,
+                &format!("F{n:04}"),
+                &format!("ck:{n}"),
+            )
+        })
+        .collect();
+    let mut all = ItemRepo::upsert_batch(&t.store, batch).unwrap();
+    up_one(&t.store, l.id);
+    // The order of the list is not the order of the ids.
+    all.reverse();
+    let mut q = ItemQuery {
+        ids: all,
+        own_ids: true,
+        limit: 2,
+        start: 700,
+        ..ItemQuery::default()
+    };
+    let page = ItemRepo::query(&t.store, &q).unwrap();
+    assert_eq!(ids(&page), ["F0700", "F0701"]);
+    assert_eq!(page.total, Some(1_200));
+    q.ids = vec![Id::from_bytes([1; 16]); ItemQuery::MAX_IDS + 1];
+    assert!(ItemRepo::query(&t.store, &q).is_err(), "there is an end");
+    q.ids.truncate(ItemQuery::MAX_ASKED + 1);
+    assert!(ItemRepo::query(&t.store, &q).is_ok());
+    q.own_ids = false;
+    assert!(ItemRepo::query(&t.store, &q).is_err(), "an app names fewer");
+    let years = ItemRepo::distinct(&t.store, &q, engine_domain::Distinct::Year);
+    assert!(years.is_err(), "nor for the years of a list");
+}
+
+/// A film beside those that are asked for.
+fn up_one(s: &Store, l: Id) {
+    ItemRepo::upsert_batch(s, vec![up(l, ItemKind::Movie, "F0700b", "ck:other")]).unwrap();
+}
+
+/// The place of a series among the newest: where its newest episode puts it, for as long as that
+/// one is there. A better file of an old episode is not news.
+#[test]
+fn a_series_stands_where_its_newest_episode_puts_it() {
+    let t = open();
+    let l = lib(&t.store, "TV", "/tv");
+    let ep = |show: &str, season: Id, n: u32, file: &str, at: i64| {
+        let key = format!("ck:{show}:e{n}");
+        let mut e = with_file(
+            up(l.id, ItemKind::Episode, &format!("{show} E{n}"), &key),
+            &format!("/tv/{show}"),
+            file,
+        );
+        e.files[0].created_ms = Some(at);
+        e.files[0].inode = None;
+        e.parent = Some(ParentRef::Existing(season));
+        // As the scan does it: a title that is known is written again.
+        let known = ItemRepo::find_by_logical_key(&t.store, l.id, &e.logical_key).unwrap();
+        e.existing = known.first().map(|k| k.id);
+        ItemRepo::upsert_batch(&t.store, vec![e]).unwrap()[0]
+    };
+    let season = |show: Id, name: &str| {
+        let mut u = up(l.id, ItemKind::Season, name, &format!("ck:{name}"));
+        u.parent = Some(ParentRef::Existing(show));
+        ItemRepo::upsert_batch(&t.store, vec![u]).unwrap()[0]
+    };
+    let show = |name: &str| {
+        let u = up(l.id, ItemKind::Series, name, &format!("ck:{name}"));
+        ItemRepo::upsert_batch(&t.store, vec![u]).unwrap()[0]
+    };
+    let order = || {
+        let mut q = ItemQuery {
+            library: Some(l.id),
+            kinds: vec![ItemKind::Series],
+            recursive: true,
+            sort: vec![
+                (SortField::DateLastContentAdded, SortOrder::Descending),
+                (SortField::SortName, SortOrder::Ascending),
+            ],
+            ..ItemQuery::default()
+        };
+        let whole = ids(&ItemRepo::query(&t.store, &q).unwrap());
+        // One by one the pages give the same list.
+        q.limit = 1;
+        let paged: Vec<String> = (0..whole.len() as u32)
+            .flat_map(|n| {
+                q.start = n;
+                ids(&ItemRepo::query(&t.store, &q).unwrap())
+            })
+            .collect();
+        assert_eq!(paged, whole);
+        whole
+    };
+    let (a, b, c) = (show("A"), show("B"), show("C"));
+    let (a1, b1, c1) = (season(a, "A1"), season(b, "B1"), season(c, "C1"));
+    let first = ep("A", a1, 1, "a1.mkv", 1_000);
+    ep("B", b1, 1, "b1.mkv", 5_000);
+    ep("C", c1, 1, "c1.mkv", 5_000);
+    assert_eq!(order(), ["B", "C", "A"], "the same day: by name");
+
+    let a2 = season(a, "A2");
+    let (new, newer) = (
+        ep("A", a2, 2, "a2.mkv", 9_000),
+        ep("A", a2, 3, "a3.mkv", 9_500),
+    );
+    assert_eq!(order(), ["A", "B", "C"], "a new season");
+    ItemRepo::mark_missing(&t.store, &[newer], 10_000).unwrap();
+    assert_eq!(
+        order(),
+        ["A", "B", "C"],
+        "one of its episodes is still there"
+    );
+    ItemRepo::mark_missing(&t.store, &[new], 10_000).unwrap();
+    assert_eq!(order(), ["B", "C", "A"], "the season was deleted");
+
+    // The first episode of A in a better file, under the same name and under another one.
+    for file in ["a1.mkv", "a1.2160p.mkv"] {
+        ep("A", a1, 1, file, 20_000);
+        assert_eq!(order(), ["B", "C", "A"], "{file}");
+    }
+    let old = ItemRepo::by_id(&t.store, first).unwrap().unwrap();
+    for f in old.files.iter().filter(|f| f.name == "a1.mkv") {
+        FileRepo::delete(&t.store, f.id).unwrap();
+    }
+    ep("A", a1, 1, "a1.2160p.mkv", 20_000);
+    assert_eq!(order(), ["B", "C", "A"], "the old file is gone");
+    assert_eq!(
+        ItemRepo::by_id(&t.store, first).unwrap().unwrap().added_at,
+        1_000
+    );
+}
+
 #[test]
 fn media_info_round_trips() {
     let t = open();
@@ -1221,6 +1392,101 @@ fn search_prefix_substring_umlauts_and_injection() {
             .total,
         Some(4)
     );
+}
+
+// What the search reads before it ranks: every title that shares a word, whatever stands around it.
+#[test]
+fn titles_like_reads_by_word_by_beginning_and_all() {
+    use engine_domain::search_text::{TitleScope, TitleSearch};
+    let (t, l, _u, _) = seeded();
+    let got = ItemRepo::upsert_batch(
+        &t.store,
+        vec![
+            up(l.id, ItemKind::Movie, "Spider-Man", "s1"),
+            up(l.id, ItemKind::Movie, "Die Straße", "s2"),
+            up(l.id, ItemKind::Series, "Gamma Rays", "s3"),
+        ],
+    )
+    .unwrap();
+    let read = |scope: &TitleScope| {
+        let mut titles: Vec<String> = ItemRepo::titles_like(&t.store, &[ItemKind::Movie], scope)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        titles.sort();
+        titles
+    };
+    let typed = |q: &str| read(&TitleSearch::new(q).scope(false));
+    assert_eq!(typed("man spider"), ["Spider-Man"]);
+    assert_eq!(typed("strasse"), ["Die Straße"]);
+    assert_eq!(typed("aerger"), ["Ärger"]);
+    assert_eq!(typed("gamma"), ["Gamma"], "only the kinds asked for");
+    assert_eq!(typed("är"), ["Ärger"]);
+    assert_eq!(read(&TitleScope::All).len(), 6);
+    for evil in ["\"", "a\" OR title:*", "NEAR(abc", "'; DROP TABLE item; --"] {
+        typed(evil);
+    }
+    ItemRepo::mark_missing(&t.store, &[got[0]], 1).unwrap();
+    assert!(typed("spider man").is_empty(), "its file is gone");
+}
+
+/// The index holds descriptions and casts too: a search it can not help with leaves it alone.
+#[test]
+fn a_short_or_misspelled_search_does_not_need_the_index() {
+    use engine_domain::search_text::TitleScope;
+    let (t, ..) = seeded();
+    t.store
+        .db()
+        .write_blocking(|tx| {
+            let emptied = tx.conn().execute("DELETE FROM item_fts", []);
+            emptied.map(|_| ()).map_err(engine_db::sql::map_sql)
+        })
+        .unwrap();
+    let count = |scope: &TitleScope| {
+        ItemRepo::titles_like(&t.store, &[ItemKind::Movie], scope)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(&TitleScope::Start("al".into())), 1);
+    assert_eq!(count(&TitleScope::All), 4);
+    assert_eq!(count(&TitleScope::Words(vec!["alpha".into()])), 0);
+}
+
+#[test]
+fn a_misspelled_search_reads_the_newest_titles_of_each_kind_up_to_a_limit() {
+    use engine_domain::search_text::TitleScope;
+    let (t, l, _u, got) = seeded();
+    ItemRepo::upsert_batch(&t.store, vec![up(l.id, ItemKind::Series, "Old", "s1")]).unwrap();
+    t.store
+        .db()
+        .write_blocking(|tx| {
+            let c = tx.conn();
+            c.execute("UPDATE item SET added_at = 5", [])
+                .and_then(|_| {
+                    c.execute(
+                        "UPDATE item SET added_at = 9 WHERE title IN ('Beta', 'Gamma')",
+                        [],
+                    )
+                })
+                .map(|_| ())
+                .map_err(engine_db::sql::map_sql)
+        })
+        .unwrap();
+    assert_eq!(got.len(), 4);
+    let kinds = [ItemKind::Movie, ItemKind::Series];
+    let read = |scope: &TitleScope| {
+        let rows = t
+            .store
+            .db()
+            .read_blocking(|c| engine_db::query::titles_like_at_most(c, &kinds, scope, 2));
+        let mut titles: Vec<String> = rows.unwrap().into_iter().map(|r| r.title).collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(read(&TitleScope::All), ["Beta", "Gamma", "Old"]);
+    let start = TitleScope::Start(String::new());
+    assert_eq!(read(&start).len(), 5, "only guesses have a limit");
 }
 
 #[test]
@@ -2298,8 +2564,8 @@ fn migration_0008_applies_on_a_0007_database_and_settings_round_trip() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    // Every later migration ran too (0060 is the newest).
-    assert_eq!(v, 60);
+    // Every later migration ran too (0061 is the newest).
+    assert_eq!(v, 61);
 }
 
 /// A wait longer than any the scrobbler gives was written while the clock ran ahead.
@@ -2866,7 +3132,7 @@ fn migration_0043_moves_the_chosen_ids_from_the_setting_to_the_library_column() 
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 60);
+    assert_eq!(v, 61);
 }
 
 #[test]

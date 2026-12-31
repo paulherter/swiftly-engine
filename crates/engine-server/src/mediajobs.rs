@@ -2,6 +2,7 @@
 //! thread, concurrency 1, `nice 19` (children inherit it) and `ionice -c3` when that tool exists.
 //! Heavy work follows the [`Gate`]: night window, new titles by day, and a full stop while
 //! anyone plays (the running ffmpeg is paused with SIGSTOP).
+//! Intros and credits of new episodes have a second thread that works at any hour ([`intros`]).
 //! Both use the job table: an enqueue pass finds files that lack their result, then the worker
 //! claims one job at a time. Failures are logged and retried by the job system (5 attempts); a file that can never
 //! get a set carries a `failed.json` mark and is not queued again until it changes.
@@ -17,14 +18,25 @@ use engine_domain::{
     MediaSegment, SegmentKind, SegmentRepo, SegmentSource, StreamKind, Tier1Info,
 };
 use engine_ffmpeg::{chapters, segments, subs, trickplay};
+use engine_scan::Drives;
 
 use crate::config::Config;
-use crate::gate::{Gate, Permit};
+use crate::gate::{Gate, Permit, Role};
 use crate::tasks::TaskBoard;
 use crate::watchdog::Watchdog;
 use engine_api_jellyfin::tasks::{TaskFailure, TaskStats};
 
+mod intros;
+
 const ENQUEUE_EVERY: Duration = Duration::from_secs(300);
+/// A disk that gives no answer for this long is offline, as for the scanner; one that sleeps needs
+/// about ten seconds.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+/// The longest silence of the intro worker: ten minutes of a 4K film at the slowest reading speed
+/// take less than half of it.
+const INTRO_SILENCE_SECS: u64 = 45 * 60;
+/// A title on a drive that does not answer is tried again after this time.
+const OFFLINE_RETRY_MS: i64 = 10 * 60_000;
 const FIRST_PASS_DELAY: Duration = Duration::from_secs(20);
 const RUN_NOW_ENQUEUE_EVERY: Duration = Duration::from_secs(30);
 /// How often the trickplay count is made again: often while the night work runs, rarely by day.
@@ -41,11 +53,12 @@ const LEASE_RENEW: Duration = Duration::from_secs(600);
 /// Bumped when the detection rules change; items with an older run are done again.
 /// 2: chapter names are matched by word ("openCreditStart" was an outro) and by position.
 /// 3: the right chromaprint algorithm; times found by fingerprint before were wrong.
-pub const RULE_VERSION: u32 = 3;
+/// 4: compared with the nearest episodes instead of the first ones, and long credits are found.
+pub const RULE_VERSION: u32 = 4;
+/// Part of a print's file name: bumped when ffmpeg is asked for another kind of print.
+const PRINT_VERSION: u32 = 3;
 /// What a part of an episode is, its start and its end in milliseconds.
 type Part = (SegmentKind, i64, i64);
-const FP_WINDOWS: [(u32, u32); 2] = [(240, 180), (600, 450)];
-const MAX_SIBLINGS: usize = 3;
 /// A set that did not fit the disk is tried again after this long.
 const NO_ROOM_RETRY_MS: i64 = 24 * 3600 * 1000;
 /// The fingerprint cache never grows beyond this, nor beyond the trickplay rule.
@@ -70,6 +83,7 @@ pub fn enabled(name: &str) -> bool {
     std::env::var(name).map_or(true, |v| v != "0")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     store: Store,
     cfg: &Config,
@@ -78,6 +92,7 @@ pub fn start(
     health: engine_api_swiftly::HealthBoard,
     opt: Option<Arc<crate::optimize::Optimizer>>,
     tasks: Option<TaskBoard>,
+    plays: Option<tokio::sync::broadcast::Receiver<engine_domain::Event>>,
 ) -> MediaJobs {
     let stop = Arc::new(AtomicBool::new(false));
     let wd_for_drop = wd.clone();
@@ -104,11 +119,13 @@ pub fn start(
         gate: Arc::clone(&gate),
         wd,
         job_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+        role: Role::Night,
+        drives: Arc::new(Drives::new(ANSWER_WITHIN)),
+        last_try: AtomicBool::new(false),
+        timed_out: AtomicBool::new(false),
+        first_pass_delay: FIRST_PASS_DELAY,
     };
-    let spawned = std::thread::Builder::new()
-        .name("mediajobs".into())
-        .spawn(move || w.run());
-    if let Err(e) = spawned {
+    if let Err(e) = w.spawn(plays) {
         tracing::warn!(error = %e, "media jobs can not start");
     }
     // Follows playback every second: sets the pause flag the ffmpeg runs watch, tells the
@@ -119,9 +136,15 @@ pub fn start(
         .spawn(move || {
             let mut last = None;
             while !s2.load(Ordering::SeqCst) {
+                for role in Role::ALL {
+                    gate.set_hung(role, wd2.hangs(role));
+                }
                 let paused = gate.tick();
                 engine_ffmpeg::proc::set_read_share(gate.read_share());
                 wd2.set_paused(paused);
+                for role in Role::ALL {
+                    wd2.set_held(role, gate.is_held(role));
+                }
                 let line = gate.status_line();
                 if last.as_ref() != Some(&line) {
                     tracing::info!(state = gate.log_state(), window = %gate.window().hours(), "background work");
@@ -140,9 +163,10 @@ pub fn start(
 /// The media tasks in the order the worker takes them, by their key on the job board.
 const NIGHT_ORDER: [&str; 6] = [
     "keyframes",
+    // Seconds per episode; the two behind it read whole files and take weeks in a large library.
+    "segments",
     "subtitles",
     "trickplay",
-    "segments",
     "optimize",
     "chapter-images",
 ];
@@ -191,6 +215,15 @@ struct Worker {
     wd: Watchdog,
     /// Set by the watchdog for the job that runs now; the ffmpeg calls kill on it.
     job_cancel: Mutex<Arc<AtomicBool>>,
+    role: Role,
+    /// A disk or a share that hangs is given up after a while, with the job that needs it.
+    drives: Arc<Drives>,
+    /// The job that runs is not tried again: it keeps what it finds, also when a file can not be
+    /// read to its end.
+    last_try: AtomicBool,
+    /// The watchdog ended the last job of this worker, not a person.
+    timed_out: AtomicBool,
+    first_pass_delay: Duration,
 }
 
 /// Renews the lease of job `id` every `every` until `done` is set; a job that runs keeps its
@@ -215,6 +248,56 @@ fn now_ms() -> i64 {
 }
 
 impl Worker {
+    /// Starts the threads: this worker, and the one for the intros of new episodes.
+    fn spawn(
+        self,
+        plays: Option<tokio::sync::broadcast::Receiver<engine_domain::Event>>,
+    ) -> std::io::Result<Vec<std::thread::JoinHandle<()>>> {
+        let thread = |name: &str| std::thread::Builder::new().name(name.into());
+        let mut running = Vec::new();
+        // These workers are the only ones on this database: a job still marked running was cut off
+        // by the last stop (a restart) and waited out its whole 2 h lease before.
+        match JobRepo::requeue_expired(&self.store, i64::MAX) {
+            Ok(n) if n > 0 => {
+                tracing::info!(jobs = n, "jobs cut off by the last stop are queued again")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "cut-off jobs could not be queued again"),
+        }
+        let w = self.second(Role::Day, self.gate.day_flag());
+        running.push(thread("mediajobs-new").spawn(move || w.run_day())?);
+        if self.segments {
+            let w = self.second(Role::Intros, self.gate.intro_flag());
+            running.push(thread("mediajobs-intros").spawn(move || w.run_intros(plays))?);
+        }
+        running.push(thread("mediajobs").spawn(move || self.run())?);
+        Ok(running)
+    }
+
+    /// The same worker with a pause flag and a cancel flag of its own.
+    fn second(&self, role: Role, pause: Arc<AtomicBool>) -> Worker {
+        Worker {
+            store: self.store.clone(),
+            ffmpeg: self.ffmpeg.clone(),
+            ffprobe: self.ffprobe.clone(),
+            cache: self.cache.clone(),
+            stop: Arc::clone(&self.stop),
+            chapter_todo: Mutex::default(),
+            indexed: Mutex::default(),
+            opt: self.opt.clone(),
+            tasks: self.tasks.clone(),
+            gate: Arc::clone(&self.gate),
+            pause,
+            wd: self.wd.clone(),
+            job_cancel: Mutex::default(),
+            role,
+            drives: Arc::clone(&self.drives),
+            last_try: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            ..*self
+        }
+    }
+
     fn run(self) {
         // Lowest priority: children inherit the niceness of the thread that spawns them.
         #[cfg(unix)]
@@ -235,34 +318,14 @@ impl Worker {
                 );
             }
         }
-        // This worker is the only one on this database: a job still marked running was cut off
-        // by the last stop (a restart) and waited out its whole 2 h lease before.
-        match JobRepo::requeue_expired(&self.store, i64::MAX) {
-            Ok(n) if n > 0 => {
-                tracing::info!(jobs = n, "jobs cut off by the last stop are queued again")
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "cut-off jobs could not be queued again"),
-        }
         let mut last_enqueue: Option<std::time::Instant> = None;
-        let mut last_stats: Option<std::time::Instant> = None;
-        self.sleep(FIRST_PASS_DELAY);
+        let mut searched = false;
+        self.sleep(self.first_pass_delay);
         while !self.stop.load(Ordering::SeqCst) {
-            let permit = self.gate.permit();
-            if self.trickplay && self.tasks.is_some() {
-                let every = if permit == Permit::Any {
-                    STATS_EVERY_NIGHT
-                } else {
-                    STATS_EVERY_DAY
-                };
-                if last_stats.is_none_or(|t| t.elapsed() >= every) {
-                    self.publish_trickplay_stats();
-                    last_stats = Some(std::time::Instant::now());
-                }
-            }
-            let did_one = match permit {
-                Permit::Hold => false,
-                _ if self.gate.is_busy() => false,
+            let did_one = match self.gate.permit() {
+                Permit::Hold | Permit::NewOnly => false,
+                // The last new title of the day comes to its end first.
+                _ if self.gate.is_busy() || self.gate.has_day_job() => false,
                 Permit::Any => {
                     // The queue covers every title now; the daytime list is not needed.
                     self.gate.clear_new();
@@ -277,14 +340,41 @@ impl Worker {
                         }
                         last_enqueue = Some(std::time::Instant::now());
                     }
-                    self.gate
-                        .order(&NIGHT_ORDER)
-                        .into_iter()
-                        .any(|key| self.step(key, has_fp))
+                    self.next_work(has_fp, &mut searched)
                 }
+            };
+            self.gate.set_night_job(false);
+            if !did_one {
+                self.sleep(IDLE_TICK);
+            }
+        }
+    }
+
+    /// New titles outside the night window, one after the other.
+    fn run_day(self) {
+        crate::gate::lower_priority();
+        let mut last_enqueue: Option<std::time::Instant> = None;
+        let mut last_stats: Option<std::time::Instant> = None;
+        self.sleep(self.first_pass_delay);
+        while !self.stop.load(Ordering::SeqCst) {
+            let permit = self.gate.permit();
+            if self.trickplay && self.tasks.is_some() {
+                let every = if permit == Permit::Any {
+                    STATS_EVERY_NIGHT
+                } else {
+                    STATS_EVERY_DAY
+                };
+                if last_stats.is_none_or(|t| t.elapsed() >= every) {
+                    self.publish_trickplay_stats();
+                    last_stats = Some(std::time::Instant::now());
+                }
+            }
+            let did_one = match permit {
+                Permit::Hold | Permit::Any => false,
+                _ if self.gate.is_busy() => false,
                 Permit::NewOnly => match self.gate.take_new() {
                     Some(item) => {
-                        self.new_title(item, has_fp);
+                        self.new_title(item);
                         true
                     }
                     // Daytime, but the admin pressed "run now": the optimize job only.
@@ -300,14 +390,25 @@ impl Worker {
                     },
                 },
             };
-            self.gate.set_night_job(false);
             if !did_one {
                 self.sleep(IDLE_TICK);
             }
         }
     }
 
-    /// One piece of work of a media task; false when nothing waits.
+    /// The next piece of the night. After one search for intros (`searched`) comes something else:
+    /// a new rule for them goes through the whole library, and that takes weeks in a large one.
+    fn next_work(&self, has_fp: bool, searched: &mut bool) -> bool {
+        let mut order = self.gate.order(&NIGHT_ORDER);
+        if *searched && !self.gate.run_now_active() {
+            order.sort_by_key(|k| *k == "segments");
+        }
+        let done = order.into_iter().find(|key| self.step(key, has_fp));
+        *searched = done == Some("segments");
+        done.is_some()
+    }
+
+    /// One piece of work of a media task; false when nothing waits or its drive does not answer.
     fn step(&self, key: &str, has_fp: bool) -> bool {
         match key {
             "keyframes" => self.one(JobKind::Keyframes, |w, f| w.keyframes_job(f)),
@@ -321,7 +422,7 @@ impl Worker {
     }
 
     /// Daytime: the work of one title that was just added, right away and alone.
-    fn new_title(&self, item_id: Id, has_fp: bool) {
+    fn new_title(&self, item_id: Id) {
         use engine_domain::ItemRepo;
         let Ok(Some(row)) = ItemRepo::by_id(&self.store, item_id) else {
             return;
@@ -331,8 +432,15 @@ impl Worker {
         }
         tracing::info!(item = %item_id, "new title: background work now, outside the night window");
         let opts = self.options_of(row.library_id);
+        // What the night left halfway goes on there.
+        let free = |kind: JobKind, f: &FileRow| {
+            !self
+                .wd
+                .working_on(kind.as_str())
+                .contains(&f.id.to_string())
+        };
         for f in row.files.iter().filter(|f| usable(f)) {
-            if self.keyframes && !self.has_keyframes(f) {
+            if self.keyframes && !self.has_keyframes(f) && free(JobKind::Keyframes, f) {
                 self.log_failed(
                     JobKind::Keyframes,
                     &f.id.to_string(),
@@ -341,7 +449,7 @@ impl Worker {
                     }),
                 );
             }
-            if self.subtitles && !self.has_subtitles(f) {
+            if self.subtitles && !self.has_subtitles(f) && free(JobKind::Subtitles, f) {
                 self.log_failed(
                     JobKind::Subtitles,
                     &f.id.to_string(),
@@ -350,7 +458,11 @@ impl Worker {
                     }),
                 );
             }
-            if self.trickplay && opts.trickplay && !self.has_trickplay(f) {
+            if self.trickplay
+                && opts.trickplay
+                && !self.has_trickplay(f)
+                && free(JobKind::Trickplay, f)
+            {
                 self.log_failed(
                     JobKind::Trickplay,
                     &f.id.to_string(),
@@ -360,25 +472,12 @@ impl Worker {
                 );
             }
         }
-        // Before the chapter pictures: this job reads the chapters.
-        if self.segments
-            && opts.intro_detection
-            && SegmentRepo::rule_version(&self.store, row.id, SegmentSource::Chapter)
-                .unwrap_or(RULE_VERSION)
-                < RULE_VERSION
-        {
-            self.log_failed(
-                JobKind::Segments,
-                &row.id.to_string(),
-                self.guarded(JobKind::Segments, &row.id.to_string(), |w| {
-                    w.segments_job(row.id, has_fp)
-                }),
-            );
-        }
+        // The intro worker reads the chapters; until it has, the pictures wait for the night.
         if self.chapter_images
             && opts.chapter_images
             && let Some(f) = row.files.iter().find(|f| usable(f))
             && !self.has_chapter_images(f)
+            && free(JobKind::Images, f)
         {
             self.log_failed(
                 JobKind::Images,
@@ -415,20 +514,28 @@ impl Worker {
     ) -> Result<(), EngineError> {
         // The watchdog aborts work that is silent for as long as its lease (2 h): the ffmpeg
         // process group is killed through the cancel flag. While paused it does not judge.
-        let guard = self.wd.begin(kind.as_str(), key, (LEASE_MS / 1000) as u64);
+        // The intro worker says after every piece of sound that it goes on.
+        let silence = match self.role {
+            Role::Intros => INTRO_SILENCE_SECS,
+            Role::Night | Role::Day => (LEASE_MS / 1000) as u64,
+        };
+        let guard = self.wd.begin_for(self.role, kind.as_str(), key, silence);
         *self.job_cancel.lock().unwrap_or_else(|p| p.into_inner()) = guard.cancel_flag();
         // The Aufgaben page shows this piece of work as the run of its kind.
         let record = self
             .tasks
             .as_ref()
             .zip(task_key(kind))
-            .and_then(|(b, k)| b.begin(k));
-        if let Some(r) = &record {
-            r.link_cancel(guard.cancel_flag());
-        }
+            .and_then(|(b, k)| b.begin_beside(k, guard.cancel_flag()));
         // The duty cycle (gate) slows every job: the hardware-encoder job too still demuxes and
         // decodes audio on the CPU (40-75 % of a core for a 4K file on a small NAS chip).
-        self.gate.set_cpu_bound(true);
+        // The other workers always keep to it (`Gate::intro_flag`, `Gate::day_flag`).
+        let at_work = |on| match self.role {
+            Role::Night => self.gate.set_cpu_bound(on),
+            Role::Day => self.gate.set_day_job(on),
+            Role::Intros => {}
+        };
+        at_work(true);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)))
             .unwrap_or_else(|_| Err(EngineError::Io("job panicked".into())));
         if let Some(rec) = record {
@@ -437,8 +544,9 @@ impl Worker {
                 Err(e) => Err(e.to_string()),
             });
         }
+        self.timed_out.store(guard.is_stuck(), Ordering::SeqCst);
         drop(guard);
-        self.gate.set_cpu_bound(false);
+        at_work(false);
         r
     }
 
@@ -461,6 +569,8 @@ impl Worker {
             let _ = JobRepo::fail(&self.store, job.id, "bad job key", now_ms());
             return true;
         };
+        let last = i64::from(job.attempts) >= engine_db::repo::job::MAX_ATTEMPTS;
+        self.last_try.store(last, Ordering::SeqCst);
         let done = AtomicBool::new(false);
         let r = std::thread::scope(|s| {
             s.spawn(|| hold_lease(&self.store, job.id, &done, LEASE_RENEW));
@@ -471,6 +581,13 @@ impl Worker {
         match r {
             Ok(()) => {
                 let _ = JobRepo::complete(&self.store, job.id, now_ms());
+            }
+            Err(e @ EngineError::Offline { .. }) => {
+                // The title is not to blame, and the next ones may lie on the same drive.
+                tracing::debug!(kind = kind.as_str(), key = %job.spec.key, error = %e, "media job waits for its drive");
+                let later = now_ms() + OFFLINE_RETRY_MS;
+                let _ = JobRepo::put_back(&self.store, job.id, &e.to_string(), later);
+                return false;
             }
             Err(e) => {
                 tracing::warn!(kind = kind.as_str(), key = %job.spec.key, error = %e, "media job failed");
@@ -654,7 +771,7 @@ impl Worker {
     /// The subtitle cache has reached its limit: no new extractions (evicting old ones would only
     /// make the next pass extract them again).
     fn subs_cache_full(&self) -> bool {
-        trickplay::used_bytes(&self.cache.join("subs")) >= subs::CACHE_LIMIT_BYTES
+        subs::text_bytes(&self.cache.join("subs")) >= subs::CACHE_LIMIT_BYTES
     }
 
     /// The folder of one file's chapter pictures; the name is the file id, never request text.
@@ -693,8 +810,9 @@ impl Worker {
         };
         let key = file.to_string();
         let r = self.guarded(JobKind::Images, &key, |w| w.chapters_job(item, file));
+        let worked = !matches!(r, Err(EngineError::Offline { .. }));
         self.log_failed(JobKind::Images, &key, r);
-        true
+        worked
     }
 
     /// One JPEG per chapter mark of the file (frame at the chapter start), stored below
@@ -760,7 +878,7 @@ impl Worker {
                 if let Err(e) = r {
                     if self.stop.load(Ordering::SeqCst)
                         || self.job_cancel().load(Ordering::SeqCst)
-                        || !can_read(&path)
+                        || !self.can_read(&path)
                     {
                         return Err(e);
                     }
@@ -885,9 +1003,29 @@ impl Worker {
         use engine_domain::{DirRepo, LibraryRepo};
         let dir = DirRepo::get(&self.store, f.dir_id)?.ok_or(EngineError::NotFound)?;
         let lib = LibraryRepo::get(&self.store, dir.library)?;
-        // Open first, verify the opened handle (no check-then-open window).
-        engine_core::safefile::open_inside(&dir.path.join(&f.name), &lib.roots, None)
-            .map(|o| o.path)
+        let (path, roots) = (dir.path.join(&f.name), lib.roots);
+        let root = roots.iter().find(|r| path.starts_with(r)).unwrap_or(&path);
+        let root = root.clone();
+        let open = move || {
+            // Open first, verify the opened handle (no check-then-open window).
+            let mut o = engine_core::safefile::open_inside(&path, &roots, None)?;
+            // Some disks hang only here.
+            let _ = std::io::Read::read(&mut o.file, &mut [0; 1]);
+            Ok(o.path)
+        };
+        self.drives
+            .ask(&root, open)
+            .unwrap_or(Err(EngineError::Offline { path: root }))
+    }
+
+    /// The file can be read right now (an unplugged share answers the open or the first read with
+    /// an error, or not at all).
+    fn can_read(&self, path: &Path) -> bool {
+        use std::io::Read;
+        let p = path.to_path_buf();
+        let open = move || std::fs::File::open(p).is_ok_and(|mut f| f.read(&mut [0; 1]).is_ok());
+        let folder = path.parent().unwrap_or(path);
+        self.drives.ask(folder, open).unwrap_or(false)
     }
 
     /// Extracts every text track of one file in one low-priority pass and marks the folder done.
@@ -1059,8 +1197,6 @@ impl Worker {
         };
         let path = self.path_of(file)?;
         let info = FileRepo::media_info(&self.store, file.id)?;
-        let duration_s = info.as_ref().and_then(|i| i.duration_ms).unwrap_or(0) / 1000;
-
         // Stage 0: chapters.
         self.wait_unpaused();
         let mut cmd = if self.low_io {
@@ -1093,7 +1229,11 @@ impl Worker {
             .into_iter()
             .map(|c| (c.title, c.start_ms, c.end_ms))
             .collect();
-        let dur_ms = info.as_ref().and_then(|i| i.duration_ms).unwrap_or(0);
+        // A probe that failed while the file was still copied left no length behind.
+        let dur_ms = info
+            .and_then(|i| i.duration_ms)
+            .or_else(|| engine_media::parse_ffprobe_json(&out).ok()?.duration_ms)
+            .unwrap_or(0);
         let mut chapter = segments::from_chapters(&ch);
         chapter.retain(|(k, s, _)| segments::plausible_position(*k, *s, dur_ms));
         let to_rows = |v: &[(SegmentKind, i64, i64)], conf: u8| -> Vec<MediaSegment> {
@@ -1111,11 +1251,10 @@ impl Worker {
         };
 
         // Stage 1: fingerprints across the episodes of the season.
-        if has_fp && row.kind == ItemKind::Episode && duration_s > 0 {
-            let found =
-                self.fingerprint_stage(&row, &path, file.id, duration_s as u32, &chapter)?;
+        if has_fp && row.kind == ItemKind::Episode {
+            let found = self.fingerprint_stage(&row, &path, file.id, dur_ms, &chapter)?;
             // A search that was stopped, or whose file went away, found nothing out.
-            if self.job_cancel().load(Ordering::SeqCst) || !can_read(&path) {
+            if self.job_cancel().load(Ordering::SeqCst) || !self.can_read(&path) {
                 return Err(EngineError::Io("intro search was cut off".into()));
             }
             // Alone in its season there was nothing to compare with. Version 0 says so, and the
@@ -1134,26 +1273,45 @@ impl Worker {
                     confidence: 80,
                 })
                 .collect();
-            SegmentRepo::replace(
-                &self.store,
-                item_id,
-                SegmentSource::Fingerprint,
-                version,
-                rows,
-            )?;
+            self.keep(item_id, SegmentSource::Fingerprint, version, rows)?;
             if version == RULE_VERSION {
                 self.requeue_lone_episodes(&row)?;
             }
         }
         // Last: this run is what the enqueue pass asks for.
-        SegmentRepo::replace(
-            &self.store,
+        self.keep(
             item_id,
             SegmentSource::Chapter,
             RULE_VERSION,
             to_rows(&chapter, 95),
-        )?;
-        Ok(())
+        )
+    }
+
+    /// Stores what a search found. The same result again writes nothing: every write sends the
+    /// episode to all apps once more.
+    fn keep(
+        &self,
+        item: Id,
+        source: SegmentSource,
+        version: u32,
+        rows: Vec<MediaSegment>,
+    ) -> Result<(), EngineError> {
+        let times = |v: &[MediaSegment]| -> Vec<Part> {
+            let mut t: Vec<Part> = v
+                .iter()
+                .filter(|s| s.source == source)
+                .map(|s| (s.kind, s.start_ms, s.end_ms))
+                .collect();
+            t.sort_unstable();
+            t
+        };
+        if SegmentRepo::rule_version(&self.store, item, source)? == version
+            && version > 0
+            && times(&SegmentRepo::list(&self.store, item)?) == times(&rows)
+        {
+            return Ok(());
+        }
+        SegmentRepo::replace(&self.store, item, source, version, rows)
     }
 
     /// Queues the episodes of this season whose search ran before there was a second episode.
@@ -1171,22 +1329,13 @@ impl Worker {
         Ok(())
     }
 
-    /// The other episodes of the same season that are there.
+    /// The other episodes of the same season that are there, the nearest first.
     fn other_episodes(&self, row: &ItemRow) -> Result<Vec<ItemRow>, EngineError> {
-        use engine_domain::ItemRepo;
-        let Some(parent) = row.parent_id else {
-            return Ok(Vec::new());
-        };
-        let q = ItemQuery {
-            parent: Some(parent),
-            kinds: vec![ItemKind::Episode],
-            limit: 200,
-            ..ItemQuery::default()
-        };
-        Ok(ItemRepo::query(&self.store, &q)?
-            .items
+        let season = self.season_of(row)?;
+        let at = season.iter().position(|e| e.id == row.id).unwrap_or(0);
+        Ok(intros::nearest(season.len(), at)
             .into_iter()
-            .filter(|s| s.id != row.id && s.missing_since.is_none())
+            .map(|i| season[i].clone())
             .collect())
     }
 
@@ -1196,84 +1345,101 @@ impl Worker {
         row: &ItemRow,
         path: &Path,
         file_id: Id,
-        duration_s: u32,
+        duration_ms: i64,
         chapter: &[Part],
     ) -> Result<Option<Vec<Part>>, EngineError> {
         use engine_domain::FileRepo;
-        let sibs = self.other_episodes(row)?;
-        // (item key, file path, file id, duration) of the partners we can read.
-        let mut partners: Vec<(Id, PathBuf, Id, u32)> = Vec::new();
-        for s in &sibs {
-            if partners.len() >= MAX_SIBLINGS {
+        use segments::{NoPrint, Window};
+        let secs = |ms: i64| u32::try_from(ms / 1000).unwrap_or(0);
+        // (file path, file id, duration) of the partners we can read.
+        let mut partners: Vec<(PathBuf, Id, u32)> = Vec::new();
+        for s in self.other_episodes(row)? {
+            if partners.len() >= segments::PARTNERS {
                 break;
             }
             if let Some(f) = s
                 .files
                 .iter()
                 .find(|f| usable(f) && f.missing_since.is_none())
-                && let Ok(p) = self.path_of(f)
                 && let Some(d) =
                     FileRepo::media_info(&self.store, f.id)?.and_then(|i| i.duration_ms)
             {
-                partners.push((s.id, p, f.id, u32::try_from(d / 1000).unwrap_or(0)));
+                match self.path_of(f) {
+                    Ok(p) => partners.push((p, f.id, secs(d))),
+                    // Not "nothing to compare with": the job is tried again.
+                    Err(e @ EngineError::Offline { .. }) => return Err(e),
+                    Err(_) => {}
+                }
             }
         }
         if partners.is_empty() {
             return Ok(None);
         }
         let mut out: Vec<Part> = Vec::new();
-        let have = |k: SegmentKind| chapter.iter().any(|c| c.0 == k);
         // Start windows find the intro, end windows the outro; the window grows only on a miss.
-        for (kind, at_end) in [(SegmentKind::Intro, false), (SegmentKind::Outro, true)] {
-            if have(kind) {
+        for kind in [SegmentKind::Intro, SegmentKind::Outro] {
+            if chapter.iter().any(|c| c.0 == kind) {
                 continue;
             }
-            for (len_start, len_end) in FP_WINDOWS {
-                let len = if at_end { len_end } else { len_start };
-                let window = |dur: u32| -> (u32, u32) {
-                    if at_end {
-                        let l = len.min(dur);
-                        (dur - l, l)
-                    } else {
-                        (0, len.min(dur))
+            for (n, w) in Window::of(kind, secs(duration_ms)).iter().enumerate() {
+                let me = match w.print(|from, len| self.cached_fp(path, file_id, from, len)) {
+                    Ok(fp) => fp,
+                    // No sound to compare.
+                    Err(NoPrint::Unreadable) => break,
+                    // Not "no intro": the job fails and is tried again.
+                    Err(NoPrint::CutOff) if self.try_again(path) => {
+                        return Err(EngineError::Io("intro search was cut off".into()));
                     }
+                    Err(NoPrint::CutOff) => break,
                 };
-                let mut eps: segments::SeasonFps<u8> = Vec::new();
-                let (from, l) = window(duration_s);
-                let Some(me) = self.cached_fp(path, file_id, from, l) else {
-                    break;
-                };
-                eps.push((0, me));
-                let mut offsets = vec![from];
-                for (n, (_, p, fid, d)) in partners.iter().enumerate() {
-                    let (pf, pl) = window(*d);
-                    if let Some(fp) = self.cached_fp(p, *fid, pf, pl) {
-                        eps.push((u8::try_from(n + 1).unwrap_or(u8::MAX), fp));
-                        offsets.push(pf);
+                let (mut others, mut cut) = (Vec::new(), false);
+                for (p, fid, d) in &partners {
+                    let windows = Window::of(kind, *d);
+                    let w = windows[n.min(windows.len() - 1)];
+                    match w.print(|from, len| self.cached_fp(p, *fid, from, len)) {
+                        Ok(fp) => others.push((w, fp)),
+                        Err(NoPrint::Unreadable) => {}
+                        Err(NoPrint::CutOff) => cut |= self.try_again(p),
                     }
                 }
-                if let Some((st, en, _)) = segments::detect_season(&eps).get(&0) {
-                    let base = f64::from(offsets[0]);
-                    out.push((
-                        kind,
-                        ((base + st) * 1000.0) as i64,
-                        ((base + en) * 1000.0) as i64,
-                    ));
+                if let Some((start, end, _)) = segments::detect(kind, (w, &me), &others) {
+                    let (start, end) = segments::to_file_ms(w, (start, end), duration_ms);
+                    out.push((kind, start, end));
                     break;
+                }
+                // The episode that could not be read may be the one with the same opening.
+                if cut {
+                    return Err(EngineError::Io("intro search was cut off".into()));
                 }
             }
         }
         Ok(Some(out))
     }
 
+    /// A print of this file was cut off: is that a reason to try again? A file with a bad place, or
+    /// on a line that is too slow, stays like that, so the last try goes on without it. One that
+    /// was stopped or whose drive went away says nothing about the file.
+    fn try_again(&self, path: &Path) -> bool {
+        !self.last_try.load(Ordering::SeqCst)
+            || self.job_cancel().load(Ordering::SeqCst)
+            || self.stop.load(Ordering::SeqCst)
+            || !self.can_read(path)
+    }
+
     /// A window's fingerprint from `<cache>/fp/` or computed (and kept: ~1 KB per minute). The
     /// name carries the file's size and mtime, so a replaced file never reads an old print, and the
-    /// rule version, so new rules never read a print of the old ones.
-    fn cached_fp(&self, path: &Path, file: Id, from: u32, len: u32) -> Option<Vec<u32>> {
+    /// version of the prints, so a new kind never reads one of the old kind.
+    fn cached_fp(
+        &self,
+        path: &Path,
+        file: Id,
+        from: u32,
+        len: u32,
+    ) -> Result<Vec<u32>, segments::NoPrint> {
         let dir = self.cache.join("fp");
-        let meta = std::fs::metadata(path).ok()?;
+        let meta = std::fs::metadata(path).map_err(|_| segments::NoPrint::CutOff)?;
         let name = dir.join(format!(
-            "{file}-{}-{}-{from}-{len}-r{RULE_VERSION}.bin",
+            "{file}-{}-{}-{from}-{len}-r{PRINT_VERSION}.bin",
             meta.len(),
             mtime_ns(&meta)
         ));
@@ -1282,9 +1448,10 @@ impl Worker {
             && !b.is_empty()
             && b.len().is_multiple_of(4)
         {
-            return Some(segments::parse_raw(&b));
+            return Ok(segments::parse_raw(&b));
         }
         self.wait_unpaused();
+        self.wd.beat_of(self.role);
         let fp = segments::fingerprint(
             &self.ffmpeg,
             self.low_io,
@@ -1296,7 +1463,11 @@ impl Worker {
         )?;
         if std::fs::create_dir_all(&dir).is_ok() {
             let bytes: Vec<u8> = fp.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let tmp = name.with_extension("tmp");
+            // Two workers may make the same print at the same time.
+            let tmp = name.with_extension(match self.role {
+                Role::Intros => "new",
+                Role::Night | Role::Day => "tmp",
+            });
             let whole = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &name));
             if whole.is_err() {
                 let _ = std::fs::remove_file(&tmp);
@@ -1305,7 +1476,7 @@ impl Worker {
             let cap = trickplay::cap_bytes(&dir, used).min(FP_CACHE_MAX);
             trickplay::evict_oldest_files(&dir, cap);
         }
-        Some(fp)
+        Ok(fp)
     }
 }
 
@@ -1320,13 +1491,6 @@ fn usable(f: &FileRow) -> bool {
     f.kind == engine_domain::FileKind::Video
         && f.missing_since.is_none()
         && f.unreadable_since.is_none()
-}
-
-/// The file can be read right now (an unplugged share answers the open or the first read with an
-/// error).
-fn can_read(path: &Path) -> bool {
-    use std::io::Read;
-    std::fs::File::open(path).is_ok_and(|mut f| f.read(&mut [0; 1]).is_ok())
 }
 
 fn video_size(i: &Tier1Info) -> Option<(u32, u32)> {
@@ -1349,8 +1513,8 @@ mod tests {
     use crate::clock::{Clock, FakeClock};
     use engine_db::DbOptions;
     use engine_domain::{
-        Confidence, DirRef, DirRepo, FileKind, FileUpsert, ItemUpsert, LibraryKind, LibraryOptions,
-        LibraryRepo, NewLibrary,
+        Confidence, DirRef, DirRepo, FileKind, FileUpsert, ItemUpsert, JobState, LibraryKind,
+        LibraryOptions, LibraryRepo, NewLibrary,
     };
 
     fn worker(store: Store, cache: PathBuf) -> Worker {
@@ -1381,6 +1545,11 @@ mod tests {
             wd: Watchdog::new(clock),
             job_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             tasks: None,
+            role: Role::Night,
+            drives: Arc::new(Drives::new(ANSWER_WITHIN)),
+            last_try: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            first_pass_delay: Duration::ZERO,
         }
     }
 
@@ -1399,15 +1568,19 @@ mod tests {
             },
         )
         .unwrap();
+        (lib.id, movie_in(store, lib.id, root, name))
+    }
+
+    fn movie_in(store: &Store, lib: Id, root: &Path, name: &str) -> Id {
         let dref = DirRef {
-            library: lib.id,
+            library: lib,
             abs_path: root.to_path_buf(),
         };
         DirRepo::upsert(store, &dref, None, 1, 1, 0, 1).unwrap();
         let ids = engine_domain::ItemRepo::upsert_batch(
             store,
             vec![ItemUpsert {
-                library: lib.id,
+                library: lib,
                 kind: ItemKind::Movie,
                 parent: None,
                 existing: None,
@@ -1438,7 +1611,7 @@ mod tests {
             }],
         )
         .unwrap();
-        (lib.id, ids[0])
+        ids[0]
     }
 
     fn queued(store: &Store, kind: JobKind) -> bool {
@@ -1732,6 +1905,472 @@ mod tests {
         );
         // And that is the end of it: the two do not send each other back to the queue.
         assert!(!queued(&store, JobKind::Segments));
+    }
+
+    /// Values as a sound print holds them; the same `seed` gives the same sound.
+    fn sound(seed: u64, secs: f64) -> Vec<u32> {
+        let mut x = seed.wrapping_mul(6_364_136_223_846_793_005) + 1_442_695_040_888_963_407;
+        (0..(secs / segments::HOP_SECS) as usize)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 16) as u32
+            })
+            .collect()
+    }
+
+    /// A season on the disk whose ffmpeg prints what [`Season::print`] was told. Everything else
+    /// it or its ffprobe is asked for never ends.
+    struct Season {
+        tmp: tempfile::TempDir,
+        store: Store,
+        lib: Id,
+        season: Option<Id>,
+        gate: Arc<Gate>,
+        clock: Arc<FakeClock>,
+    }
+
+    impl Season {
+        /// At 12:00 UTC, which is far from the night window.
+        fn new() -> (Season, Worker) {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join("a")).unwrap();
+            std::fs::create_dir_all(tmp.path().join("prints")).unwrap();
+            let store = Store::open(&tmp.path().join("e.db"), DbOptions::default()).unwrap();
+            let (lib, film) = library_with_movie(&store, &tmp.path().join("a"), "A");
+            // Only the episodes count here.
+            engine_domain::ItemRepo::mark_missing(&store, &[film], 1).unwrap();
+            let clock = Arc::new(FakeClock::new(1_800_000_000 / 86_400 * 86_400 + 12 * 3600));
+            let gate = Gate::new(
+                crate::gate::Window::DEFAULT,
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                Box::new(|_| 0),
+                Arc::new(AtomicBool::new(true)),
+            );
+            gate.set_duty_pct(100);
+            let mut w = worker(store.clone(), tmp.path().join("cache"));
+            w.trickplay = false;
+            w.chapter_images = false;
+            w.gate = Arc::clone(&gate);
+            w.pause = gate.run_flag();
+            w.ffprobe = script(
+                tmp.path(),
+                "ffprobe",
+                r#"case "$*" in *-show_chapters*) echo '{"chapters":[]}';; *) sleep 600;; esac"#,
+            );
+            w.ffmpeg = script(
+                tmp.path(),
+                "ffmpeg",
+                &format!(
+                    r#"case "$*" in
+*-muxers*) echo ' E  chromaprint     Chromaprint'; exit;;
+*chromaprint*) ;;
+*) sleep 600;;
+esac
+while [ $# -gt 0 ]; do
+  case "$1" in -ss) from=$2;; -i) file=${{2##*/}};; esac
+  shift
+done
+[ -e '{0}'/"$file.cut" ] && exit 251
+[ -e '{0}'/hang ] && {{ : > '{0}'/hang.on; exec sleep 600; }}
+exec cat '{0}'/"$file.$from""#,
+                    tmp.path().join("prints").display()
+                ),
+            );
+            let s = Season {
+                tmp,
+                store,
+                lib,
+                season: None,
+                gate,
+                clock,
+            };
+            (s, w)
+        }
+
+        /// The next episode, `n`, whose first four minutes are its own but for `opening`, a sound
+        /// of 40 seconds at `at`.
+        fn add(&mut self, n: u32, opening: u64, at: f64) -> Id {
+            let root = self.tmp.path().join("a");
+            let (season, id) = episode(&self.store, &root, self.lib, self.season, n);
+            self.season = Some(season);
+            let mut p = sound(1000 + u64::from(n), 237.0);
+            let from = (at / segments::HOP_SECS) as usize;
+            let o = sound(opening, 40.0);
+            p[from..from + o.len()].copy_from_slice(&o);
+            let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let name = format!("prints/Show S01E0{n}.mkv.0");
+            std::fs::write(self.tmp.path().join(name), bytes).unwrap();
+            id
+        }
+
+        /// The second the found intro starts at.
+        fn intro(&self, item: Id) -> Option<i64> {
+            let v = SegmentRepo::list(&self.store, item).unwrap();
+            v.iter()
+                .find(|s| s.kind == SegmentKind::Intro)
+                .map(|s| (s.start_ms + 500) / 1000)
+        }
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(40);
+        while !f() {
+            assert!(std::time::Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// How a season stayed without intros for days: in the morning the end of the window stops a
+    /// night job halfway, and the one worker sat in it until the evening. Then the episodes were
+    /// behind the previews of the whole library.
+    #[test]
+    fn a_season_that_comes_by_day_has_its_intros_at_once() {
+        let (mut s, mut w) = Season::new();
+        w.keyframes = true;
+        s.clock.advance(12 * 3600);
+        let old = s.add(1, 7, 20.0);
+        let (stop, wd) = (Arc::clone(&w.stop), w.wd.clone());
+        // The night: it reads the first episode and does not get to the end of it.
+        let threads = w.spawn(None).unwrap();
+        until("the night job runs", || {
+            !wd.working_on("keyframes").is_empty()
+        });
+        s.clock.advance(12 * 3600);
+        assert!(s.gate.tick(), "stopped by the end of the window");
+        let ids = [s.add(2, 7, 60.0), s.add(3, 7, 90.0)];
+        s.gate.note_for_intros(&ids);
+        until("the intros of the new episodes", || {
+            s.intro(ids[0]) == Some(60) && s.intro(ids[1]) == Some(90)
+        });
+        // The one that was alone before has something to be compared with now.
+        until("the intro of the first one", || s.intro(old) == Some(20));
+        // Somebody watches: what comes now has to wait.
+        s.gate.set_playing_source(|_| true);
+        let late = s.add(4, 7, 30.0);
+        s.gate.note_for_intros(&[late]);
+        std::thread::sleep(LOOK_TWICE);
+        assert_eq!(s.intro(late), None);
+        stop.store(true, Ordering::SeqCst);
+        wd.cancel_all();
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
+    const LOOK_TWICE: Duration = Duration::from_secs(11);
+
+    #[test]
+    fn intros_come_before_the_previews_of_the_whole_library() {
+        let (mut s, mut w) = Season::new();
+        w.trickplay = true;
+        w.subtitles = true;
+        s.add(1, 7, 20.0);
+        w.enqueue_pass();
+        let first = s
+            .gate
+            .order(&NIGHT_ORDER)
+            .into_iter()
+            .find(|k| w.step(k, true));
+        assert_eq!(first, Some("segments"));
+    }
+
+    /// A new season watched in one go: the buttons come while the first episode plays, and nothing
+    /// else is searched meanwhile.
+    #[test]
+    fn a_season_that_is_watched_in_one_go_gets_its_intros_meanwhile() {
+        let (mut s, w) = Season::new();
+        s.gate.set_playing_source(|_| true);
+        s.gate.set_converting_source(|| false);
+        s.gate.set_load_source(|| Some(0.1));
+        s.gate.set_disk_source(|| Some(0.0));
+        s.gate.tick();
+        s.clock.advance(61);
+        s.gate.tick();
+        assert!(s.gate.beside_playback());
+        let ids = [s.add(1, 7, 20.0), s.add(2, 7, 60.0), s.add(3, 7, 90.0)];
+        let (stop, wd) = (Arc::clone(&w.stop), w.wd.clone());
+        let (plays, rx) = tokio::sync::broadcast::channel(8);
+        let threads = w.spawn(Some(rx)).unwrap();
+        std::thread::sleep(LOOK_TWICE);
+        assert_eq!(s.intro(ids[0]), None, "somebody watches something else");
+        let start = engine_domain::Event::ActivityLog {
+            text: String::new(),
+            severity: String::new(),
+            kind: "VideoPlayback".into(),
+            overview: None,
+            item: Some(ids[0]),
+            user: None,
+            play: None,
+        };
+        plays.send(start).unwrap();
+        until("the intros of the season", || {
+            ids.map(|id| s.intro(id)) == [Some(20), Some(60), Some(90)]
+        });
+        stop.store(true, Ordering::SeqCst);
+        wd.cancel_all();
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
+
+    /// "No intro" was kept for good when the disk gave up on the episode it was compared with.
+    #[test]
+    fn a_comparison_that_was_cut_off_is_no_result() {
+        let (mut s, w) = Season::new();
+        let ids = [s.add(1, 7, 20.0), s.add(2, 7, 60.0)];
+        let cut = s.tmp.path().join("prints/Show S01E02.mkv.cut");
+        std::fs::write(&cut, b"").unwrap();
+        assert!(w.segments_job(ids[0], true).is_err());
+        let version = SegmentRepo::rule_version(&s.store, ids[0], SegmentSource::Chapter);
+        assert_eq!(version.unwrap(), 0, "it is searched again");
+        std::fs::remove_file(&cut).unwrap();
+        w.segments_job(ids[0], true).unwrap();
+        assert_eq!(s.intro(ids[0]), Some(20));
+    }
+
+    /// A bad place in one file: its neighbours lost the intro they had, and all of them were searched
+    /// again every day.
+    #[test]
+    fn the_last_try_keeps_what_was_found_without_the_file_that_can_not_be_read() {
+        let (mut s, w) = Season::new();
+        let ids = [(1, 7, 20.0), (2, 7, 60.0), (3, 7, 90.0), (4, 8, 30.0)];
+        let ids = ids.map(|(n, opening, at)| s.add(n, opening, at));
+        std::fs::write(s.tmp.path().join("prints/Show S01E02.mkv.cut"), b"").unwrap();
+        // The second is the bad one; the fourth has nothing in common with those that can be read.
+        let ends = [(Some(20), 1), (None, 5), (Some(90), 1), (None, 5)];
+        for (id, (intro, tries)) in ids.into_iter().zip(ends) {
+            let spec = JobSpec::new(JobKind::Segments, id.to_string());
+            JobRepo::enqueue(&s.store, spec, 1).unwrap();
+            let version = || SegmentRepo::rule_version(&s.store, id, SegmentSource::Chapter);
+            for _ in 0..tries {
+                assert_eq!(version().unwrap(), 0, "not done yet");
+                assert!(w.step("segments", true));
+            }
+            assert_eq!(version().unwrap(), RULE_VERSION);
+            assert_eq!(s.intro(id), intro);
+        }
+    }
+
+    /// Every title of a drive that hung used up its attempts within seconds and was then left alone
+    /// for a day.
+    #[test]
+    fn a_drive_that_hangs_uses_up_no_attempts() {
+        let (mut s, mut w) = Season::new();
+        let id = s.add(1, 7, 20.0);
+        let (_wake, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        w.drives = Arc::new(
+            Drives::new(Duration::from_millis(100)).with_first_look(move |_| {
+                let _ = wait.lock().unwrap().recv();
+            }),
+        );
+        let spec = JobSpec::new(JobKind::Segments, id.to_string());
+        let job = JobRepo::enqueue(&s.store, spec, 1).unwrap();
+        for _ in 0..8 {
+            assert!(!w.step("segments", true), "the worker rests");
+        }
+        let job = JobRepo::get(&s.store, job).unwrap().unwrap();
+        assert_eq!((job.state, job.attempts), (JobState::Queued, 0));
+        assert!(job.spec.not_before.is_some_and(|t| t > now_ms()));
+    }
+
+    /// A new rule for the intros went through the whole library before anything else had its turn.
+    #[test]
+    fn at_night_the_intro_search_and_the_rest_take_turns() {
+        let (s, w) = Season::new();
+        let jobs = [JobKind::Segments, JobKind::Trickplay].map(|kind| {
+            // Titles that are gone: each attempt is counted and over at once.
+            let spec = JobSpec::new(kind, engine_db::ids::new_id().to_string());
+            JobRepo::enqueue(&s.store, spec, 1).unwrap()
+        });
+        let mut searched = false;
+        for _ in 0..4 {
+            assert!(w.next_work(true, &mut searched));
+        }
+        let tries = jobs.map(|j| JobRepo::get(&s.store, j).unwrap().unwrap().attempts);
+        assert_eq!(tries, [2, 2]);
+    }
+
+    /// The watchdog ended one search, and with it everything that had come that day was forgotten.
+    #[test]
+    fn a_search_that_the_watchdog_ends_leaves_the_others_on_the_list() {
+        let (mut s, mut w) = Season::new();
+        w.wd = Watchdog::new(Arc::clone(&s.clock) as Arc<dyn Clock>);
+        let ids = [s.add(1, 7, 20.0), s.add(2, 7, 60.0), s.add(3, 7, 90.0)];
+        let hang = s.tmp.path().join("prints/hang");
+        std::fs::write(&hang, b"").unwrap();
+        let (stop, wd) = (Arc::clone(&w.stop), w.wd.clone());
+        let threads = w.spawn(None).unwrap();
+        s.gate.note_for_intros(&ids);
+        until("the first search hangs", || {
+            s.tmp.path().join("prints/hang.on").exists()
+        });
+        std::fs::remove_file(&hang).unwrap();
+        s.clock.advance(INTRO_SILENCE_SECS + 1);
+        assert_eq!(wd.check().len(), 1);
+        until("the others", || {
+            ids.iter().filter(|id| s.intro(**id).is_some()).count() >= 2
+        });
+        stop.store(true, Ordering::SeqCst);
+        wd.cancel_all();
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
+
+    /// The open of a file on a dead disk never came back, and the worker with it.
+    #[test]
+    fn a_job_on_a_drive_that_hangs_comes_back() {
+        let (mut s, mut w) = Season::new();
+        let id = s.add(1, 7, 20.0);
+        let (wake, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        w.drives = Arc::new(
+            Drives::new(Duration::from_millis(100)).with_first_look(move |_| {
+                let _ = wait.lock().unwrap().recv();
+            }),
+        );
+        let r = w.segments_job(id, true);
+        assert!(matches!(r, Err(EngineError::Offline { .. })), "{r:?}");
+        // It answers again.
+        drop(wake);
+        until("the search", || w.segments_job(id, true).is_ok());
+    }
+
+    /// The limit held only for what waited at one moment, so a library of thousands went through by
+    /// day, a handful after the other.
+    #[test]
+    fn a_new_library_is_left_to_the_night() {
+        let (mut s, w) = Season::new();
+        let few: Vec<Id> = (1..=3).map(|n| s.add(n, 7, 20.0)).collect();
+        let mut came = intros::Arrivals::default();
+        let mut todo = std::collections::VecDeque::new();
+        w.arrived(&few, true, &mut came, &mut todo);
+        assert_eq!(todo.len(), 3);
+        let root = s.tmp.path().join("a");
+        let mut many = Vec::new();
+        for n in 0..=crate::gate::DAY_MAX {
+            many.push(movie_in(&s.store, s.lib, &root, &format!("Film {n}")));
+        }
+        for one in many.chunks(7) {
+            w.arrived(one, true, &mut came, &mut todo);
+        }
+        assert_eq!(todo.len(), 0, "the night has all of them");
+        s.clock.advance(24 * 3600);
+        w.arrived(&few, true, &mut came, &mut todo);
+        assert_eq!(todo.len(), 3, "the next day");
+    }
+
+    /// The same for the rest of what a new title gets: the night job stands where the morning left
+    /// it, the new title goes past it, and in the evening the old job goes on without a new start.
+    #[test]
+    fn a_new_title_goes_past_a_night_job_that_waits_for_the_evening() {
+        let (mut s, mut w) = Season::new();
+        (w.keyframes, w.segments) = (true, false);
+        let log = s.tmp.path().join("started");
+        w.ffprobe = script(
+            s.tmp.path(),
+            "ffprobe-log",
+            &format!(
+                r#"for f; do :; done; echo "${{f##*/}}" >> '{}'
+case "$f" in *E01*) exec sleep 600;; esac; exit 1"#,
+                log.display()
+            ),
+        );
+        let started = |n: u32| {
+            let all = std::fs::read_to_string(&log).unwrap_or_default();
+            all.lines()
+                .filter(|l| l.contains(&format!("E0{n}")))
+                .count()
+        };
+        s.clock.advance(12 * 3600);
+        s.add(1, 7, 20.0);
+        let (stop, wd) = (Arc::clone(&w.stop), w.wd.clone());
+        let threads = w.spawn(None).unwrap();
+        until("the night job runs", || started(1) == 1);
+        let night = wd.working_on("keyframes");
+        s.clock.advance(12 * 3600);
+        assert!(s.gate.tick(), "stopped by the end of the window");
+        let new = s.add(2, 7, 20.0);
+        s.gate.note_added(&[new]);
+        until("the work on the new title", || started(2) > 0);
+        until("its end", || wd.working_on("keyframes") == night);
+        assert!(s.gate.run_flag().load(Ordering::SeqCst), "still halfway");
+        s.clock.advance(12 * 3600);
+        s.gate.tick();
+        assert!(!s.gate.run_flag().load(Ordering::SeqCst), "goes on");
+        assert_eq!((wd.working_on("keyframes"), started(1)), (night, 1));
+        stop.store(true, Ordering::SeqCst);
+        wd.cancel_all();
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
+
+    /// Two openings in one season: the first episodes say nothing about the last ones.
+    #[test]
+    fn an_opening_that_changes_in_the_middle_of_a_season_is_found() {
+        let (mut s, w) = Season::new();
+        let ids: Vec<Id> = (1..=9)
+            .map(|n| s.add(n, if n < 5 { 7 } else { 8 }, 10.0 * f64::from(n)))
+            .collect();
+        for (n, id) in (1..).zip(&ids) {
+            w.segments_job(*id, true).unwrap();
+            assert_eq!(s.intro(*id), Some(10 * n), "episode {n}");
+        }
+    }
+
+    #[test]
+    fn a_print_that_was_cut_off_is_not_no_intro() {
+        let (mut s, mut w) = Season::new();
+        let (_, two) = (s.add(1, 7, 20.0), s.add(2, 7, 60.0));
+        let good = std::mem::replace(
+            &mut w.ffmpeg,
+            // What ffmpeg ends with when the disk answers with an error.
+            script(s.tmp.path(), "ffmpeg-eio", "exit 251"),
+        );
+        assert!(w.segments_job(two, true).is_err());
+        assert_eq!(run_of(&s.store, two, SegmentSource::Chapter), 0);
+        w.ffmpeg = good;
+        w.segments_job(two, true).unwrap();
+        assert_eq!(s.intro(two), Some(60));
+    }
+
+    #[test]
+    fn a_later_episode_makes_the_neighbours_searched_again_and_nothing_else() {
+        let (mut s, w) = Season::new();
+        let ids: Vec<Id> = (1..=8).map(|n| s.add(n, 7, 20.0)).collect();
+        assert_eq!(w.wanted(&ids, true, false), ids);
+        for id in &ids {
+            w.segments_job(*id, true).unwrap();
+        }
+        assert!(w.wanted(&ids, true, false).is_empty(), "nothing is new");
+        assert!(w.wanted(&ids, true, true).is_empty());
+        let ninth = s.add(9, 7, 20.0);
+        let again = w.wanted(&[ninth], true, false);
+        // The nearest four of an episode in the middle are the two on each side of it.
+        assert_eq!(again, [ids[6], ids[7], ninth]);
+        // The same result once more is not sent to the apps again.
+        let rev = |id| {
+            engine_domain::ItemRepo::by_id(&s.store, id)
+                .unwrap()
+                .unwrap()
+                .rev
+        };
+        let before = rev(ids[7]);
+        w.segments_job(ids[7], true).unwrap();
+        assert_eq!(rev(ids[7]), before);
+    }
+
+    #[test]
+    fn the_season_somebody_watches_is_next_from_that_episode_on() {
+        let (mut s, w) = Season::new();
+        let ids: Vec<Id> = (1..=4).map(|n| s.add(n, 7, 20.0)).collect();
+        assert_eq!(
+            w.wanted(&[ids[2]], true, true),
+            [ids[2], ids[3], ids[0], ids[1]]
+        );
     }
 
     fn first_file(store: &Store, item: Id) -> FileRow {

@@ -6,6 +6,7 @@
 //! mode with the rules of Jellyfin's `MediaStreamSelector`.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine_domain::{Id, ItemKind, ItemRow, Result, StreamKind, StreamRow};
@@ -36,7 +37,12 @@ enum SubtitleMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SubtitleMemory {
     Off,
-    Track { language: String, forced: bool },
+    Track {
+        language: String,
+        forced: bool,
+        /// For the deaf; `None`: remembered before this was kept.
+        hearing_impaired: Option<bool>,
+    },
 }
 
 /// What a person wants to hear and read, for one title.
@@ -123,6 +129,7 @@ impl TrackWish {
                         SubtitleMemory::Track {
                             language: l,
                             forced: memory.and_then(|m| m.get("f")?.as_bool()).unwrap_or(false),
+                            hearing_impaired: memory.and_then(|m| m.get("h")?.as_bool()),
                         }
                     }
                 }),
@@ -169,12 +176,18 @@ impl TrackWish {
         }
         match &self.subtitle_memory {
             Some(SubtitleMemory::Off) => return None,
-            Some(SubtitleMemory::Track { language, forced }) => {
+            Some(SubtitleMemory::Track {
+                language,
+                forced,
+                hearing_impaired,
+            }) => {
                 let own = |s: &&StreamRow| speaks(s, language);
+                let same_kind = |s: &&StreamRow| own(s) && s.is_forced == *forced;
                 if let Some(s) = tracks
                     .iter()
-                    .filter(own)
-                    .find(|s| s.is_forced == *forced)
+                    .filter(same_kind)
+                    .find(|s| hearing_impaired.is_none_or(|h| h == s.is_hi))
+                    .or_else(|| tracks.iter().find(same_kind))
                     .or_else(|| tracks.iter().find(own))
                 {
                     return Some(s.idx);
@@ -321,7 +334,7 @@ impl SourceView {
     }
 }
 
-/// The entry of `title` in the person's memory: `{"t": id, "a": language, "s": language, "f": forced}`.
+/// The entry of `title` in the person's memory: `{"t": id, "a": language, "s": language, "f": forced, "h": for the deaf}`.
 fn memory_of(config: &Value, title: Id) -> Option<&Value> {
     let id = title.to_string();
     config
@@ -351,6 +364,17 @@ impl Core {
     /// Tells the sources of `row` what this person wants to hear and read. Films and episodes
     /// only: a song has one track.
     pub(crate) fn add_wish(&self, s: &Session, row: &ItemRow, to: &mut [SourceView]) -> Result<()> {
+        self.add_wish_in(s, row, to, &mut HashMap::new())
+    }
+
+    /// [`Core::add_wish`] for a list: `titles` keeps the series of a season that was looked up.
+    pub(crate) fn add_wish_in(
+        &self,
+        s: &Session,
+        row: &ItemRow,
+        to: &mut [SourceView],
+        titles: &mut HashMap<Id, Id>,
+    ) -> Result<()> {
         if to.is_empty()
             || !matches!(
                 row.kind,
@@ -359,7 +383,15 @@ impl Core {
         {
             return Ok(());
         }
-        let title = self.memory_title(row)?;
+        let season = row.parent_id.filter(|_| row.kind == ItemKind::Episode);
+        let title = match season.and_then(|p| titles.get(&p)) {
+            Some(t) => *t,
+            None => {
+                let t = self.memory_title(row)?;
+                titles.extend(season.map(|p| (p, t)));
+                t
+            }
+        };
         let wish = Arc::new(TrackWish::from_config(&s.user.config, title));
         for v in to {
             v.wish = Some(Arc::clone(&wish));
@@ -418,11 +450,13 @@ impl Core {
                     if !undefined(n.language.as_deref())
                         && b.is_none_or(|b| {
                             b.is_forced != n.is_forced
+                                || b.is_hi != n.is_hi
                                 || !speaks(b, n.language.as_deref().unwrap_or(""))
                         }) =>
                 {
                     set.push(("s", json!(n.language)));
                     set.push(("f", json!(n.is_forced)));
+                    set.push(("h", json!(n.is_hi)));
                 }
                 _ => {}
             }

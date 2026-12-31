@@ -9,6 +9,7 @@
   import { songCount } from '#lib/music-library-rules';
   import { clock, releaseType } from '#lib/music-rules';
   import { known, openRequest, outArtist, requestOf, standing } from '#lib/outside-music';
+  import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { loading, settle, type Load } from '#lib/state/load';
   import { musicFlag } from '#lib/state/music.svelte';
@@ -71,9 +72,13 @@
         // It is here: the page in the library takes over.
         if (r.state === 'available') return void look();
         took(newer(row, r));
+      },
+      gone: (was) => {
+        if (row?.id === was || (view.kind === 'ready' && view.data.request?.id === was)) took(null);
       }
     })).stop;
   });
+  $effect(() => void (frame.title = name));
   stands(() => ({ kind: 'plain' }));
   function took(r: MusicRequest | null) {
     changes++;

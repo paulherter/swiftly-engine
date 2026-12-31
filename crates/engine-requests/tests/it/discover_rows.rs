@@ -976,7 +976,8 @@ async fn the_ready_lists_are_kept_like_the_rows_and_survive_a_failing_tmdb() {
         *r.now.lock().unwrap() += 120_000;
         *r.mock.fail.lock().unwrap() = true;
         assert_eq!(list().await.unwrap(), [10, 20], "{name}: the last list");
-        assert_eq!(r.mock.asked(name), 2, "{name}");
+        until(|| r.mock.asked(name) == 2).await;
+        until(|| r.svc.tmdb_inflight() == 0).await;
         *r.mock.fail.lock().unwrap() = false;
         // Another language is another list.
         "en".clone_into(&mut r.mock.language.lock().unwrap());
@@ -984,6 +985,22 @@ async fn the_ready_lists_are_kept_like_the_rows_and_survive_a_failing_tmdb() {
         assert_eq!(r.mock.asked(name), 3, "{name}");
         r.mock.language.lock().unwrap().clear();
     }
+}
+
+#[tokio::test]
+async fn nobody_waits_for_a_ready_list_that_was_there_before() {
+    let r = rig_with(Mock {
+        delay_ms: 60,
+        films: Arc::new(Mutex::new(vec![10])),
+        ..Mock::default()
+    });
+    let list = || ready_list(&r.svc, &r.admin, 0);
+    assert_eq!(list().await.unwrap(), [10]);
+    *r.mock.films.lock().unwrap() = vec![30];
+    *r.now.lock().unwrap() += 360_000;
+    assert_eq!(list().await.unwrap(), [10], "the last one, at once");
+    until(|| r.mock.asked("trending") == 2 && r.svc.tmdb_inflight() == 0).await;
+    assert_eq!(list().await.unwrap(), [30], "renewed behind the answer");
 }
 
 #[tokio::test]

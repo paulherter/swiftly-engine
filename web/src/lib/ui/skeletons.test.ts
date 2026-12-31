@@ -30,8 +30,8 @@ describe('skeletons', () => {
       }
       // The music pages with a head leave it to their shared frame, which draws the head and its rows while it waits.
       if (/<Page\b/.test(s)) {
-        expect(readFileSync('src/lib/ui/music/Page.svelte', 'utf8')).toMatch(/kind === 'loading'\}<Detail wait/);
-        expect(readFileSync('src/lib/ui/music/Detail.svelte', 'utf8')).toMatch(/#if wait\}[\s\S]*s-sk/);
+        expect(readFileSync('src/lib/ui/music/Page.svelte', 'utf8')).toMatch(/kind === 'loading'\}\{#if artist\}<ArtistDetail wait \/>\{:else\}<Detail wait \/>\{\/if\}/);
+        for (const frame of ['ArtistDetail', 'Detail']) expect(readFileSync(`src/lib/ui/music/${frame}.svelte`, 'utf8')).toMatch(/#if wait\}[\s\S]*s-sk/);
         continue;
       }
       expect(s, `${f} needs <StateView> with {#snippet skeleton()}`).toMatch(/#snippet skeleton\(\)/);

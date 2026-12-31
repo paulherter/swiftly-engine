@@ -57,6 +57,9 @@ pub struct AddAlbum {
     pub root_folder: String,
     /// See [`Settle::asked`].
     pub asked: Vec<String>,
+    /// We told Lidarr to add it before and heard no answer, and whether its artist was to come along: when it is there
+    /// now, we brought it.
+    pub begun: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +71,8 @@ pub struct AddArtist {
     pub root_folder: String,
     pub monitor: String,
     pub monitor_new_items: String,
+    /// As in [`AddAlbum`].
+    pub begun: bool,
 }
 
 /// What Lidarr did with an album request.
@@ -100,11 +105,42 @@ pub struct ArtistOn {
     /// What it did with new albums, when we changed that.
     #[serde(default)]
     pub new_items: Option<String>,
+    /// It came in with the request.
+    #[serde(default)]
+    pub brought: bool,
+}
+
+impl ArtistOn {
+    pub fn brought() -> Self {
+        ArtistOn {
+            brought: true,
+            ..ArtistOn::default()
+        }
+    }
+
+    /// The artist we switched on is off again, and stands as in `now`. A refresh that runs over it writes back all it read
+    /// before; who switches it off by hand leaves what we changed with it, and an artist we brought was never off before.
+    fn by_hand(&self, now: &ArtistOn) -> bool {
+        self.brought || (self.new_items.is_some() && now.new_items.is_none())
+    }
+}
+
+/// Where an [`Opening`] stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Step {
+    /// It is switched on now.
+    #[default]
+    On,
+    /// It is told to Lidarr now, which has no number for it yet. The answer may get lost.
+    Coming { artist_too: bool },
+    /// Lidarr did not take it.
+    Refused,
 }
 
 /// What we are about to switch on in Lidarr.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Opening {
+    pub step: Step,
     /// Lidarr's id of the artist.
     pub artist: i64,
     /// The album of an album request; 0 for a whole artist.
@@ -128,13 +164,15 @@ pub struct Settle {
     /// An album of an older version: when it was asked for (Unix ms). Only an artist Lidarr has since then came with it;
     /// one from before was switched off by the owner and stays off. `None`: it did not come with it for sure.
     pub since: Option<i64>,
+    /// How the artist stood before a request switched it on; `None`: none did, it was on.
+    pub was: Option<ArtistOn>,
     /// The MusicBrainz ids somebody asked for here. An artist that is off stays off while Lidarr has another album of it
     /// marked as watched: with the artist on, that one would be fetched too.
     pub asked: Vec<String>,
 }
 
-/// Told before anything is switched on. `false`: it could not be written down, then nothing is.
-/// A new artist and album are told right after they came in, there is no number before.
+/// Told before anything is switched on or added. `false`: it could not be written down, then nothing is.
+/// A new artist and album are told once more right after they came in, there is no number before.
 pub type Opens = std::sync::Arc<dyn Fn(&Opening) -> bool + Send + Sync>;
 
 /// An artist request that nobody wants any more.
@@ -216,6 +254,14 @@ pub trait LidarrApi: Send + Sync {
     /// `None`: Lidarr does not have it.
     fn album_progress(&self, mbid: &str) -> Fut<'_, Option<LidarrProgress>>;
     fn artist_progress(&self, mbid: &str) -> Fut<'_, Option<LidarrProgress>>;
+    /// Lidarr's numbers of an album (0 for a whole artist) and its artist; `None`: Lidarr does not have it.
+    fn numbers(&self, _mbid: &str, _whole: bool) -> Fut<'_, Option<(i64, i64)>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The wide picture Lidarr keeps of an artist it has. `None`: it does not have the artist, or no such picture.
+    fn artist_wide(&self, _mbid: &str) -> Fut<'_, Option<Vec<u8>>> {
+        Box::pin(async { Ok(None) })
+    }
     /// The paths of an album's files, as Lidarr sees them.
     fn album_files(&self, album: i64) -> Fut<'_, Vec<String>>;
     /// Everything in Lidarr's queue that belongs to an artist or album.
@@ -225,6 +271,11 @@ pub trait LidarrApi: Send + Sync {
     /// Is an album without a download no reason to worry? It has files, or it is not out on
     /// `today` (`2026-12-30`).
     fn not_stuck(&self, _album: i64, _today: &str) -> Fut<'_, bool> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Searches once more for an album that is watched already; its number must still carry the MusicBrainz id. Answers the
+    /// id of the search.
+    fn search_album(&self, _album: i64, _mbid: &str) -> Fut<'_, Option<i64>> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
     /// Artists and albums by free text, from the catalogue Lidarr itself looks in. Changes nothing.
@@ -406,6 +457,80 @@ impl<T: HttpTransport> LidarrClient<T> {
         Ok(made.get("id").and_then(Value::as_i64))
     }
 
+    /// Adds something new. It is written down first, so that a lost answer does not make it somebody else's.
+    async fn bring_in(
+        &self,
+        path: &str,
+        body: &Value,
+        opens: &Opens,
+        artist_too: bool,
+        begun: bool,
+    ) -> Result<Value, ArrError> {
+        let say = |step| {
+            opens(&Opening {
+                step,
+                ..Opening::default()
+            })
+        };
+        if !say(Step::Coming { artist_too }) {
+            return Err(ArrError::Network("It could not be written down.".into()));
+        }
+        match self.h.call(Method::Post, path, &[], Some(body)).await {
+            // It takes what we told it before just now.
+            Err(ArrError::Http(400, m)) if begun && m.contains("already been added") => Err(busy()),
+            Err(e) => {
+                if matches!(
+                    e,
+                    ArrError::Http(400..=499, _)
+                        | ArrError::Unauthorized
+                        | ArrError::NotFound
+                        | ArrError::Redirected
+                ) {
+                    say(Step::Refused);
+                }
+                Err(e)
+            }
+            made => made,
+        }
+    }
+
+    async fn do_numbers(&self, mbid: String, whole: bool) -> Result<Option<(i64, i64)>, ArrError> {
+        Self::check(&mbid)?;
+        let (path, query, field) = if whole {
+            ("/artist", "mbId", "foreignArtistId")
+        } else {
+            ("/album", "foreignAlbumId", "foreignAlbumId")
+        };
+        let v = self.h.get(path, &[(query, &mbid)]).await?;
+        let mut rows = v.as_array().ok_or(ArrError::Parse)?.iter();
+        let row = rows.find(|a| s(a, field).is_some_and(|f| f.eq_ignore_ascii_case(&mbid)));
+        let number = |k: &str| row?.get(k)?.as_i64();
+        Ok(if whole {
+            number("id").map(|artist| (0, artist))
+        } else {
+            number("id").zip(number("artistId"))
+        })
+    }
+
+    /// Only from Lidarr's own folder: the addresses it names for its pictures lead to other hosts and are not followed.
+    async fn do_artist_wide(&self, mbid: String) -> Result<Option<Vec<u8>>, ArrError> {
+        // An artist Lidarr only knows from its catalogue has the number 0.
+        let Some((_, artist)) = self
+            .do_numbers(mbid, true)
+            .await?
+            .filter(|(_, artist)| *artist > 0)
+        else {
+            return Ok(None);
+        };
+        for kind in ["fanart", "banner"] {
+            let path = format!("/mediacover/artist/{artist}/{kind}.jpg");
+            if let Some(b) = self.h.file(&path).await? {
+                return Ok(Some(b));
+            }
+        }
+        Ok(None)
+    }
+
     async fn do_own_grabs(&self, album: i64, search: i64) -> Result<Option<Vec<String>>, ArrError> {
         let cmd = match self.h.get(&format!("/command/{search}"), &[]).await {
             Ok(c) => c,
@@ -542,9 +667,11 @@ impl<T: HttpTransport> LidarrClient<T> {
         let number = |v: Option<&Value>| v.and_then(Value::as_i64).filter(|i| *i > 0);
         let have = number(album.get("id"));
         let watched = album.get("monitored").and_then(Value::as_bool) == Some(true);
-        let switched_on = have.is_none() || !watched;
         // Lidarr puts its own artist into the answer when it has it.
         let known = number(album.get("artist").and_then(|x| x.get("id")));
+        // There already, but by a call of ours whose answer got lost.
+        let switched_on = have.is_none() || !watched || a.begun.is_some();
+        let brought = a.begun == Some(true) || (have.is_none() && known.is_none());
         let (id, artist) = if let Some(id) = have {
             (id, known.or_else(|| number(album.get("artistId"))))
         } else {
@@ -569,16 +696,14 @@ impl<T: HttpTransport> LidarrClient<T> {
                 "monitor": "existing", "albumsToMonitor": [own], "searchForMissingAlbums": false
             });
             let made = self
-                .h
-                .call(Method::Post, "/album", &[], Some(&album))
+                .bring_in("/album", &album, &opens, brought, a.begun.is_some())
                 .await?;
             let id = number(made.get("id")).ok_or(ArrError::Parse)?;
             (id, known.or_else(|| number(made.get("artistId"))))
         };
-        let brought = have.is_none() && known.is_none();
         if let Some(artist) = artist {
             let artist_on = if brought {
-                Some(ArtistOn::default())
+                Some(ArtistOn::brought())
             } else {
                 let mut on = self.artist_if_off(artist, &a.asked).await?;
                 if let Some(on) = on.as_mut().filter(|_| switched_on) {
@@ -590,6 +715,7 @@ impl<T: HttpTransport> LidarrClient<T> {
             self.open(
                 &opens,
                 &Opening {
+                    step: Step::On,
                     artist,
                     album: id,
                     albums,
@@ -661,6 +787,7 @@ impl<T: HttpTransport> LidarrClient<T> {
         Ok(Some(ArtistOn {
             before: ids(&watched),
             new_items: s(&v, "monitorNewItems").filter(|n| n != "none"),
+            brought: false,
         }))
     }
 
@@ -731,6 +858,15 @@ impl<T: HttpTransport> LidarrClient<T> {
             return Ok(true);
         }
         o.artist_on = self.artist_if_off(artist, &a.asked).await?;
+        // Nobody but the owner switches off what was on before us.
+        let by_hand = |now: &ArtistOn| match &a.was {
+            Some(was) => was.by_hand(now),
+            None => a.artist.is_some(),
+        };
+        if o.artist_on.as_ref().is_some_and(by_hand) {
+            // The owner switched it off while we waited for somebody's refresh to end.
+            return Ok(true);
+        }
         if let Some(on) = &mut o.artist_on {
             on.before.retain(|i| !a.albums.contains(i));
             on.new_items = on.new_items.take().filter(|_| a.album != 0);
@@ -871,7 +1007,11 @@ impl<T: HttpTransport> LidarrClient<T> {
         let cmds = self.h.get("/command", &[]).await?;
         let busy = cmds.as_array().is_some_and(|l| {
             l.iter().any(|c| {
-                s(c, "name").is_some_and(|n| n == "RefreshArtist" || n.ends_with("Search"))
+                // The folder scan after an add switches the ordered albums on once more.
+                let works = |n: String| {
+                    n == "RefreshArtist" || n == "RescanFolders" || n.ends_with("Search")
+                };
+                s(c, "name").is_some_and(works)
                     && s(c, "status").is_some_and(|t| t == "queued" || t == "started")
             })
         });
@@ -987,6 +1127,10 @@ impl<T: HttpTransport> LidarrClient<T> {
             .cloned()
             .ok_or_else(|| ArrError::Invalid("Lidarr does not know this artist.".into()))?;
         if let Some(id) = known.get("id").and_then(Value::as_i64).filter(|i| *i > 0) {
+            // By a call of ours whose answer got lost: all of it is ours, and Lidarr searches by itself.
+            if a.begun {
+                return Ok(ArtistSent { id, albums: None });
+            }
             let mut on = Vec::new();
             if wants_albums(&a.monitor) {
                 // An album request brings its artist in with every other album switched off.
@@ -997,11 +1141,13 @@ impl<T: HttpTransport> LidarrClient<T> {
                     Some(ArtistOn {
                         before: self.albums_of(id, true).await?,
                         new_items: None,
+                        brought: false,
                     })
                 } else {
                     None
                 };
                 let o = Opening {
+                    step: Step::On,
                     artist: id,
                     album: 0,
                     albums: on.clone(),
@@ -1043,8 +1189,7 @@ impl<T: HttpTransport> LidarrClient<T> {
             "addOptions": {"monitor": a.monitor, "searchForMissingAlbums": true},
         });
         let made = self
-            .h
-            .call(Method::Post, "/artist", &[], Some(&body))
+            .bring_in("/artist", &body, &opens, true, a.begun)
             .await?;
         made.get("id")
             .and_then(Value::as_i64)
@@ -1120,11 +1265,28 @@ impl<T: HttpTransport + 'static> LidarrApi for LidarrClient<T> {
             Ok(v.as_array().and_then(|l| l.first()).and_then(progress_of))
         })
     }
+    fn numbers(&self, mbid: &str, whole: bool) -> Fut<'_, Option<(i64, i64)>> {
+        Box::pin(self.do_numbers(mbid.to_owned(), whole))
+    }
+    fn artist_wide(&self, mbid: &str) -> Fut<'_, Option<Vec<u8>>> {
+        Box::pin(self.do_artist_wide(mbid.to_owned()))
+    }
     fn queued(&self) -> Fut<'_, Vec<Queued>> {
         Box::pin(self.do_queued())
     }
     fn not_stuck(&self, album: i64, today: &str) -> Fut<'_, bool> {
         Box::pin(self.do_not_stuck(album, today.to_owned()))
+    }
+    fn search_album(&self, album: i64, mbid: &str) -> Fut<'_, Option<i64>> {
+        let mbid = mbid.to_owned();
+        Box::pin(async move {
+            let v = self.h.get(&format!("/album/{album}"), &[]).await?;
+            if !s(&v, "foreignAlbumId").is_some_and(|f| f.eq_ignore_ascii_case(&mbid)) {
+                return Err(ArrError::NotFound);
+            }
+            self.command(json!({"name": "AlbumSearch", "albumIds": [album]}))
+                .await
+        })
     }
     fn album_files(&self, album: i64) -> Fut<'_, Vec<String>> {
         Box::pin(async move {

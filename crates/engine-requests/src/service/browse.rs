@@ -386,7 +386,10 @@ impl Requests {
         let v = self
             .browse_raw(a, &format!("{}/{id}/{what}", kind.as_str()), &[])
             .await?;
-        self.marked(a, cards_of(v.get("results"), Some(kind), LIST_MAX))
+        let blocked = self.blocked_titles()?;
+        let mut cards = cards_of(v.get("results"), Some(kind), LIST_MAX);
+        cards.retain(|c| !blocked.contains(&(c.kind, c.tmdb_id)));
+        self.marked(a, cards)
     }
 }
 

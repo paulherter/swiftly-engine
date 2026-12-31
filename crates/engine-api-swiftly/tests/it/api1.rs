@@ -554,6 +554,42 @@ async fn e7_error_table_equals_describe() {
             code: "server_id_locked",
             message: "m".into(),
         },
+        EngineError::Conflict {
+            code: "plugin_invalid",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_too_new",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_unreachable",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_expired",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_incomplete",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_no_list",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_changed",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_other_source",
+            message: "m".into(),
+        },
+        EngineError::Conflict {
+            code: "plugin_no_address",
+            message: "m".into(),
+        },
         engine_domain::missing::missing_changed(),
         engine_domain::missing::scan_running(),
     ];

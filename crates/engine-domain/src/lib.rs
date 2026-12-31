@@ -64,6 +64,7 @@ pub mod repo;
 pub mod roots;
 pub mod scan;
 mod scrobble;
+pub mod search_text;
 mod segment;
 pub mod sync;
 pub mod upsert;
@@ -92,15 +93,17 @@ pub use model::{
 pub use ports::{EventSink, HeaderProbe, JobSink, ProbeBudget, ProbeError};
 pub use repo::{
     ApiKeyRepo, CueSlice, CueTrack, DeviceRepo, DirRepo, FileRepo, ImageRepo, ItemRepo, JobRepo,
-    LibraryRepo, PlayEventRepo, ProviderRefRepo, SettingRepo, TreePlaylist, TreePlaylistRow,
-    UserItemDataRepo, UserRepo,
+    LibraryRepo, PlayEventRepo, ProviderRefRepo, READ_BY_OLDER_RULES, SettingRepo, TreePlaylist,
+    TreePlaylistRow, UserItemDataRepo, UserRepo,
 };
 pub mod music_requests;
 pub mod requests;
 pub use roots::RootChange;
 pub use scan::{ScanState, ScanStats, UnreadClass, UnreadReason, unread_summary};
 pub use swiftly_proto::Id;
-pub use sync::{SyncBatch, SyncChange, SyncPos, SyncRepo, inherited_rating, rating_age};
+pub use sync::{
+    PLUGIN_MARK, SyncBatch, SyncChange, SyncPos, SyncRepo, inherited_rating, rating_age,
+};
 pub use upsert::{
     DirRef, FileUpsert, Gain, ItemUpsert, MusicTags, Numbers, ParentRef, PhotoExif, StreamKind,
     StreamRow, Tier1Info,

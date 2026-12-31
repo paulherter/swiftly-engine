@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { v1 } from '../api/client';
   import { numberOf } from '../api/core';
@@ -12,9 +11,10 @@
   import Btn from '../parts/Btn.svelte';
   import { openMenu } from '../parts/menu';
   import type { MenuRow } from '../parts/Menu.svelte';
+  import type { Known } from './outside';
   import Sign from '../parts/Sign.svelte';
   import { toast } from '../parts/toast';
-  import { allThere, askError, askNow, canWithdraw, foundNothing, isOpen, keepNote, keptText, requestWords, saysItself, seasonPicks, seasonState, stateLabel, withdrawNote } from '../requests';
+  import { askError, askNow, canWithdraw, foundNothing, isOpen, keepNote, keptText, mayAsk, removeNote, requestWords, saysItself, seasonPicks, seasonStanding, seasonState, stateLabel, withdrawNote } from '../requests';
   import { features } from '../state/features.svelte';
   import { session } from '../state/session.svelte';
   import AskedBy from './AskedBy.svelte';
@@ -24,17 +24,20 @@
   import EditRequestSheet from '../ui/EditRequestSheet.svelte';
   import RequestSheet from '../ui/RequestSheet.svelte';
 
-  // What this person may do about a title that is not here, or about one `season` of a series that is: ask, or, once somebody
-  // asked, what the request waits for and the ways to decide on it. Nothing is ever asked for without a press on a button here.
+  // What this person may do about a film, or about one `season` of a series, that is not here: ask, or, once somebody asked, what the
+  // request waits for and the ways to decide on it. It stands where "Abspielen" stands once the title is here (`head`), and for a season
+  // of a series that is here above its episodes. Nothing is ever asked for without a press on a button here.
   type Props = {
-    d: DiscoverDetail; rights: RequestRights; request: RequestRow | null;
-    /** its page here, once a part of it is on the server */ itemId?: string;
+    d: DiscoverDetail; rights: RequestRights | null; request: RequestRow | null;
     season?: number;
-    /** the season that is open on the page: ticked at first in the sheet */ from?: number;
+    /** the big button of the page, with what else belongs to the title */ head?: boolean;
+    /** what is known without the catalogue only */ bare?: Known['bare'];
+    /** more of the title for its menu */ rows?: MenuRow[];
+    /** deletes what is here of it with its files; only given to who may */ wipe?: () => void;
     put: (x: { d?: DiscoverDetail; request?: RequestRow | null }, was: RequestRow | null) => void;
     reload: () => Promise<void>;
   };
-  let { d, rights, request: r, itemId = '', season, from, put, reload }: Props = $props();
+  let { d, rights, request: r, season, head = false, bare, rows: beside = [], wipe, put, reload }: Props = $props();
   let sheet = $state<'' | 'ask' | 'edit' | 'with' | 'decline' | 'delete'>('');
   let busy = $state(false);
   let gone = false;
@@ -46,16 +49,37 @@
   $effect(() => {
     if (isAdmin) void features.refresh();
   });
-  const manage = $derived(rights.manage);
+  const manage = $derived(!!rights?.manage);
   const mine = $derived(!!r && r.userId === session.user?.id);
-  const one = $derived(season !== undefined);
   const stage = $derived(season === undefined ? (r?.state ?? d.request?.state ?? null) : seasonState(d, r, season));
-  const open = $derived(tv && seasonPicks(d).some((s) => (season === undefined ? s.number > 0 : s.number === season) && isOpen(s)));
+  const pick = $derived(season === undefined ? undefined : seasonPicks(d).find((s) => s.number === season));
+  /** Here, but not for this person, or its page is not there yet. */
+  const there = $derived(tv ? pick?.mark === 'have' : d.inLibrary && !d.only4k);
+  const open = $derived(tv ? !!pick && isOpen(pick) : !there);
+  /** A series without a season anybody knows of: there is nothing to ask for, and the page says so. */
+  const unknown = $derived(head && tv && !pick && !seasonPicks(d).length);
+  /** Why there is no button, in words. */
+  const no = $derived(
+    bare === 'off' || !mayAsk(rights, c.kind) ? (tv ? t('Du darfst keine Serien anfragen. Ein Verwalter kann es dir erlauben.') : t('Du darfst keine Filme anfragen. Ein Verwalter kann es dir erlauben.'))
+    : d.waitsForService ? t('{name} ist nicht verbunden. Ohne geht Anfragen nicht.', { name: tv ? 'Sonarr' : 'Radarr' })
+    : ''
+  );
   const dead = $derived(stage === 'declined' || stage === 'failed');
   const kept = $derived(d.onWatchlist ?? c.onWatchlist ?? false);
   const extra = $derived(!!r && !!stage && (manage || (mine && r.state === 'pending')));
-  const waits = $derived(stage ? stateLabel({ state: stage, progress: r?.progress, error: r?.error }).text : '');
+  /** One's own request goes with one press; for who manages requests it stands in the menu. */
+  const back = $derived(!!r && !!stage && mine && canWithdraw(r) && !manage);
+  /** Kept for later, as long as nobody asked for it. */
+  const keeps = $derived(head && !bare && (kept || (!stage && !there)) && !no);
+  const menu = $derived((extra && !!r) || beside.length > 0);
+  const deeds = $derived((stage === 'pending' && !!r && manage) || keeps || back || menu);
+  const standing = $derived(stage ? seasonStanding(stage, r, head || season === undefined) : null);
+  const waits = $derived(standing ? stateLabel(standing).text : '');
 
+  async function again() {
+    busy = true;
+    await reload().finally(() => (busy = false));
+  }
   /** The seasons say where they stand: after a request the server is asked again, behind the page. `was`: the request it was done to,
    *  as it was when the deed began; until the answer another season, with another request, can be open. */
   async function took(request: RequestRow | null, word: string, was = r) {
@@ -81,7 +105,7 @@
   function wish() {
     if (busy) return;
     // A film with nothing to choose or to know is asked for right away.
-    if (tv || d.waitsForService || rights.request4k || manage) return void (sheet = 'ask');
+    if (tv || rights?.request4k || manage) return void (sheet = 'ask');
     busy = true;
     const was = r;
     v1.request(c.kind, c.tmdbId)
@@ -102,8 +126,8 @@
   /** With the files: only an admin, only with the hidden feature on, only where there can be files. */
   const filesToo = (x: RequestRow) => isAdmin && features.on('wish-cleanup') && fetched.includes(x.state);
   async function remove(x: RequestRow) {
-    if (filesToo(x)) return void (sheet = 'delete');
-    if (await ask(t('Anfrage löschen?'), t('Löschen'), { text: fetched.includes(x.state) ? t('Dateien bleiben liegen') : undefined })) await doing(() => v1.withdraw(x.id).then(() => null), t('Anfrage gelöscht'), x);
+    if (!wipe && filesToo(x)) return void (sheet = 'delete');
+    if (await ask(t('Anfrage löschen?'), t('Löschen'), { text: removeNote(x, x.userId === session.user?.id) })) await doing(() => v1.withdraw(x.id).then(() => null), t('Anfrage gelöscht'), x);
   }
   async function keep(on: boolean) {
     if (busy) return;
@@ -121,18 +145,24 @@
       busy = false;
     }
   }
-  function more(b: HTMLElement, x: RequestRow) {
-    const back = mine && canWithdraw(x) && !filesToo(x);
-    const rows: (MenuRow | false)[] = [
-      x.state === 'pending' && { n: 'pencil', label: t('Bearbeiten'), pick: () => (sheet = 'edit') },
-      manage && back && { n: x.state === 'declined' ? 'trash' : 'ccw', label: backWord(x), pick: () => void withdraw(x) },
-      manage && !back && { n: 'trash', label: t('Löschen …'), warn: true, pick: () => void remove(x) }
+  function more(b: HTMLElement, x: RequestRow | null) {
+    // Beside the way to delete the files the other one says that only the request goes.
+    const back = !wipe && !!x && mine && canWithdraw(x) && !filesToo(x);
+    const rows: (MenuRow | false | null | undefined)[] = [
+      x?.state === 'pending' && { n: 'pencil', label: t('Bearbeiten'), pick: () => (sheet = 'edit') },
+      x && manage && back && { n: x.state === 'declined' ? 'trash' : 'ccw', label: backWord(x), pick: () => void withdraw(x) },
+      x && manage && !back && { n: 'requests', label: t('Anfrage löschen'), warn: !wipe, pick: () => void remove(x) },
+      ...beside,
+      wipe && { n: 'trash', label: t('Löschen'), warn: true, pick: wipe }
     ];
-    openMenu(b, { title: x.title, rows: rows.filter((y): y is MenuRow => !!y) });
+    openMenu(b, { title: c.title, rows: rows.filter((y): y is MenuRow => !!y) });
   }
 </script>
 
-{#snippet column(n: 'plus' | 'sliders' | 'close' | 'ccw' | 'trash' | 'play' | 'bookmarkO' | 'bookmarkF', word: string, run: () => void, on?: boolean)}
+{#snippet says(word: string, part?: number | null)}
+  <div class="s-side-btn s-wait s-c">{word}{#if part}<i class="s-done"><i style="transform: scaleX({Math.min(100, part) / 100})"></i></i>{/if}</div>
+{/snippet}
+{#snippet column(n: 'sliders' | 'close' | 'ccw' | 'trash' | 'bookmarkO' | 'bookmarkF', word: string, run: () => void, on?: boolean)}
   <button type="button" class="s-col-btn s-press" aria-pressed={on} disabled={busy} onclick={run}><Sign {n} /><span>{word}</span></button>
 {/snippet}
 
@@ -142,31 +172,45 @@
   <Btn full n="reload" {busy} onclick={() => void doing(() => v1.retryRequest(r.id), t('Sucht nochmal'))}>{t('Nochmal versuchen')}</Btn>
 {:else if stage && foundNothing(r) && r && manage}
   <Btn full n="reload" {busy} onclick={() => void doing(() => v1.retryRequest(r.id), t('Sucht nochmal'))}>{t('Erneut suchen')}</Btn>
-{:else if dead && !(one ? !open : allThere(d))}
-  <Btn full n="plus" {busy} onclick={wish}>{t('Nochmal anfragen')}</Btn>
-{:else if !one && open && (stage === 'partially_available' || stage === 'available' || (!stage && d.inLibrary))}
-  <Btn full n="plus" {busy} onclick={wish}>{t('Weitere Staffeln')}</Btn>
 {:else if saysItself(stage, r, manage)}
-  <div class="s-side-btn s-wait s-c">{waits}{#if r?.progress}<i class="s-done"><i style="transform: scaleX({Math.min(100, r.progress) / 100})"></i></i>{/if}</div>
-{:else if one ? open : !stage && (!d.inLibrary || d.only4k)}
-  <Btn full n="plus" {busy} onclick={wish}>{askNow()}</Btn>
-{/if}
-<div class="s-cols">
-  {#if itemId && !one}{@render column('play', t('Ansehen'), () => void goto(resolve('/item/[id]', { id: itemId })))}{/if}
-  {#if stage === 'pending' && r && manage}
-    {@render column('sliders', t('Freigeben mit …'), () => (sheet = 'with'))}
-    {@render column('close', t('Ablehnen'), () => (sheet = 'decline'))}
-  {:else if r && stage && mine && canWithdraw(r) && !manage}
-    {@render column(r.state === 'declined' ? 'trash' : 'ccw', backWord(r), () => void withdraw(r))}
-  {:else if !one && !stage && !d.inLibrary}
-    {@render column(kept ? 'bookmarkF' : 'bookmarkO', kept ? t('Gemerkt') : t('Merken'), () => void keep(!kept), kept)}
+  {@render says(waits, standing?.shared ? null : r?.progress)}
+{:else if head && (there || stage === 'available' || stage === 'partially_available')}
+  {@render says(t('Auf deinem Server'))}
+{:else if bare === 'loading'}
+  <Btn full n="plus" disabled>{askNow()}</Btn>
+{:else if bare === 'away'}
+  <p class="no" role="status">{t('Mehr dazu lädt gerade nicht.')}</p>
+  <Btn full kind="side" n="reload" {busy} onclick={() => void again()}>{t('Nochmal versuchen')}</Btn>
+{:else if bare === 'none'}
+  <p class="no" role="status">{t('Dazu gibt es hier nichts mehr.')}</p>
+{:else if (open || unknown) && (!stage || dead)}
+  {#if no}
+    <p class="no" role="status">{no}</p>
+    {#if d.waitsForService && isAdmin}<Btn full kind="side" n="gear" href={resolve('/settings/requests')}>{t('Verbinden')}</Btn>{/if}
+  {:else if unknown}
+    <p class="no" role="status">{t('Von dieser Serie sind noch keine Staffeln bekannt.')}</p>
+  {:else}
+    <Btn full n="plus" {busy} onclick={wish}>{dead ? t('Nochmal anfragen') : askNow()}</Btn>
   {/if}
-  {#if !one && open && (stage === 'approved' || stage === 'processing')}{@render column('plus', t('Weitere Staffeln'), wish)}{/if}
-  {#if extra && r}<button type="button" class="s-col-btn s-press" aria-haspopup="menu" onclick={(e) => more(e.currentTarget, r)}><Sign n="dots" /><span>{t('Mehr')}</span></button>{/if}
-</div>
-{#if one && r && stage && requestWords(r, session.user).length}<p class="by"><AskedBy request={r} /></p>{/if}
+{:else if dead}
+  <!-- What was declined is here all the same: there is nothing to ask for, only to read. -->
+  {@render says(waits)}
+{/if}
+{#if deeds}
+  <div class="s-cols">
+    {#if stage === 'pending' && r && manage}
+      {@render column('sliders', t('Freigeben mit …'), () => (sheet = 'with'))}
+      {@render column('close', t('Ablehnen'), () => (sheet = 'decline'))}
+    {:else if keeps}
+      {@render column(kept ? 'bookmarkF' : 'bookmarkO', kept ? t('Gemerkt') : t('Merken'), () => void keep(!kept), kept)}
+    {/if}
+    {#if back && r}{@render column(r.state === 'declined' ? 'trash' : 'ccw', backWord(r), () => void withdraw(r))}{/if}
+    {#if menu}<button type="button" class="s-col-btn s-press" aria-haspopup="menu" onclick={(e) => more(e.currentTarget, extra ? r : null)}><Sign n="dots" /><span>{t('Mehr')}</span></button>{/if}
+  </div>
+{/if}
+{#if !head && r && stage && requestWords(r, session.user).length}<p class="by"><AskedBy request={r} /></p>{/if}
 
-{#if sheet === 'ask'}<RequestSheet card={c} detail={d} first={season !== undefined ? [season] : from !== undefined ? [from] : []} done={(x) => void took(x, t('Angefragt'))} late={() => void reload()} close={() => (sheet = '')} />{/if}
+{#if sheet === 'ask'}<RequestSheet card={c} detail={d} first={season === undefined ? [] : [season]} done={(x) => void took(x, t('Angefragt'))} late={() => void reload()} close={() => (sheet = '')} />{/if}
 {#if r}
   {#if sheet === 'edit'}<EditRequestSheet request={r} detail={d} done={(x) => void took(x, t('Gesichert'))} close={() => (sheet = '')} />{/if}
   {#if sheet === 'with'}<ApproveSheet request={r} detail={d} done={(x) => void took(x, t('Freigegeben'))} close={() => (sheet = '')} />{/if}
@@ -175,6 +219,17 @@
 {/if}
 
 <style>
+  /* It stands in the place of the button, as high as one. */
+  .no {
+    display: grid;
+    align-content: center;
+    min-height: var(--p-52);
+    margin: 0;
+    line-height: var(--p-21);
+    text-wrap: pretty;
+    color: var(--color-text-secondary);
+  }
+
   .by {
     margin: 0;
     font-size: var(--p-12);

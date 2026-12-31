@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use engine_domain::{Id, Result};
 
-use crate::ingest::{ChannelRow, ProgramRow};
+use crate::ingest::{ChannelRow, ProgramRow, ProgramTime};
 use crate::xmltv::XmlChannel;
 
 #[derive(Debug, Clone)]
@@ -164,6 +164,8 @@ pub trait LiveTvStore: Send + Sync {
     fn sweep_channels(&self, tuner: Id, now: i64) -> Result<()>;
     /// Every channel in guide order (number, then name).
     fn channels(&self) -> Result<Vec<Channel>>;
+    /// The channels of this tuner that its playlist does not have at the moment (kept for a while).
+    fn gone_channels(&self, tuner: Id) -> Result<Vec<Channel>>;
     fn channel(&self, id: Id) -> Result<Option<Channel>>;
     /// Marks channels of one tuner as Germany-only, by stream address (preset tuners).
     fn set_channel_flags(&self, tuner: Id, geo_by_url: Vec<(String, bool)>) -> Result<()>;
@@ -190,6 +192,16 @@ pub trait LiveTvStore: Send + Sync {
         max_start: i64,
         limit: u32,
     ) -> Result<Vec<ProgramRow>>;
+    /// Counts all programmes of the given guide ids in that time, in the order of the ids, and returns the
+    /// soonest `keep` of them all.
+    fn program_times(
+        &self,
+        guide_ids: &[String],
+        min_end: i64,
+        max_start: i64,
+        keep: u32,
+    ) -> Result<(Vec<usize>, Vec<ProgramTime>)>;
+    fn programs_by_id(&self, ids: Vec<Id>) -> Result<Vec<ProgramRow>>;
     fn program(&self, id: Id) -> Result<Option<ProgramRow>>;
     /// Earliest start and latest end over all programmes.
     fn guide_range(&self) -> Result<Option<(i64, i64)>>;

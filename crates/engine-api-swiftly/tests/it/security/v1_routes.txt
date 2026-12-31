@@ -17,6 +17,7 @@ USER /items/latest
 USER /items/{id}
 USER /items/{id}/people
 USER /items/{id}/similar
+USER /items/{id}/next
 USER /items/{id}/extras
 USER_X /items/{id}/delete-offer
 USER_X /items/{id}/delete-preview
@@ -142,7 +143,15 @@ USER /music/requests/{id}/decline
 ADMIN /admin/music-request-rights
 USER /music-requests/albums/{mbid}
 USER /music-requests/artists/{mbid}
+USER /music-requests/artists/{mbid}/similar
+USER /music-requests/artists/{mbid}/songs
+USER /music-requests/artists/{mbid}/wide
+USER /music-requests/charts
+USER /music-requests/people/{id}
 USER /music-requests/search
+USER /music-requests/songs
+USER /music-requests/songs/{mbid}
+USER /music-requests/suggestions
 ADMIN /admin/music-lidarr
 ADMIN /admin/music-lidarr/test
 ADMIN /admin/music-lidarr/run
@@ -177,6 +186,7 @@ USER /music/artists
 USER /music/artists/{id}
 USER /music/artists/{id}/follow
 USER /music/artists/{id}/related
+USER /music/artists/{id}/wide
 USER /music/follows
 USER /music/albums
 USER /music/albums/{id}
@@ -205,6 +215,12 @@ ADMIN /admin/hooks/inbound/{id}
 ADMIN /admin/hooks/scheduled
 ADMIN /admin/hooks/scheduled/{id}
 ADMIN /admin/hooks/scheduled/{id}/run
+ADMIN /admin/plugins
+ADMIN /admin/plugins/catalog
+ADMIN /admin/plugins/check
+ADMIN /admin/plugins/sources
+ADMIN /admin/plugins/sources/{id}
+ADMIN /admin/plugins/{id}
 USER_X /requests/issues
 USER_X /requests/issues/count
 USER_X /requests/issues/comments/{id}
@@ -225,6 +241,7 @@ USER /me/devices/{id}
 USER /me/devices/self
 USER_X /discover/rows
 USER_X /discover/rows/{id}
+USER_X /discover/services
 USER /music/discover/top-artists
 ADMIN /admin/discover
 ADMIN /admin/notice-relay
@@ -235,6 +252,7 @@ SIGNED /play/{id}/optimized/{*rest}
 SIGNED /play/{id}/original/{*rest}
 SIGNED /play/{id}/transcode/{*rest}
 ADMIN /admin/tasks
+ADMIN /admin/tasks/night-window
 ADMIN /admin/tasks/{name}/run
 ADMIN /admin/tasks/{name}/cancel
 ADMIN /admin/backups

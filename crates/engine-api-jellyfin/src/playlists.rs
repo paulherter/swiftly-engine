@@ -225,15 +225,23 @@ pub(crate) async fn playlist_items_page(
     id: Id,
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
     let start = a.query.u32("startindex")?.unwrap_or(0);
-    // As everywhere: a page has at most 1000 rows, a request without a limit gets all.
-    let limit = a.query.u32("limit")?.map_or(u32::MAX, |l| l.min(1000));
+    let limit = a.query.u32("limit")?.unwrap_or(u32::MAX);
     let fields = Fields::parse(
         &a.query.list("fields"),
         &a.session.user.policy,
         a.session.is_admin(),
     );
     let s = a.session;
-    let page = blocking(&st.core, move |c| c.playlist_items(&s, id, start, limit)).await?;
+    // The songs say what file they are when the app asks, as in every other list.
+    let sources = fields.media_sources || fields.media_streams || fields.path || fields.trickplay;
+    let page = blocking(&st.core, move |c| {
+        let mut page = c.playlist_items(&s, id, start, limit)?;
+        if sources {
+            c.load_sources(&s, page.items.iter_mut().map(|i| &mut i.view))?;
+        }
+        Ok(page)
+    })
+    .await?;
     let server = st.core.config().server_id;
     let items: Vec<BaseItemDto> = page
         .items
@@ -262,18 +270,36 @@ pub(crate) async fn playlists_page(
         .query
         .get("searchterm")
         .filter(|t| !t.is_empty())
-        .map(str::to_lowercase);
+        .map(engine_domain::search_text::TitleSearch::new);
+    let sorted = !a.query.list("sortby").is_empty();
     let desc = a
         .query
         .list("sortorder")
         .first()
         .is_some_and(|o| o.eq_ignore_ascii_case("descending"));
+    let media = a.query.list("mediatypes");
     let s = a.session;
     let mut all = blocking(&st.core, move |c| c.playlists(&s)).await?;
-    all.retain(|p| {
-        term.as_ref()
-            .is_none_or(|t| p.name.to_lowercase().contains(t))
-    });
+    // A music app asks for `MediaTypes=Audio`: no playlist of films there.
+    if !media.is_empty() {
+        all.retain(|p| {
+            let own = match p.media {
+                engine_domain::PlaylistMedia::Audio => "audio",
+                engine_domain::PlaylistMedia::Video => "video",
+            };
+            media.iter().any(|m| m.eq_ignore_ascii_case(own))
+        });
+    }
+    if let Some(t) = &term {
+        let mut near: Vec<(u32, _)> = all
+            .into_iter()
+            .filter_map(|p| Some((t.name(&p.name, false)?, p)))
+            .collect();
+        if !sorted {
+            near.sort_by_key(|(n, _)| *n);
+        }
+        all = near.into_iter().map(|(_, p)| p).collect();
+    }
     if desc {
         all.reverse();
     }

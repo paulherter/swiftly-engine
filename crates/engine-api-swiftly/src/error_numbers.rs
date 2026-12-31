@@ -146,6 +146,15 @@ pub const NUMBERS: &[(&str, &str, &str)] = &[
     ("live_format_unsupported", "", "E702"),
     ("external_failed", "tuner.silent", "E703"),
     ("forbidden", "home_unsure", "E801"),
+    ("plugin_invalid", "", "E811"),
+    ("plugin_too_new", "", "E812"),
+    ("plugin_unreachable", "", "E813"),
+    ("plugin_expired", "", "E814"),
+    ("plugin_incomplete", "", "E815"),
+    ("plugin_no_list", "", "E816"),
+    ("plugin_changed", "", "E817"),
+    ("plugin_other_source", "", "E818"),
+    ("plugin_no_address", "", "E819"),
 ];
 
 /// Numbers the website has no entry for (`"page": false` in the file): people see them without a link.

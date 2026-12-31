@@ -1,10 +1,12 @@
 //! One scan run: P0 check, P1 walk, P2a parse + persist, P2b probe, P3 reconcile.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+mod beside;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use engine_domain::LibraryKind;
@@ -14,7 +16,8 @@ use engine_domain::{
 };
 
 use crate::plan::{self, Leaf};
-use crate::walk::{self, DirListing, Start, WalkResult};
+use crate::reach::Reach;
+use crate::walk::{self, DirListing, Start, Walk, WalkResult};
 use crate::{ScanReport, Scanner, keys, now_ms, state};
 
 pub(crate) enum Scope {
@@ -22,6 +25,10 @@ pub(crate) enum Scope {
     Paths {
         starts: Vec<Start>,
         deleted: Vec<PathBuf>,
+        /// The pictures and NFO files among the paths.
+        touched: Vec<PathBuf>,
+        /// Below a start only the folders nobody has read yet are entered.
+        flat: bool,
     },
 }
 
@@ -47,10 +54,77 @@ fn is_inner(lib: &Library, inner: &[PathBuf], p: &Path) -> bool {
     depth(inner) > depth(&lib.roots)
 }
 
+/// So many paths are asked for at once, so a slow disk is not taken for one that hangs.
+const LOOK_CHUNK: usize = 200;
+
+/// What `look` says about each of these paths. One whose drive gives no answer is not in it.
+fn ask_each<T: Send + 'static>(
+    reach: &Reach,
+    roots: &[PathBuf],
+    paths: impl Iterator<Item = PathBuf>,
+    look: impl Fn(&Path) -> T + Clone + Send + 'static,
+) -> HashMap<PathBuf, T> {
+    let mut by_drive: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for p in paths {
+        let around = roots.iter().filter(|r| p.starts_with(r));
+        let root = around.max_by_key(|r| r.components().count());
+        let drive = reach.drive(&p, root.map_or(p.as_path(), PathBuf::as_path));
+        by_drive.entry(drive).or_default().push(p);
+    }
+    let mut out = HashMap::new();
+    for (drive, all) in by_drive {
+        for part in all.chunks(LOOK_CHUNK) {
+            let (part, look) = (part.to_vec(), look.clone());
+            let said = reach.ask(&drive, move || {
+                let one = |p: PathBuf| {
+                    let said = look(&p);
+                    (p, said)
+                };
+                part.into_iter().map(one).collect::<Vec<_>>()
+            });
+            let Some(said) = said else {
+                break;
+            };
+            out.extend(said);
+        }
+    }
+    out
+}
+
+/// It is not there. Any other error says nothing about that.
+fn is_gone(path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    std::fs::symlink_metadata(path).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory))
+}
+
+/// What a path of a file event is now.
+enum Now {
+    Folder,
+    File,
+    /// Gone, with the nearest folder around it that is still there.
+    Gone(Option<PathBuf>),
+    Unknown,
+}
+
+fn path_now(p: &Path, roots: &[PathBuf]) -> Now {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => Now::Folder,
+        Ok(_) => Now::File,
+        Err(_) if is_gone(p) => {
+            let inside = |a: &&Path| roots.iter().any(|r| a.starts_with(r));
+            let mut above = p.ancestors().skip(1).take_while(inside);
+            Now::Gone(above.find(|a| a.is_dir()).map(Path::to_path_buf))
+        }
+        Err(_) => Now::Unknown,
+    }
+}
+
 /// A watcher event batch to a scope, `None` when no path lies in a root of the library.
-pub(crate) fn scope_for_paths(lib: &Library, paths: &[PathBuf]) -> Option<Scope> {
+pub(crate) fn scope_for_paths(reach: &Reach, lib: &Library, paths: &[PathBuf]) -> Option<Scope> {
     let mut starts: Vec<Start> = Vec::new();
     let mut deleted = Vec::new();
+    let mut touched = Vec::new();
+    let mut asked: Vec<&PathBuf> = Vec::new();
     for p in paths {
         let Some(root) = lib.roots.iter().find(|r| p.starts_with(r)) else {
             continue;
@@ -66,12 +140,26 @@ pub(crate) fn scope_for_paths(lib: &Library, paths: &[PathBuf]) -> Option<Scope>
         if junky {
             continue; // SCAN-17: events inside ignored folders start no scan
         }
-        match std::fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => starts.push(Start {
+        let name = p.file_name().map(|n| n.to_string_lossy());
+        if name.is_some_and(|n| beside::is_beside(&n)) {
+            touched.push(p.clone());
+        }
+        asked.push(p);
+    }
+    let roots = lib.roots.clone();
+    let mut now = ask_each(
+        reach,
+        &lib.roots,
+        asked.iter().copied().cloned(),
+        move |p| path_now(p, &roots),
+    );
+    for p in asked {
+        match now.remove(p) {
+            Some(Now::Folder) => starts.push(Start {
                 path: p.clone(),
                 recursive: true,
             }),
-            Ok(_) => {
+            Some(Now::File) => {
                 if let Some(parent) = p.parent() {
                     starts.push(Start {
                         path: parent.to_path_buf(),
@@ -79,27 +167,62 @@ pub(crate) fn scope_for_paths(lib: &Library, paths: &[PathBuf]) -> Option<Scope>
                     });
                 }
             }
-            Err(_) => {
+            Some(Now::Gone(above)) => {
                 // SCAN-16: gone. Scan the nearest parent that still exists.
                 deleted.push(p.clone());
-                let mut anc = p.parent();
-                while let Some(a) = anc {
-                    if !a.starts_with(root) {
-                        break;
-                    }
-                    if a.is_dir() {
-                        starts.push(Start {
-                            path: a.to_path_buf(),
-                            recursive: false,
-                        });
-                        break;
-                    }
-                    anc = a.parent();
-                }
+                starts.extend(above.map(|path| Start {
+                    path,
+                    recursive: false,
+                }));
             }
+            // The walk can not read it either, and says so: whoever asked asks again.
+            Some(Now::Unknown) | None => starts.push(Start {
+                path: p.clone(),
+                recursive: true,
+            }),
         }
     }
-    (!starts.is_empty() || !deleted.is_empty()).then_some(Scope::Paths { starts, deleted })
+    (!starts.is_empty() || !deleted.is_empty()).then_some(Scope::Paths {
+        starts,
+        deleted,
+        touched,
+        flat: false,
+    })
+}
+
+/// Folders in which something came or went: each is read by itself, with the folders below it that
+/// are new. What lies in the others has a date of its own.
+pub(crate) fn scope_for_folders(
+    reach: &Reach,
+    lib: &Library,
+    folders: &[PathBuf],
+    known: &[DirRow],
+) -> Option<Scope> {
+    let mut scope = scope_for_paths(reach, lib, folders)?;
+    if let Scope::Paths {
+        starts,
+        deleted,
+        flat,
+        ..
+    } = &mut scope
+    {
+        *flat = true;
+        let here: HashSet<&Path> = starts
+            .iter_mut()
+            .map(|s| {
+                s.recursive = false;
+                s.path.as_path()
+            })
+            .collect();
+        let below = known
+            .iter()
+            .filter(|d| d.missing_since.is_none())
+            .filter(|d| d.path.parent().is_some_and(|p| here.contains(p)))
+            .map(|d| d.path.clone());
+        let gone = ask_each(reach, &lib.roots, below, is_gone);
+        deleted.extend(gone.into_iter().filter(|(_, gone)| *gone).map(|(p, _)| p));
+    }
+    Some(scope)
 }
 
 /// A full scan of one library as the current rules read it: one read under older naming rules is
@@ -232,6 +355,13 @@ struct Run<'a> {
     cues: plan::CueInput,
     /// Items an earlier leaf of this pass already reuses: two leaves never write the same item.
     items_taken: HashSet<Id>,
+    /// Items made in this run: the parts after the first find them stored, and treat them as what
+    /// they are, not as something that was there before.
+    created: HashSet<Id>,
+    /// Folders whose drive stopped to answer when their files were read.
+    away: HashSet<PathBuf>,
+    /// Items whose file was found again under another name or in another folder.
+    moved: BTreeSet<Id>,
     /// Entries that went out of the lists in this run.
     hidden: Vec<Id>,
     /// Every folder of the library was listed without trouble.
@@ -239,15 +369,57 @@ struct Run<'a> {
     full: bool,
 }
 
-/// At most this many left-over files are probed again per scan.
+/// At most this many left-over files are probed again by a small scan, and at most this many that
+/// failed before, or have no picture, by a full one.
 const BACKFILL_PROBES: u32 = 500;
+/// So often per start a video without a picture is asked for a frame again.
+const STILL_TRIES: u8 = 3;
 /// At most this many audio files get their tags read again per scan (older tag version).
 const TAG_BACKFILL: u32 = 3000;
+
+/// What the parts of one run have in common.
+struct Stored {
+    /// Content key of a container -> its item.
+    containers: HashMap<String, Id>,
+    /// The logical keys of all containers so far.
+    planned: HashSet<String>,
+    dir_ids: HashMap<PathBuf, Id>,
+    /// Folders with something that could not be stored or read: they are read again next time.
+    failed_dirs: HashSet<PathBuf>,
+    /// Folders that are done, by the first look into a new library.
+    done_dirs: HashSet<PathBuf>,
+    claimed: HashSet<Id>,
+    probe_jobs: Vec<ProbeJob>,
+    added: Vec<Id>,
+    updated: Vec<Id>,
+    /// Nothing was known of this library when the run began.
+    fresh: bool,
+}
+
+impl Stored {
+    fn new(known: &[DirRow]) -> Self {
+        Stored {
+            containers: HashMap::new(),
+            planned: HashSet::new(),
+            dir_ids: known.iter().map(|d| (d.path.clone(), d.id)).collect(),
+            failed_dirs: HashSet::new(),
+            done_dirs: HashSet::new(),
+            claimed: HashSet::new(),
+            probe_jobs: Vec::new(),
+            added: Vec::new(),
+            updated: Vec::new(),
+            fresh: known.is_empty(),
+        }
+    }
+}
+
+/// A stored track: its item, its content key, and its cut when it is a slice of an album file.
+type CueMark = (Id, String, Option<plan::CueLeaf>);
 
 struct ProbeJob {
     dir: PathBuf,
     name: String,
-    /// Audio read for its tags already: only the embedded cover is still missing.
+    /// Read already: only the picture (the embedded cover, a frame of a video) is still missing.
     cover_only: bool,
 }
 
@@ -322,6 +494,7 @@ impl<'a> Run<'a> {
             std::thread::scope(|scope| {
                 for _ in 0..s.cfg.probe_threads.max(1) {
                     scope.spawn(|| {
+                        behind_others();
                         while !stop() && s.asked().is_none() {
                             let i = next.fetch_add(1, Ordering::SeqCst);
                             if i >= n {
@@ -359,6 +532,9 @@ impl<'a> Run<'a> {
             pre_probed: HashMap::new(),
             cues: plan::CueInput::default(),
             items_taken: HashSet::new(),
+            created: HashSet::new(),
+            away: HashSet::new(),
+            moved: BTreeSet::new(),
             hidden: Vec::new(),
             whole: false,
             full: false,
@@ -386,17 +562,37 @@ impl<'a> Run<'a> {
         let repos = self.s.repos.clone();
         let id = self.lib.id;
         self.set_state(ScanState::Checking);
+        // Until they are read, whatever ends this run before that.
+        if let Scope::Paths { starts, .. } = &scope {
+            self.report.missed = starts.iter().map(|s| s.path.clone()).collect();
+        }
 
         // P0: which roots can be trusted. An unreachable root, or one that is completely empty
         // although something was found in it before (an unmounted share), is offline: nothing is
         // touched and nothing is marked missing there (SCAN-01).
-        let known_dirs: Vec<DirRow> = repos.dirs.list(id)?;
+        let known_dirs: Arc<Vec<DirRow>> = Arc::new(repos.dirs.list(id)?);
+        self.s.reach.learn_drives();
         let mut ok_roots: Vec<(PathBuf, PathBuf)> = Vec::new();
         for root in self.lib.roots.clone() {
-            let Ok(canonical) = std::fs::canonicalize(&root) else {
-                self.report.stats.offline_roots += 1;
-                self.error(format!("{} is not reachable", root.display()));
-                continue;
+            let looked = {
+                let (at, rows) = (root.clone(), Arc::clone(&known_dirs));
+                self.s.reach.ask(&root, move || {
+                    let canonical = std::fs::canonicalize(&at)?;
+                    Ok::<_, std::io::Error>((canonical, walk::holds_nothing(&at, &rows)))
+                })
+            };
+            let (canonical, empty) = match looked {
+                Some(Ok(found)) => found,
+                Some(Err(_)) => {
+                    self.report.stats.offline_roots += 1;
+                    self.error(format!("{} is not reachable", root.display()));
+                    continue;
+                }
+                None => {
+                    self.report.stats.offline_roots += 1;
+                    self.error(format!("{} does not answer", root.display()));
+                    continue;
+                }
             };
             let cache = std::fs::canonicalize(&self.s.cfg.cache_dir)
                 .unwrap_or_else(|_| self.s.cfg.cache_dir.clone());
@@ -410,7 +606,7 @@ impl<'a> Run<'a> {
                 ));
                 continue;
             }
-            let empty = match walk::holds_nothing(&root, &known_dirs) {
+            let empty = match empty {
                 Ok(empty) => empty,
                 Err(_) => {
                     self.report.stats.offline_roots += 1;
@@ -437,7 +633,7 @@ impl<'a> Run<'a> {
             &repos.libraries.list()?,
             &repos.libraries.closed_folders()?,
         );
-        let (starts, deleted) = match scope {
+        let (starts, deleted, touched, flat) = match scope {
             Scope::Full => (
                 ok_roots
                     .iter()
@@ -447,8 +643,15 @@ impl<'a> Run<'a> {
                     })
                     .collect::<Vec<_>>(),
                 Vec::new(),
+                Vec::new(),
+                false,
             ),
-            Scope::Paths { starts, deleted } => (
+            Scope::Paths {
+                starts,
+                deleted,
+                touched,
+                flat,
+            } => (
                 starts
                     .into_iter()
                     .filter(|s| ok_roots.iter().any(|(_, c)| s.path.starts_with(c)))
@@ -458,22 +661,56 @@ impl<'a> Run<'a> {
                     .into_iter()
                     .filter(|d| ok_roots.iter().any(|(_, c)| d.starts_with(c)))
                     .collect(),
+                touched,
+                flat,
             ),
         };
-
         // P1: walk.
         self.set_state(ScanState::Walking { dirs_seen: 0 });
-        let mut walked = walk::walk(
-            &starts,
-            &ok_roots,
-            &inner,
-            self.s.cfg.walk_threads,
-            &self.s.cancel,
-            self.lib.kind == LibraryKind::Photos,
-            self.lib.kind == LibraryKind::Books,
-            self.lib.kind == LibraryKind::Music,
-        );
-        let deferred = self.defer_growing(&mut walked);
+        let mut st = Stored::new(&known_dirs);
+        let tagged = self.lib.kind == LibraryKind::Music && self.lib.music_enabled;
+        let mut steps = tagged.then(|| plan::MusicSteps::new(&self.lib.roots));
+        let what = Walk {
+            starts: starts.clone(),
+            roots: ok_roots.clone(),
+            without: inner,
+            known: flat.then(|| {
+                let there = known_dirs.iter().filter(|d| d.missing_since.is_none());
+                there.map(|d| d.path.clone()).collect()
+            }),
+            threads: self.s.cfg.walk_threads,
+            images: self.lib.kind == LibraryKind::Photos,
+            books: self.lib.kind == LibraryKind::Books,
+            music: self.lib.kind == LibraryKind::Music,
+            first: None,
+        };
+        // Listing a large collection takes minutes on slow disks, reading its tags an hour. A new
+        // library shows its first albums before both.
+        if let Some(steps) = steps.as_mut()
+            && full_scan
+            && st.fresh
+            && !self.first_songs(&what, steps, &ok_roots, &mut st)?
+        {
+            return Ok(None);
+        }
+        let mut walked = walk::walk(what, &self.s.cancel, &self.s.reach);
+        let deferred = self.defer_growing(&mut walked, &ok_roots);
+        let growing: BTreeSet<&Path> = deferred.iter().filter_map(|f| f.parent()).collect();
+        self.report.growing = growing.into_iter().map(Path::to_path_buf).collect();
+        // A drive inside the library folder that is away: its titles stay, like those of a whole
+        // folder that is offline.
+        let empty = |at: &Path| {
+            let (drive, at) = (
+                self.s.reach.drive(at, root_of(at, &ok_roots)),
+                at.to_path_buf(),
+            );
+            let look = move || walk::holds_nothing(&at, &[]).unwrap_or(true);
+            self.s.reach.ask(&drive, look).unwrap_or(true)
+        };
+        for at in self.s.mounts.compare(&walked.listings, empty) {
+            self.error(format!("{} is empty: treated as offline", at.display()));
+            walked.failed.push(at);
+        }
         self.report.skipped_symlinks = walked.skipped_symlinks;
         // The "not read" list describes the whole library: a scan of a few paths keeps the
         // last full list instead of replacing it with a part.
@@ -553,139 +790,67 @@ impl<'a> Run<'a> {
         }
 
         // P2a: parse, build the hierarchy, persist.
-        let listing_refs: Vec<&DirListing> = changed.clone();
-        if self.lib.kind == LibraryKind::Music && self.lib.music_enabled {
-            self.read_tags(&listing_refs, &known, &ok_roots);
-            self.read_cues(&listing_refs, &ok_roots);
-        }
-        if self.lib.kind == LibraryKind::Photos {
-            self.read_exif(&listing_refs, &known, &ok_roots);
-        }
-        // Reading the tags of a large music library takes long.
-        if self.outdated() {
+        let changed: Vec<&DirListing> = changed
+            .into_iter()
+            .filter(|l| !st.done_dirs.contains(&l.path))
+            .collect();
+        let stored = if let Some(steps) = steps.as_mut() {
+            self.store_songs(
+                &changed,
+                &known,
+                &failed,
+                &ok_roots,
+                !vanished.is_empty(),
+                steps,
+                &mut st,
+            )?
+        } else {
+            if self.lib.kind == LibraryKind::Photos {
+                self.read_exif(&changed, &known, &ok_roots);
+            }
+            let plan = plan::build(
+                self.lib.kind,
+                self.lib.music_enabled,
+                &self.lib.roots,
+                &changed,
+                &self.tags,
+                &self.cues,
+            );
+            self.store_part(&changed, &plan, &known, &failed, &mut st, true)?
+        };
+        drop(steps);
+        if !stored {
             return Ok(None);
         }
-        let plan = plan::build(
-            self.lib.kind,
-            self.lib.music_enabled,
-            &self.lib.roots,
-            &listing_refs,
-            &self.tags,
-            &self.cues,
-        );
-        self.report.unmatched = plan.unmatched;
-        self.report.extras_skipped = plan.extras;
-        let total = plan.leaves.len() as u64 + plan.containers.len() as u64;
-        self.set_state(ScanState::Parsing { done: 0, total });
-        let fresh = known_dirs.is_empty();
-
-        let mut added: Vec<Id> = Vec::new();
-        let mut updated: Vec<Id> = Vec::new();
-        let container_ids = self.persist_containers(&plan, &known, fresh, &mut added)?;
-        self.set_state(ScanState::Parsing {
-            done: container_ids.len() as u64,
-            total,
-        });
-
-        let mut failed_dirs: HashSet<PathBuf> = HashSet::new();
-        let mut probe_jobs: Vec<ProbeJob> = Vec::new();
-        let mut upserts: Vec<ItemUpsert> = Vec::new();
-        let mut book_metas: Vec<Option<engine_domain::BookMeta>> = Vec::new();
-        let mut lyric_flags: Vec<Option<bool>> = Vec::new();
-        // Per upsert: the content key, the cue slice if it is one (tracks only).
-        let mut cue_marks: Vec<(String, Option<plan::CueLeaf>, bool)> = Vec::new();
-        let mut cue_done: Vec<(Id, String, Option<plan::CueLeaf>, bool)> = Vec::new();
-        let mut remark: Vec<(Id, i64)> = Vec::new();
-        let mut claimed: HashSet<Id> = HashSet::new();
-        for leaf in &plan.leaves {
-            if self.s.cancel.load(Ordering::SeqCst) {
-                self.report.cancelled = true;
-                break;
-            }
-            let Some(up) = self.leaf_upsert(
-                leaf,
-                &container_ids,
-                &known,
-                fresh,
-                &mut claimed,
-                &mut remark,
-                &mut probe_jobs,
-            )?
-            else {
-                continue;
-            };
-            upserts.push(up);
-            book_metas.push(leaf.book.clone());
-            lyric_flags.push((leaf.kind == ItemKind::Track).then_some(leaf.has_lyrics));
-            cue_marks.push((
-                leaf.content.clone(),
-                leaf.cue.clone(),
-                leaf.kind == ItemKind::Track,
-            ));
+        let complete = !self.report.cancelled && st.failed_dirs.is_empty();
+        let Stored {
+            mut dir_ids,
+            mut probe_jobs,
+            mut added,
+            mut updated,
+            containers,
+            ..
+        } = st;
+        // A series or season made only for entries that lay there is no news either.
+        if !updated.is_empty() && added.iter().all(|a| containers.values().any(|c| c == a)) {
+            updated.append(&mut added);
         }
-        let mut done = container_ids.len() as u64;
-        let mut off = 0usize;
-        for chunk in upserts.chunks(self.s.cfg.batch_items.max(1)) {
-            if self.outdated() {
-                return Ok(None);
-            }
-            match repos.items.upsert_batch(chunk.to_vec()) {
-                Ok(ids) => {
-                    self.count_ids(chunk, &ids, &mut added, &mut updated);
-                    self.store_book_meta(&ids, &book_metas[off..off + chunk.len()]);
-                    self.store_lyric_flags(&ids, &lyric_flags[off..off + chunk.len()]);
-                    for (id, m) in ids.iter().zip(&cue_marks[off..off + chunk.len()]) {
-                        cue_done.push((*id, m.0.clone(), m.1.clone(), m.2));
-                    }
-                }
-                Err(_) => {
-                    // One bad item never stops the scan: retry one by one.
-                    for (j, one) in chunk.iter().enumerate() {
-                        match repos.items.upsert_batch(vec![one.clone()]) {
-                            Ok(ids) => {
-                                self.store_book_meta(&ids, &book_metas[off + j..=off + j]);
-                                self.store_lyric_flags(&ids, &lyric_flags[off + j..=off + j]);
-                                for (id, m) in ids.iter().zip(&cue_marks[off + j..=off + j]) {
-                                    cue_done.push((*id, m.0.clone(), m.1.clone(), m.2));
-                                }
-                                self.count_ids(
-                                    std::slice::from_ref(one),
-                                    &ids,
-                                    &mut added,
-                                    &mut updated,
-                                );
-                            }
-                            Err(e) => {
-                                self.error(format!("{}: {e}", one.title));
-                                self.report.stats.unreadable += 1;
-                                failed_dirs
-                                    .extend(one.files.iter().map(|f| f.dir.abs_path.clone()));
-                            }
-                        }
-                    }
-                }
-            }
-            off += chunk.len();
-            done += chunk.len() as u64;
-            self.set_state(ScanState::Parsing { done, total });
+        if !self.report.cancelled {
+            self.report.missed.retain(|p| {
+                failed.contains(p.as_path())
+                    || self.away.iter().any(|a| a.starts_with(p))
+                    || !ok_roots.iter().any(|(_, c)| p.starts_with(c))
+            });
+            let offline = |r: &&PathBuf| !ok_roots.iter().any(|(_, ok)| ok == *r);
+            let away: Vec<PathBuf> = walked
+                .failed
+                .iter()
+                .chain(self.lib.roots.iter().filter(offline))
+                .cloned()
+                .collect();
+            self.look_beside(&walked.listings, &known, &touched, &away)?;
         }
-        let complete = !self.report.cancelled && failed_dirs.is_empty();
-        self.store_cue_tracks(&cue_done, fresh, complete);
-        self.hide_empty_stand_in_seasons(&plan, &container_ids);
-        self.persist_extras(
-            &plan,
-            &known,
-            fresh,
-            &mut claimed,
-            &mut remark,
-            &mut probe_jobs,
-            &mut failed_dirs,
-        )?;
-        for (file_id, at) in remark {
-            let _ = repos.files.mark_unreadable(file_id, at);
-        }
-        let mut dir_ids = self.persist_dirs(&changed, &known, &failed, &failed_dirs)?;
-        if self.lib.kind == LibraryKind::Music && self.lib.music_enabled {
+        if tagged {
             self.store_tree_playlists(&walked.listings, &ok_roots, full_scan && complete);
         }
         // Before the probe pass, which can take hours: a stop in it would leave titles without a
@@ -705,29 +870,27 @@ impl<'a> Run<'a> {
         self.searchable = true;
         self.report.searchable_ms = self.t0.elapsed().as_millis() as u64;
 
-        // Files an earlier pass left behind (scan cut short, restart, failed frame grab) are
-        // picked up again, even in folders that did not change.
-        let failed = u32::try_from(lock(&self.s.probe_failed).len()).unwrap_or(0);
+        // Files an earlier pass left behind (scan cut short, restart) are picked up again, even in
+        // folders that did not change: a full scan takes all of them, a small one a few.
         if !self.s.cancel.load(Ordering::SeqCst)
-            && let Ok(mut left) = repos.files.needing_probe(
-                id,
-                self.s.thumbs.is_some() && self.s.cfg.thumbnails,
-                BACKFILL_PROBES.saturating_add(failed),
-            )
+            && let Ok(left) = repos.files.needing_probe(id, false, u32::MAX)
         {
-            {
-                let failed = lock(&self.s.probe_failed);
-                left.sort_by_key(|(dir, name)| failed.contains(&dir.join(name)));
-            }
-            left.truncate(BACKFILL_PROBES as usize);
             let have: HashSet<(PathBuf, String)> = probe_jobs
                 .iter()
                 .map(|j| (j.dir.clone(), j.name.clone()))
                 .collect();
-            for (dir, name) in left {
-                if have.contains(&(dir.clone(), name.clone())) {
-                    continue;
-                }
+            let (failed, mut rest): (Vec<_>, Vec<_>) = {
+                let failed = lock(&self.s.probe_failed);
+                left.into_iter()
+                    .filter(|f| !have.contains(f))
+                    .partition(|(dir, name)| failed.contains(&dir.join(name)))
+            };
+            if !full_scan {
+                rest.truncate(BACKFILL_PROBES as usize);
+            }
+            let room = (BACKFILL_PROBES as usize).saturating_sub(rest.len());
+            rest.extend(failed.into_iter().take(room));
+            for (dir, name) in rest {
                 if let Some(d) = known.get(dir.as_path()) {
                     dir_ids.entry(dir.clone()).or_insert(d.id);
                     probe_jobs.push(ProbeJob {
@@ -739,9 +902,49 @@ impl<'a> Run<'a> {
             }
         }
 
+        // Videos without any picture get another try for a frame, a few times per start. Like the
+        // two below only in a full scan: one new file must not read hundreds of old ones.
+        if full_scan
+            && !self.s.cancel.load(Ordering::SeqCst)
+            && self.s.thumbs.is_some()
+            && self.s.cfg.thumbnails
+            && let Ok(left) = repos.files.needing_probe(id, true, u32::MAX)
+        {
+            let have: HashSet<(PathBuf, String)> = probe_jobs
+                .iter()
+                .map(|j| (j.dir.clone(), j.name.clone()))
+                .collect();
+            let mut tried = lock(&self.s.still_tried);
+            let mut taken = 0u32;
+            for (dir, name) in left {
+                if taken >= BACKFILL_PROBES {
+                    break;
+                }
+                let Some(d) = known.get(dir.as_path()) else {
+                    continue;
+                };
+                if have.contains(&(dir.clone(), name.clone())) {
+                    continue;
+                }
+                let tries = tried.entry(dir.join(&name)).or_insert(0);
+                if *tries >= STILL_TRIES {
+                    continue;
+                }
+                *tries += 1;
+                taken += 1;
+                dir_ids.entry(dir.clone()).or_insert(d.id);
+                probe_jobs.push(ProbeJob {
+                    dir,
+                    name,
+                    cover_only: true,
+                });
+            }
+        }
+
         // Tracks whose tags an older version read (no lyrics, no track artist yet) are read
         // again, a batch per scan, with no prompt for a full re-scan.
-        if !self.s.cancel.load(Ordering::SeqCst)
+        if full_scan
+            && !self.s.cancel.load(Ordering::SeqCst)
             && let Ok(left) = repos.files.needing_tags(id, TAG_BACKFILL)
         {
             let have: HashSet<(PathBuf, String)> = probe_jobs
@@ -767,12 +970,14 @@ impl<'a> Run<'a> {
             }
         }
 
-        // Tracks of an earlier scan get their embedded cover too (once per start).
+        // Tracks get their embedded cover once they have an item: a small scan those in its own
+        // folders, a full one those of earlier scans too (once per start).
         if !self.s.cancel.load(Ordering::SeqCst)
             && self.s.thumbs.is_some()
             && self.s.cfg.thumbnails
-            && let Ok(left) = repos.files.needing_cover(id, BACKFILL_PROBES * 4)
+            && let Ok(left) = repos.files.needing_cover(id, u32::MAX)
         {
+            let here: HashSet<&Path> = walked.listings.iter().map(|l| l.path.as_path()).collect();
             let have: HashSet<(PathBuf, String)> = probe_jobs
                 .iter()
                 .map(|j| (j.dir.clone(), j.name.clone()))
@@ -782,6 +987,9 @@ impl<'a> Run<'a> {
             for (dir, name) in left {
                 if taken >= BACKFILL_PROBES {
                     break;
+                }
+                if !full_scan && !here.contains(dir.as_path()) {
+                    continue;
                 }
                 if have.contains(&(dir.clone(), name.clone())) || tried.contains(&dir.join(&name)) {
                     continue;
@@ -816,25 +1024,299 @@ impl<'a> Run<'a> {
         Ok(None)
     }
 
-    /// Whether each track just stored has lyrics (a sidecar in the listing or embedded).
-    fn store_lyric_flags(&mut self, ids: &[Id], flags: &[Option<bool>]) {
-        for (id, has) in ids.iter().zip(flags) {
-            if let Some(has) = has
-                && let Err(e) = self.s.repos.items.set_has_lyrics(*id, *has)
+    /// The first albums of a library nobody has read yet: a short walk in the order of the paths,
+    /// so that what comes later adds to it as if all had been read at once. `false`: the run is over.
+    fn first_songs(
+        &mut self,
+        what: &Walk,
+        steps: &mut plan::MusicSteps,
+        roots: &[(PathBuf, PathBuf)],
+        st: &mut Stored,
+    ) -> Result<bool> {
+        let what = Walk {
+            first: Some(plan::FIRST_STEP),
+            ..what.clone()
+        };
+        let mut walked = walk::walk(what, &self.s.cancel, &self.s.reach);
+        if walked.cancelled {
+            return Ok(true); // the walk after this one says so
+        }
+        // A file that still grows waits, and so does its folder.
+        let growing = self.defer_growing(&mut walked, roots);
+        let growing: HashSet<&Path> = growing.iter().filter_map(|f| f.parent()).collect();
+        let failed: HashSet<&Path> = walked.failed.iter().map(PathBuf::as_path).collect();
+        let part: Vec<&DirListing> = walked
+            .listings
+            .iter()
+            .filter(|l| !growing.contains(l.path.as_path()) && !failed.contains(l.path.as_path()))
+            .collect();
+        // The top folder alone says nothing yet, and a drive that turns out to be away must not
+        // look like one that was read.
+        if !part.iter().any(|l| has_audio(l)) {
+            return Ok(true);
+        }
+        let none = HashMap::new();
+        self.store_step(&part, &none, &failed, roots, steps, st)
+    }
+
+    /// The changed folders of a music library, a step at a time: read, stored, shown, forgotten.
+    /// A scan that is cut short goes on behind the last step. `false`: the run is over.
+    #[allow(clippy::too_many_arguments)]
+    fn store_songs(
+        &mut self,
+        changed: &[&DirListing],
+        known: &HashMap<&Path, &DirRow>,
+        failed: &HashSet<&Path>,
+        roots: &[(PathBuf, PathBuf)],
+        vanished: bool,
+        steps: &mut plan::MusicSteps,
+        st: &mut Stored,
+    ) -> Result<bool> {
+        // Folders with other files than before, or perhaps under another name, come last and
+        // together: whether an artist was renamed is seen only when all of the files are read.
+        // One that is only read again (new rules, a scan cut short) is like a new one.
+        let mut before: Vec<&DirListing> = Vec::new();
+        let mut new: Vec<&DirListing> = Vec::new();
+        for l in changed {
+            let moved = |f: &walk::WalkFile| {
+                let files = &self.s.repos.files;
+                f.inode != 0
+                    && files
+                        .find_by_inode(self.lib.id, f.size, f.mtime_ns, f.inode)
+                        .is_ok_and(|rows| !rows.is_empty())
+            };
+            let other = match known.get(l.path.as_path()) {
+                Some(d) => !self.same_songs(d.id, l),
+                None => vanished && l.files.iter().any(moved),
+            };
+            if other {
+                before.push(l);
+            } else {
+                new.push(l);
+            }
+        }
+        let songs = |all: &[&DirListing]| -> u64 {
+            let audio = |l: &&DirListing| l.files.iter().filter(|f| is_audio(f)).count() as u64;
+            all.iter().map(audio).sum()
+        };
+        let total = songs(changed);
+        let mut parts: Vec<&[&DirListing]> = Vec::new();
+        let mut from = 0;
+        for to in plan::cuts(&new, plan::FIRST_STEP) {
+            parts.push(&new[from..to]);
+            from = to;
+        }
+        if !before.is_empty() || parts.is_empty() {
+            parts.push(&before);
+        }
+        let mut done = 0;
+        self.set_state(ScanState::Parsing { done, total });
+        let last = parts.len() - 1;
+        for (i, part) in parts.into_iter().enumerate() {
+            let shown = st.added.len();
+            if !self.store_step(part, known, failed, roots, steps, st)? {
+                return Ok(false);
+            }
+            if self.report.cancelled {
+                break;
+            }
+            done += songs(part);
+            self.set_state(ScanState::Parsing { done, total });
+            if i < last && st.added.len() > shown {
+                // Lists that are kept for a while are made anew. What is new is announced once,
+                // at the end.
+                self.s.events.emit(Event::LibraryChanged {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    updated: st.added[shown..].iter().take(100).copied().collect(),
+                });
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the songs of a folder are the ones that were stored.
+    fn same_songs(&self, dir: Id, l: &DirListing) -> bool {
+        let Ok(rows) = self.s.repos.files.list_dir(dir) else {
+            return false;
+        };
+        let rows: HashMap<&str, (u64, i64)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), (r.size, r.mtime_ns)))
+            .collect();
+        let mut songs = l.files.iter().filter(|f| is_audio(f));
+        songs.all(|f| rows.get(f.name.as_str()) == Some(&(f.size, f.mtime_ns)))
+    }
+
+    /// Reads the tags of these folders and stores what is in them. `false`: the run is over.
+    fn store_step(
+        &mut self,
+        part: &[&DirListing],
+        known: &HashMap<&Path, &DirRow>,
+        failed: &HashSet<&Path>,
+        roots: &[(PathBuf, PathBuf)],
+        steps: &mut plan::MusicSteps,
+        st: &mut Stored,
+    ) -> Result<bool> {
+        let unread = self.read_tags(part, known, roots, st);
+        if self.outdated() {
+            return Ok(false);
+        }
+        // Without all tags the names of the files would stand in for them, and stay.
+        if self.s.cancel.load(Ordering::SeqCst) {
+            self.report.cancelled = true;
+            return Ok(true);
+        }
+        let part: Vec<&DirListing> = part
+            .iter()
+            .copied()
+            .filter(|l| !unread.contains(&l.path))
+            .collect();
+        self.read_cues(&part, roots);
+        let plan = steps.add(&part, &self.tags, &self.cues);
+        let going = self.store_part(&part, &plan, known, failed, st, false)?;
+        st.done_dirs.extend(part.iter().map(|l| l.path.clone()));
+        // Read by now, and for a cover perhaps once more later.
+        self.let_go(roots);
+        self.tags.clear();
+        self.cues = plan::CueInput::default();
+        Ok(going)
+    }
+
+    /// Lets go of what the system keeps of the files that were read before their plan was made.
+    fn let_go(&mut self, roots: &[(PathBuf, PathBuf)]) {
+        for (dir, name) in std::mem::take(&mut self.pre_probed).into_keys() {
+            if let Some(Some(path)) = ask_inside(self.s, &dir.join(name), roots) {
+                crate::forget::forget(&path);
+            }
+        }
+    }
+
+    /// Stores a plan and marks its folders as read. `alone`: it is all of this run, so its
+    /// progress is that of the run. `false`: the library changed meanwhile, the run is over.
+    fn store_part(
+        &mut self,
+        part: &[&DirListing],
+        plan: &plan::Plan,
+        known: &HashMap<&Path, &DirRow>,
+        failed: &HashSet<&Path>,
+        st: &mut Stored,
+        alone: bool,
+    ) -> Result<bool> {
+        // Reading the tags or pictures before takes long.
+        if self.outdated() {
+            return Ok(false);
+        }
+        self.report.unmatched += plan.unmatched;
+        self.report.extras_skipped += plan.extras;
+        let total = plan.leaves.len() as u64 + plan.containers.len() as u64;
+        let mut done = 0;
+        if alone {
+            self.set_state(ScanState::Parsing { done, total });
+        }
+        self.persist_containers(plan, known, st)?;
+        done += plan.containers.len() as u64;
+        if alone {
+            self.set_state(ScanState::Parsing { done, total });
+        }
+
+        let mut cue_done: Vec<CueMark> = Vec::new();
+        let mut remark: Vec<(Id, i64)> = Vec::new();
+        // One batch at a time: all of a large library would be in memory three times.
+        for leaves in plan.leaves.chunks(self.s.cfg.batch_items.max(1)) {
+            if self.outdated() {
+                return Ok(false);
+            }
+            let mut upserts: Vec<ItemUpsert> = Vec::with_capacity(leaves.len());
+            let mut of: Vec<&Leaf> = Vec::with_capacity(leaves.len());
+            for leaf in leaves {
+                if self.s.cancel.load(Ordering::SeqCst) {
+                    self.report.cancelled = true;
+                    break;
+                }
+                if let Some(up) = self.leaf_upsert(leaf, known, st, &mut remark)? {
+                    upserts.push(up);
+                    of.push(leaf);
+                }
+            }
+            match self.s.repos.items.upsert_batch(upserts.clone()) {
+                Ok(ids) => self.leaves_stored(&of, &upserts, &ids, known, st, &mut cue_done),
+                Err(_) => {
+                    // One bad item never stops the scan: retry one by one.
+                    for (leaf, one) in of.iter().zip(&upserts) {
+                        match self.s.repos.items.upsert_batch(vec![one.clone()]) {
+                            Ok(ids) => self.leaves_stored(
+                                &[*leaf],
+                                std::slice::from_ref(one),
+                                &ids,
+                                known,
+                                st,
+                                &mut cue_done,
+                            ),
+                            Err(e) => {
+                                self.error(format!("{}: {e}", one.title));
+                                self.report.stats.unreadable += 1;
+                                let dirs = one.files.iter().map(|f| f.dir.abs_path.clone());
+                                st.failed_dirs.extend(dirs);
+                            }
+                        }
+                    }
+                }
+            }
+            if self.report.cancelled {
+                break;
+            }
+            done += leaves.len() as u64;
+            if alone {
+                self.set_state(ScanState::Parsing { done, total });
+            }
+        }
+        let complete = !self.report.cancelled && st.failed_dirs.is_empty();
+        self.store_cue_tracks(&cue_done, st.fresh, complete);
+        self.hide_empty_stand_in_seasons(plan, &st.containers);
+        self.persist_extras(plan, known, &mut remark, st)?;
+        for (file_id, at) in remark {
+            let _ = self.s.repos.files.mark_unreadable(file_id, at);
+        }
+        // Stopped in between: a folder that counts as read would never be looked at again, and
+        // what is missing of it stays missing.
+        if !self.report.cancelled {
+            self.persist_dirs(part, failed, st)?;
+        }
+        Ok(true)
+    }
+
+    /// What belongs to tracks and books beside their items, and the count.
+    fn leaves_stored(
+        &mut self,
+        leaves: &[&Leaf],
+        upserts: &[ItemUpsert],
+        ids: &[Id],
+        known: &HashMap<&Path, &DirRow>,
+        st: &mut Stored,
+        cue_done: &mut Vec<CueMark>,
+    ) {
+        self.count_ids(upserts, ids, known, &mut st.added, &mut st.updated);
+        for ((leaf, up), id) in leaves.iter().zip(upserts).zip(ids) {
+            if let Some(m) = &leaf.book {
+                self.store_book_meta(*id, m);
+            }
+            if leaf.kind != ItemKind::Track {
+                continue;
+            }
+            // A new track has no lyrics until somebody says so.
+            if (leaf.has_lyrics || up.existing.is_some())
+                && let Err(e) = self.s.repos.items.set_has_lyrics(*id, leaf.has_lyrics)
             {
                 tracing::warn!(item = %id, error = %e, "lyrics flag not stored");
             }
+            cue_done.push((*id, leaf.content.clone(), leaf.cue.clone()));
         }
     }
 
     /// Cue sheet tracks: each names the file of the first slice of its sheet and its cut. A track
     /// that is no slice (any more) loses an old cut; a fresh library has none to lose.
-    fn store_cue_tracks(
-        &mut self,
-        done: &[(Id, String, Option<plan::CueLeaf>, bool)],
-        fresh: bool,
-        complete: bool,
-    ) {
+    fn store_cue_tracks(&mut self, done: &[CueMark], fresh: bool, complete: bool) {
         if !fresh && complete {
             self.drop_stale_cue_tracks(done);
         }
@@ -843,7 +1325,7 @@ impl<'a> Run<'a> {
             .filter(|d| d.2.is_some())
             .map(|d| (d.1.as_str(), d.0))
             .collect();
-        for (id, _, cue, is_track) in done {
+        for (id, _, cue) in done {
             let slice = match cue {
                 Some(c) => {
                     let Some(anchor) = by_content.get(c.anchor.as_str()) else {
@@ -855,7 +1337,7 @@ impl<'a> Run<'a> {
                         duration_ms: c.duration_ms,
                     })
                 }
-                None if *is_track && !fresh => None,
+                None if !fresh => None,
                 None => continue,
             };
             if let Err(e) = self.s.repos.items.set_cue_track(*id, slice) {
@@ -869,10 +1351,10 @@ impl<'a> Run<'a> {
     /// deleted or lists fewer tracks, the audio file stays): they lose their cut and go missing
     /// like the items of a deleted file. Only tracks 2..N can be such; track 1 owns the file row
     /// and is in `done`.
-    fn drop_stale_cue_tracks(&mut self, done: &[(Id, String, Option<plan::CueLeaf>, bool)]) {
+    fn drop_stale_cue_tracks(&mut self, done: &[CueMark]) {
         let repos = self.s.repos.clone();
         let planned: HashSet<Id> = done.iter().map(|d| d.0).collect();
-        let tracks: Vec<Id> = done.iter().filter(|d| d.3).map(|d| d.0).collect();
+        let tracks: Vec<Id> = done.iter().map(|d| d.0).collect();
         let Ok(old) = repos.items.cue_tracks(&tracks) else {
             return;
         };
@@ -899,15 +1381,11 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Author, narrator, series and ids of the books just stored.
-    fn store_book_meta(&mut self, ids: &[Id], metas: &[Option<engine_domain::BookMeta>]) {
-        for (id, m) in ids.iter().zip(metas) {
-            if let Some(m) = m
-                && let Err(e) = self.s.repos.items.set_book_meta(*id, m)
-            {
-                tracing::warn!(item = %id, error = %e, "book fields not stored");
-                self.error(format!("book fields of {id} not stored: {e}"));
-            }
+    /// Author, narrator, series and ids of a book just stored.
+    fn store_book_meta(&mut self, id: Id, m: &engine_domain::BookMeta) {
+        if let Err(e) = self.s.repos.items.set_book_meta(id, m) {
+            tracing::warn!(item = %id, error = %e, "book fields not stored");
+            self.error(format!("book fields of {id} not stored: {e}"));
         }
     }
 
@@ -928,13 +1406,14 @@ impl<'a> Run<'a> {
         if !self.outdated() {
             self.probe_all(&probe_jobs, &dir_ids, &ok_roots);
         }
+        self.let_go(&ok_roots);
         if self.s.cancel.load(Ordering::SeqCst) {
             self.report.cancelled = true;
         }
 
         // P3: reconcile.
         self.set_state(ScanState::Reconciling);
-        if !self.outdated() {
+        if !self.outdated() && !self.report.cancelled {
             let _ = repos.libraries.set_last_scan(id, now_ms());
         }
         self.report.stats.ms = self.t0.elapsed().as_millis() as u64;
@@ -958,12 +1437,15 @@ impl<'a> Run<'a> {
 
     /// Tags of every audio file in the changed folders: stored ones for unchanged files, a header
     /// read now for new or changed ones (kept in `pre_probed`, so the probe step skips them).
+    /// Returns the folders whose drive gave no answer: they are left as they are. A folder with a
+    /// file that could not be read this once is stored and read again by the next scan.
     fn read_tags(
         &mut self,
         listings: &[&DirListing],
         known: &HashMap<&Path, &DirRow>,
         roots: &[(PathBuf, PathBuf)],
-    ) {
+        st: &mut Stored,
+    ) -> HashSet<PathBuf> {
         let s = self.s;
         let mut todo: Vec<(PathBuf, String)> = Vec::new();
         for l in listings {
@@ -995,15 +1477,68 @@ impl<'a> Run<'a> {
         }
         let found: Mutex<Vec<((PathBuf, String), engine_domain::Tier1Info)>> =
             Mutex::new(Vec::new());
+        let away: Mutex<HashSet<PathBuf>> = Mutex::default();
+        let again: Mutex<HashSet<PathBuf>> = Mutex::default();
         self.each_job(todo.len(), |i| {
             let (dir, name) = &todo[i];
-            let Some(path) = inside_root(&dir.join(name), roots) else {
+            let at = dir.join(name);
+            let Some(inside) = ask_inside(s, &at, roots) else {
+                lock(&away).insert(dir.clone());
                 return;
             };
-            if let Ok(info) = s.probe.probe(&path, s.cfg.budget) {
-                lock(&found).push(((dir.clone(), name.clone()), info));
+            let drive = s.reach.drive(&at, root_of(&at, roots));
+            let Some(path) = inside else {
+                // The folder of a drive that is gone is there and empty. A link that leads out of
+                // the library keeps its name.
+                let link = at.clone();
+                if s.reach.ask(&drive, move || link.canonicalize().is_ok()) != Some(true) {
+                    lock(&away).insert(dir.clone());
+                }
+                return;
+            };
+            let mut probed = s.probe.probe(&path, s.cfg.budget);
+            let mut looked = Look::Reads;
+            if probed.is_err() {
+                // The tool says "broken" about a file on a drive that is gone, too. And nobody
+                // starts another one for a file that does not even give its first byte.
+                let file = path.clone();
+                match s.reach.ask(&drive, move || look(&file)) {
+                    None | Some(Look::Gone) => {
+                        lock(&away).insert(dir.clone());
+                        return;
+                    }
+                    // One bad spot on a disk, or all of it: that shows with the next scan.
+                    Some(Look::Broken) if lock(&s.tags_failed).insert(at.clone()) => {
+                        lock(&away).insert(dir.clone());
+                        return;
+                    }
+                    Some(l) => looked = l,
+                }
+                // A sleeping disk needs its time once.
+                if looked == Look::Reads {
+                    probed = s.probe.probe(&path, s.cfg.budget);
+                }
+            }
+            match (probed, looked) {
+                (Ok(info), _) => lock(&found).push(((dir.clone(), name.clone()), info)),
+                (Err(_), Look::Broken) | (Err(ProbeError::Io), Look::Reads) => {
+                    lock(&again).insert(dir.clone());
+                }
+                (Err(ProbeError::OverBudget), _) | (Err(_), Look::Refused) => {
+                    if lock(&s.tags_failed).insert(at) {
+                        lock(&again).insert(dir.clone());
+                    }
+                }
+                (Err(_), _) => {} // no tags to be had: its name has to do
             }
         });
+        st.failed_dirs
+            .extend(again.into_inner().unwrap_or_else(|p| p.into_inner()));
+        let away = away.into_inner().unwrap_or_else(|p| p.into_inner());
+        for dir in &away {
+            self.error(format!("{} does not answer", dir.display()));
+        }
+        self.away.extend(away.iter().cloned());
         for (key, info) in found.into_inner().unwrap_or_default() {
             if let Some(ms) = info.duration_ms {
                 self.cues.durations.insert(key.clone(), ms);
@@ -1013,6 +1548,7 @@ impl<'a> Run<'a> {
             }
             self.pre_probed.insert(key, info);
         }
+        away
     }
 
     /// The playlist files (`.m3u`, `.m3u8`) of the walked folders, read and matched to tracks by
@@ -1042,14 +1578,11 @@ impl<'a> Run<'a> {
                     return;
                 }
                 let file = l.path.join(&f.name);
-                let Some(path) = inside_root(&file, roots) else {
-                    continue;
-                };
                 if f.size > engine_media::m3u::MAX_M3U_BYTES as u64 {
                     self.error(format!("{}: playlist is too large, skipped", f.name));
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else {
+                let Some(bytes) = read_inside(self.s, &file, roots) else {
                     continue;
                 };
                 let Some(rel) = roots.iter().find_map(|(c, _)| file.strip_prefix(c).ok()) else {
@@ -1133,13 +1666,10 @@ impl<'a> Run<'a> {
                     .rsplit_once('.')
                     .is_some_and(|(_, e)| e.eq_ignore_ascii_case("cue"))
             }) {
-                let Some(path) = inside_root(&l.path.join(&f.name), roots) else {
-                    continue;
-                };
                 if f.size > engine_media::cue::MAX_CUE_BYTES as u64 {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else {
+                let Some(bytes) = read_inside(self.s, &l.path.join(&f.name), roots) else {
                     continue;
                 };
                 self.cues.sheets.insert(
@@ -1184,10 +1714,12 @@ impl<'a> Run<'a> {
                     }
                     continue;
                 }
-                let Some(path) = inside_root(&l.path.join(&f.name), roots) else {
+                let x = read_there(s, &l.path.join(&f.name), roots, |path| {
+                    engine_media::exif::read_photo(path).unwrap_or_default()
+                });
+                let Some(x) = x else {
                     continue;
                 };
-                let x = engine_media::exif::read_photo(&path).unwrap_or_default();
                 let mut info = engine_domain::Tier1Info {
                     container: f
                         .name
@@ -1229,17 +1761,22 @@ impl<'a> Run<'a> {
                 continue;
             }
             let tag = format!("{}-{}", f.size, f.mtime_ns);
+            let orig = f.dir.abs_path.join(&f.name);
+            // A renamed photo is its own picture under the new path.
             let have = self
                 .s
                 .repos
                 .images
                 .list(ImageOwner::Item, *id)
-                .is_ok_and(|v| v.iter().any(|i| i.kind == "primary" && i.tag == tag));
+                .is_ok_and(|v| {
+                    v.iter().any(|i| {
+                        i.kind == "primary" && i.tag == tag && (heif || Path::new(&i.path) == orig)
+                    })
+                });
             if have {
                 continue;
             }
             let x = self.exif.get(&(f.dir.abs_path.clone(), f.name.clone()));
-            let orig = f.dir.abs_path.join(&f.name);
             let (path, width, height) = if heif {
                 match heif_preview(self.s, &orig, *id) {
                     Some(p) => {
@@ -1302,6 +1839,7 @@ impl<'a> Run<'a> {
         &mut self,
         chunk: &[ItemUpsert],
         ids: &[Id],
+        known: &HashMap<&Path, &DirRow>,
         added: &mut Vec<Id>,
         updated: &mut Vec<Id>,
     ) {
@@ -1310,7 +1848,12 @@ impl<'a> Run<'a> {
         for (up, id) in chunk.iter().zip(ids) {
             if up.existing.is_none() {
                 self.report.stats.items_added += 1;
-                added.push(*id);
+                self.created.insert(*id);
+                if self.lay_there(up, known) {
+                    updated.push(*id);
+                } else {
+                    added.push(*id);
+                }
             } else {
                 self.report.stats.items_updated += 1;
                 updated.push(*id);
@@ -1318,10 +1861,29 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether every file of a new entry lay there when the library was last read: newer rules read
+    /// its folder once more and see it now. Nobody is told of a new title then.
+    fn lay_there(&self, up: &ItemUpsert, known: &HashMap<&Path, &DirRow>) -> bool {
+        let Some(last) = self.lib.last_scan_at else {
+            return false;
+        };
+        !up.files.is_empty()
+            && up.files.iter().all(|f| {
+                known
+                    .get(f.dir.abs_path.as_path())
+                    .is_some_and(|d| d.fingerprint == engine_domain::READ_BY_OLDER_RULES)
+                    && f.mtime_ns / 1_000_000 < last
+            })
+    }
+
     /// SCAN-15: files modified a moment ago are looked at twice, `stable_interval` apart. A file
     /// that changed in between is taken out of this scan (it comes with the next one) and never
     /// counts as vanished. Returns the full paths of the deferred files.
-    fn defer_growing(&mut self, walked: &mut WalkResult) -> HashSet<PathBuf> {
+    fn defer_growing(
+        &mut self,
+        walked: &mut WalkResult,
+        roots: &[(PathBuf, PathBuf)],
+    ) -> HashSet<PathBuf> {
         let cfg = &self.s.cfg;
         let mut deferred = HashSet::new();
         if cfg.stable_interval.is_zero() {
@@ -1356,14 +1918,13 @@ impl<'a> Run<'a> {
                 if !waits(&l.path, f) {
                     return true;
                 }
-                let same = std::fs::metadata(l.path.join(&f.name)).is_ok_and(|m| {
-                    m.len() == f.size
-                        && m.modified().ok().is_some_and(|t| {
-                            t.duration_since(std::time::UNIX_EPOCH).is_ok_and(|d| {
-                                i64::try_from(d.as_nanos()).unwrap_or(0) == f.mtime_ns
-                            })
-                        })
+                let at = l.path.join(&f.name);
+                let drive = self.s.reach.drive(&at, root_of(&at, roots));
+                let now = self.s.reach.ask(&drive, move || {
+                    let meta = std::fs::metadata(at).ok()?;
+                    Some((meta.len(), walk::mtime_ns(&meta)))
                 });
+                let same = now.flatten() == Some((f.size, f.mtime_ns));
                 if !same {
                     deferred.insert(l.path.join(&f.name));
                 }
@@ -1445,16 +2006,16 @@ impl<'a> Run<'a> {
         Ok((vanished, gone))
     }
 
-    /// Series/artists first, then seasons/albums. Returns content key -> item id.
+    /// Series/artists first, then seasons/albums.
     fn persist_containers(
         &mut self,
         plan: &plan::Plan,
         known: &HashMap<&Path, &DirRow>,
-        fresh: bool,
-        added: &mut Vec<Id>,
-    ) -> Result<HashMap<String, Id>> {
+        st: &mut Stored,
+    ) -> Result<()> {
         let repos = self.s.repos.clone();
-        let mut ids: HashMap<String, Id> = HashMap::new();
+        let fresh = st.fresh;
+        let ids = &mut st.containers;
         // Photo albums nest as deep as the folders: one layer per depth, parents first.
         let parent_of: HashMap<&str, Option<&str>> = plan
             .containers
@@ -1473,7 +2034,9 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        let planned: HashSet<&str> = plan.containers.iter().map(|c| c.logical.as_str()).collect();
+        st.planned
+            .extend(plan.containers.iter().map(|c| c.logical.clone()));
+        let planned = &st.planned;
         let mut renamed: HashSet<Id> = HashSet::new();
         let depth = |c: &plan::Container| {
             let mut d = 0usize;
@@ -1511,7 +2074,13 @@ impl<'a> Run<'a> {
                 .filter(|c| layer.contains(&c.kind) && at_depth.is_none_or(|d| depth(c) == d))
             {
                 let mut existing = None;
-                if !fresh {
+                if let Some(id) = ids.get(&c.content) {
+                    // An earlier part made it, and this one knows more about it.
+                    if !self.created.contains(id) {
+                        continue;
+                    }
+                    existing = Some(*id);
+                } else if !fresh {
                     let cands = self.find_by_logical(&c.logical, c.legacy.as_deref())?;
                     if let Some(alive) = cands.iter().find(|x| x.has_live_file) {
                         ids.insert(c.content.clone(), alive.id);
@@ -1523,7 +2092,7 @@ impl<'a> Run<'a> {
                     if cands.is_empty()
                         && let Some(leaves) = below.get(c.content.as_str())
                         && let Some(old) = self.old_container(c, leaves, known)?
-                        && !planned.contains(old.logical_key.as_str())
+                        && !planned.contains(&old.logical_key)
                         && renamed.insert(old.id)
                     {
                         existing = Some(old.id);
@@ -1562,12 +2131,13 @@ impl<'a> Run<'a> {
                     ids.insert(key.clone(), id);
                     if up.existing.is_none() {
                         self.report.stats.items_added += 1;
-                        added.push(id);
+                        self.created.insert(id);
+                        st.added.push(id);
                     }
                 }
             }
         }
-        Ok(ids)
+        Ok(())
     }
 
     /// The row of a file found on disk: by its place, else the one that vanished elsewhere.
@@ -1715,19 +2285,19 @@ impl<'a> Run<'a> {
     /// hidden when every one of them was mapped to another season.
     fn hide_empty_stand_in_seasons(&self, plan: &plan::Plan, ids: &HashMap<String, Id>) {
         let repos = self.s.repos.clone();
+        // Season -> whether all of its episodes are stand-ins.
+        let mut only: HashMap<&str, bool> = HashMap::new();
+        for l in plan.leaves.iter().filter(|l| l.kind == ItemKind::Episode) {
+            if let Some(p) = l.parent.as_deref() {
+                *only.entry(p).or_insert(true) &= l.numbers.is_some_and(|n| n.abs_provisional);
+            }
+        }
         for c in plan
             .containers
             .iter()
             .filter(|c| c.kind == ItemKind::Season)
         {
-            let mut leaves = plan
-                .leaves
-                .iter()
-                .filter(|l| l.parent.as_deref() == Some(c.content.as_str()))
-                .peekable();
-            if leaves.peek().is_none()
-                || !leaves.all(|l| l.numbers.is_some_and(|n| n.abs_provisional))
-            {
+            if only.get(c.content.as_str()) != Some(&true) {
                 continue;
             }
             let Some(id) = ids.get(&c.content).copied() else {
@@ -1749,16 +2319,12 @@ impl<'a> Run<'a> {
     /// Stores the extras of this pass under their movie or series. The parent is looked up in
     /// the database (files of the owner folder, or the series by key), so an extras folder that
     /// changed alone still finds it. An extra without a parent is skipped.
-    #[allow(clippy::too_many_arguments)]
     fn persist_extras(
         &mut self,
         plan: &plan::Plan,
         known: &HashMap<&Path, &DirRow>,
-        fresh: bool,
-        claimed: &mut HashSet<Id>,
         remark: &mut Vec<(Id, i64)>,
-        probe_jobs: &mut Vec<ProbeJob>,
-        failed_dirs: &mut HashSet<PathBuf>,
+        st: &mut Stored,
     ) -> Result<()> {
         let repos = self.s.repos.clone();
         // One item per (parent, type, name): files of the same name in two folders join.
@@ -1816,16 +2382,7 @@ impl<'a> Run<'a> {
         }
         let mut upserts = Vec::new();
         for (parent, leaf) in &leaves {
-            let Some(mut up) = self.leaf_upsert(
-                leaf,
-                &HashMap::new(),
-                known,
-                fresh,
-                claimed,
-                remark,
-                probe_jobs,
-            )?
-            else {
+            let Some(mut up) = self.leaf_upsert(leaf, known, st, remark)? else {
                 continue;
             };
             up.parent = Some(ParentRef::Existing(*parent));
@@ -1837,7 +2394,8 @@ impl<'a> Run<'a> {
                     if let Err(e) = repos.items.upsert_batch(vec![one.clone()]) {
                         self.error(format!("{}: {e}", one.title));
                         self.report.stats.unreadable += 1;
-                        failed_dirs.extend(one.files.iter().map(|f| f.dir.abs_path.clone()));
+                        st.failed_dirs
+                            .extend(one.files.iter().map(|f| f.dir.abs_path.clone()));
                     }
                 }
             }
@@ -1916,21 +2474,18 @@ impl<'a> Run<'a> {
         Ok(None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn leaf_upsert(
         &mut self,
         leaf: &Leaf,
-        containers: &HashMap<String, Id>,
         known: &HashMap<&Path, &DirRow>,
-        fresh: bool,
-        claimed: &mut HashSet<Id>,
+        st: &mut Stored,
         remark: &mut Vec<(Id, i64)>,
-        probe_jobs: &mut Vec<ProbeJob>,
     ) -> Result<Option<ItemUpsert>> {
         let repos = self.s.repos.clone();
         let lib = self.lib.id;
+        let fresh = st.fresh;
         let parent = match &leaf.parent {
-            Some(key) => match containers.get(key) {
+            Some(key) => match st.containers.get(key) {
                 Some(id) => Some(ParentRef::Existing(*id)),
                 None => {
                     self.error(format!("{}: parent was not stored", leaf.title));
@@ -1940,6 +2495,7 @@ impl<'a> Run<'a> {
             None => None,
         };
         let mut existing_item: Option<Id> = None;
+        let (mut logical, mut content) = (leaf.logical.clone(), leaf.content.clone());
         let mut files = Vec::with_capacity(leaf.files.len());
         for lf in &leaf.files {
             let f = &lf.file;
@@ -1969,10 +2525,11 @@ impl<'a> Run<'a> {
                     let rows = repos
                         .files
                         .find_by_inode(lib, f.size, f.mtime_ns, f.inode)?;
-                    if let Some(r) = rows.into_iter().find(|r| !claimed.contains(&r.id)) {
-                        claimed.insert(r.id);
+                    if let Some(r) = rows.into_iter().find(|r| !st.claimed.contains(&r.id)) {
+                        st.claimed.insert(r.id);
                         existing_file = Some(r.id);
                         existing_item = existing_item.or(r.item_id);
+                        self.moved.extend(r.item_id);
                         tier = r.probe_tier;
                         unchanged = true;
                         if let Some(at) = r.unreadable_since {
@@ -1991,7 +2548,7 @@ impl<'a> Run<'a> {
             if is_book_file || pre.is_some() {
                 tier = 2;
             } else if !unchanged || tier == 0 {
-                probe_jobs.push(ProbeJob {
+                st.probe_jobs.push(ProbeJob {
                     dir: lf.dir.clone(),
                     name: f.name.clone(),
                     cover_only: false,
@@ -2030,7 +2587,23 @@ impl<'a> Run<'a> {
         if existing_item.is_none() && !fresh {
             // The rescan rule (2.2): reuse an item by logical key only when exactly one
             // candidate exists and it has no live file. Never guess between two.
-            let cands = self.find_by_logical(&leaf.logical, leaf.legacy.as_deref())?;
+            let mut cands = self.find_by_logical(&leaf.logical, leaf.legacy.as_deref())?;
+            // The first read of this library was cut short: a second copy of a track that was
+            // stored then gets the key it would have had in one go.
+            if leaf.kind == ItemKind::Track
+                && leaf.cue.is_none()
+                && self.lib.last_scan_at.is_none()
+                && cands
+                    .iter()
+                    .any(|c| c.has_live_file && !self.created.contains(&c.id))
+                && let Some(lf) = leaf.files.first()
+                && let Some(rel) = plan::rel_path(&self.lib.roots, &lf.dir, &lf.file.name)
+            {
+                content = format!("{content}:{}", keys::norm(rel.as_str()));
+                logical = format!("track:{content}");
+            }
+            // What an earlier batch of this run made was not there before it.
+            cands.retain(|c| !self.created.contains(&c.id));
             // A second copy of an episode that arrives later is one more file of it, as it is when
             // both are read at once.
             if cands.len() == 1
@@ -2054,8 +2627,8 @@ impl<'a> Run<'a> {
             kind: leaf.kind,
             parent,
             existing: existing_item,
-            logical_key: leaf.logical.clone(),
-            content_key: leaf.content.clone(),
+            logical_key: logical,
+            content_key: content,
             title: leaf.title.clone(),
             original_title: None,
             sort_title: keys::sort_title(&leaf.title),
@@ -2073,20 +2646,18 @@ impl<'a> Run<'a> {
     fn persist_dirs(
         &mut self,
         changed: &[&DirListing],
-        known: &HashMap<&Path, &DirRow>,
         failed: &HashSet<&Path>,
-        failed_dirs: &HashSet<PathBuf>,
-    ) -> Result<HashMap<PathBuf, Id>> {
+        st: &mut Stored,
+    ) -> Result<()> {
         let repos = self.s.repos.clone();
         let lib = self.lib.id;
-        let mut ids: HashMap<PathBuf, Id> =
-            known.iter().map(|(p, d)| (p.to_path_buf(), d.id)).collect();
+        let ids = &mut st.dir_ids;
         for l in changed {
             let dref = DirRef {
                 library: lib,
                 abs_path: l.path.clone(),
             };
-            if failed.contains(l.path.as_path()) || failed_dirs.contains(&l.path) {
+            if failed.contains(l.path.as_path()) || st.failed_dirs.contains(&l.path) {
                 if let Some(row) = repos.dirs.find(&dref)? {
                     ids.insert(l.path.clone(), row.id);
                 }
@@ -2107,7 +2678,7 @@ impl<'a> Run<'a> {
             // These fingerprints would make the next run skip folders read as the wrong type.
             repos.libraries.set_scan_rules(lib, 0)?;
         }
-        Ok(ids)
+        Ok(())
     }
 
     fn probe_all(
@@ -2291,11 +2862,73 @@ fn inside_root(path: &Path, roots: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
         .then_some(canonical)
 }
 
+/// [`inside_root`] for a drive that may hang; `None` when it gives no answer.
+fn ask_inside(s: &Scanner, path: &Path, roots: &[(PathBuf, PathBuf)]) -> Option<Option<PathBuf>> {
+    let (at, all) = (path.to_path_buf(), roots.to_vec());
+    let drive = s.reach.drive(path, root_of(path, roots));
+    s.reach.ask(&drive, move || inside_root(&at, &all))
+}
+
+/// What `read` makes of the file `path`; `None` when it left the library or its drive hangs.
+fn read_there<T: Send + 'static>(
+    s: &Scanner,
+    path: &Path,
+    roots: &[(PathBuf, PathBuf)],
+    read: impl FnOnce(&Path) -> T + Send + 'static,
+) -> Option<T> {
+    let (at, all) = (path.to_path_buf(), roots.to_vec());
+    let drive = s.reach.drive(path, root_of(path, roots));
+    s.reach
+        .ask(&drive, move || inside_root(&at, &all).map(|p| read(&p)))
+        .flatten()
+}
+
+fn read_inside(s: &Scanner, path: &Path, roots: &[(PathBuf, PathBuf)]) -> Option<Vec<u8>> {
+    read_there(s, path, roots, |p| std::fs::read(p).ok()).flatten()
+}
+
+fn is_audio(f: &walk::WalkFile) -> bool {
+    f.kind == swiftly_naming::FileKind::Audio
+}
+
+fn has_audio(l: &DirListing) -> bool {
+    l.files.iter().any(is_audio)
+}
+
+/// The configured library folder `path` lies in (the path itself when it lies in none).
+pub(crate) fn root_of<'a>(path: &'a Path, roots: &'a [(PathBuf, PathBuf)]) -> &'a Path {
+    roots
+        .iter()
+        .filter(|(_, r)| path.starts_with(r))
+        .max_by_key(|(_, r)| r.components().count())
+        .map_or(path, |(_, r)| r.as_path())
+}
+
+/// What a file says when it is read without any tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    Reads,
+    /// No rights.
+    Refused,
+    /// It is there and cannot be read.
+    Broken,
+    /// Not there (any more).
+    Gone,
+}
+
+fn look(path: &Path) -> Look {
+    use std::io::{ErrorKind, Read};
+    let read = std::fs::File::open(path).and_then(|mut f| f.read(&mut [0u8; 1]));
+    match read.map_err(|e| e.kind()) {
+        Ok(_) => Look::Reads,
+        Err(ErrorKind::PermissionDenied) => Look::Refused,
+        Err(ErrorKind::NotFound | ErrorKind::NotADirectory) => Look::Gone,
+        Err(_) => Look::Broken,
+    }
+}
+
 fn can_read(path: &Path) -> bool {
-    use std::io::Read;
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read(&mut [0u8; 1]))
-        .is_ok()
+    look(path) == Look::Reads
 }
 
 fn probe_one(
@@ -2313,16 +2946,24 @@ fn probe_one(
         return Outcome::Skipped;
     };
     let at = job.dir.join(&job.name);
-    let Some(path) = inside_root(&at, roots) else {
-        // A drive that dropped out says nothing about the file: the next scan tries again.
-        if std::fs::canonicalize(&at).is_err() {
-            return Outcome::Broken(false, format!("{}: not reachable", job.name));
+    // A drive that dropped out or hangs says nothing about the file: the next scan tries again.
+    let away = || Outcome::Broken(false, format!("{}: not reachable", job.name));
+    let Some(inside) = ask_inside(s, &at, roots) else {
+        return away();
+    };
+    let Some(path) = inside else {
+        let (drive, link) = (s.reach.drive(&at, root_of(&at, roots)), at.clone());
+        if s.reach.ask(&drive, move || link.canonicalize().is_ok()) != Some(true) {
+            return away();
         }
         let _ = s.repos.files.mark_unreadable(row.id, now);
         return Outcome::Broken(false, format!("{}: left the library root", job.name));
     };
+    let _after = crate::forget::ForgetAfter(&path);
     if job.cover_only {
-        return Outcome::Cover(thumbnail(s, &row, &path, None, now));
+        let info = s.repos.files.media_info(row.id).ok().flatten();
+        let duration = info.and_then(|i| i.duration_ms);
+        return Outcome::Cover(thumbnail(s, &row, &path, duration, now));
     }
     let read = || {
         if chapters && row.kind == FileKind::Audio {
@@ -2331,9 +2972,15 @@ fn probe_one(
             s.probe.probe(&path, s.cfg.budget).map(|i| (i, Vec::new()))
         }
     };
+    let file = path.clone();
+    let drive = s.reach.drive(&at, root_of(&at, roots));
+    let readable = || {
+        let file = file.clone();
+        s.reach.ask(&drive, move || can_read(&file))
+    };
     let mut probed = read();
-    // A sleeping disk needs its time once.
-    if matches!(probed, Err(ProbeError::OverBudget)) {
+    // A sleeping disk needs its time once. One that hangs gets no second tool to hang.
+    if matches!(probed, Err(ProbeError::OverBudget)) && readable().is_some() {
         probed = read();
     }
     match probed {
@@ -2362,7 +3009,7 @@ fn probe_one(
         Err(e) => {
             // The mark stays until the file changes, so it is only for a file that can be read
             // and still makes no sense, not for a missing drive, missing rights or ffprobe.
-            if e != ProbeError::Io && can_read(&path) {
+            if e != ProbeError::Io && readable() == Some(true) {
                 let _ = s.repos.files.mark_unreadable(row.id, now);
             } else {
                 lock(&s.probe_failed).insert(path.clone());
@@ -2507,6 +3154,13 @@ fn embedded_cover(s: &Scanner, row: &FileRow, path: &Path, now: i64) -> bool {
             fetched_at: now,
         })
         .is_ok()
+}
+
+/// This thread and the tools it starts leave processor and disk to whoever watches or searches.
+/// Only for threads that end with their work. Only on Linux: elsewhere it is for the whole program.
+fn behind_others() {
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::nice(10);
 }
 
 fn _kind_used(_: LibraryKind, _: EngineError) {}

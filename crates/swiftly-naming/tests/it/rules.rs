@@ -552,3 +552,36 @@ fn anime_bracket_episode_numbers() {
     // A bare title in brackets is not an episode.
     assert_eq!(movie("[rec].mkv").title, "[rec]");
 }
+
+#[test]
+fn both_numbers_of_a_double_episode_are_read() {
+    let p = show("Show/Season 1/Show - S01E04+E05.mkv");
+    assert_eq!((p.episode, p.ep_end), (Some(4), Some(5)));
+    assert_eq!(p.episode_title, None);
+    let p = show("Show/Season 01/Show - 01-02.mkv");
+    assert_eq!((p.season, p.episode, p.ep_end), (Some(1), Some(1), Some(2)));
+    let p = show("Show/Show - 01-02 [1080p].mkv");
+    assert_eq!((p.abs_ep, p.ep_end), (Some(1), Some(2)));
+    // A year, a date or a number that goes down is no second episode.
+    assert_eq!(show("Show/Season 1/Show - 05-2019.mkv").ep_end, None);
+    assert_eq!(show("Show/Season 1/Show - 05-03.mkv").ep_end, None);
+}
+
+#[test]
+fn the_word_for_episode_is_no_name_of_a_show() {
+    let p = show("The Show/Season 1/Folge 5.mkv");
+    assert_eq!((p.title.as_str(), p.episode), ("The Show", Some(5)));
+    let p = show("Episodes/Season 1/Episodes 05.mkv");
+    assert_eq!(p.title, "Episodes");
+}
+
+#[test]
+fn a_season_folder_may_carry_release_words() {
+    let of = |d: &str| parse_season_dir(d).map(|s| s.number);
+    assert_eq!(of("Season 1 Remux"), Some(1));
+    assert_eq!(of("Staffel 02 1080p BluRay"), Some(2));
+    assert_eq!(of("S03 2160p WEB-DL"), Some(3));
+    assert_eq!(of("Series 7 The Contenders"), None);
+    let p = show("The Show/Season 1 Remux/01. Pilot.mkv");
+    assert_eq!((p.title.as_str(), p.season), ("The Show", Some(1)));
+}

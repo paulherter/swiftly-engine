@@ -63,7 +63,8 @@
       followMusic({
         look,
         now,
-        told: (r) => change(put(now(), r, { id: session.user?.id, manage: musicFlag.rights?.manage }))
+        told: (r) => change(put(now(), r, { id: session.user?.id, manage: musicFlag.rights?.manage })),
+        gone: (id) => change(now().filter((r) => r.id !== id))
       })
     ).stop;
   });

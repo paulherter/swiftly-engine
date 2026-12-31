@@ -104,6 +104,19 @@ fn every_notice_event_has_its_own_words_in_both_languages() {
     }
 }
 
+/// A plugin speaks under its own name: what it says can not look like a word of the server.
+#[test]
+fn a_plugin_speaks_under_its_own_name() {
+    let args = json!({"plugin": "Watched films", "text": "Done"});
+    for l in [Lang::De, Lang::En] {
+        let w = words(E::PluginMessage, &args, l);
+        assert_eq!(
+            (w.title.as_str(), w.sub.as_str()),
+            ("Watched films", "Done")
+        );
+    }
+}
+
 #[test]
 fn a_language_tag_is_german_or_english() {
     for (tag, lang) in [

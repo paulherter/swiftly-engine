@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.1.0-beta.5
+
+- Series: a new episode has its buttons for skipping the intro and the credits soon after it is here, also by day. Before, a night job that had not finished could keep a new season waiting for days. A large new library is still done at night.
+- Series: whoever watches a new season in one go gets the buttons of the next episodes meanwhile, as long as the film is not converted and the server has little to do.
+- Series: intros and credits are found more exactly, also when a season has more than one opening. A chapter named "Defending" or "The Ending" is no longer taken for the credits.
+- Series: in the browser the card for the next episode comes with the start of the credits.
+- Films and series: every title has one page, on the server or not. When a requested title arrives, its button turns into "Play" without loading the page anew. A trailer opens at YouTube when there is none of your own.
+- Libraries: a long list goes on loading when you reach its end quickly. Before, it could stop there.
+- Collections and playlists show their picture at once when you come back to them.
+- Music: in Safari the lyrics no longer jump back while they glide.
+- Playback: whoever stops or goes on during the credits has seen the title, in every app. Before, an episode with long credits stayed under "Continue watching".
+- New titles get their preview pictures and subtitles by day, also while a night job waits for the evening.
+- Settings > System > Tasks: the hours of the night work can be set there.
+- A disk that hangs no longer stops all the background work, and "Stop" ends all work of a task.
+- Series: the next episode is the same everywhere, on the start page, on the page of the series, in the player and in the apps: the one after the episode you watched last. Watching an old episode again goes on from there. Specials come only for who is watching them.
+- Series with hundreds of episodes open at once: the season you are in comes first, the others when you open them.
+- Films: two folders of one library with the same film, like "Film (2009)" and "Film (2009) 4K", are one title with two versions once both have the same number at TMDB or IMDb. What you watched, favorites and collections count for both. If a number was wrong, choose that version and "Match again" takes them apart.
+- Series: a file without a number in a season folder is listed by its name instead of being left out; it never comes up as the next episode. "E04+E05" and "01-02" count as double episodes, and folders like "Season 1 Remux" and files like "Folge 5" stay with their show.
+- Live TV: guides that start with the usual XMLTV header are read. Before, they were refused and the guide stayed empty.
+- Live TV: a single stray `&`, a missing end time or a time zone like `CET` no longer costs the guide.
+- Live TV: favorites stay when a provider changes the addresses of its channels.
+- Live TV: in Jellyfin apps the guide has programs for every channel, also with a very long channel list, and programs no longer lie over each other.
+- Live TV: channels whose playlist is not marked as one play in Swiftly Player and other apps.
+- Live TV: channels somebody left without closing no longer use up all places.
+- Subtitles: downloading one never replaces a file you already have. A second one in the same language gets a number.
+- Subtitles: picture subtitles of a Blu-ray show in the browser without converting the film.
+- Subtitles: files named like `Movie.English.srt`, `Movie.pt-BR.srt` or `Movie_en.srt` are found with their language.
+- Subtitles: old files in Russian, Polish, Greek and other scripts are readable, styled ones too.
+- Subtitles: the version for the deaf and hard of hearing stays chosen for the next episode.
+- Requests: popular films and series can be narrowed to one streaming service, and the rows go on when you scroll. Blocked titles are no longer offered.
+- Requests: a title stands once, with its seasons, how they stand and when it was asked for. Whoever manages requests also sees who asked.
+- Music: a large collection shows its first albums within seconds and grows while it is read. The first scan takes much less memory.
+- Libraries: a drive that hangs no longer holds up the scan of the others or the search for new files, and its titles stay. Another one mounted in its place is read without a restart.
+- Libraries: a scan cut short by a restart goes on where it was. No title is left out, and songs keep no file names because their drive went away for a moment.
+- Music: every artist has one page with the same rows, on the server or not: the songs heard most, the newest release, albums and singles from new to old. What is here plays, what is missing can be requested.
+- Music: the page of an artist opens with a wide head: the picture the connected Lidarr has of them, else their own picture, soft behind the round one. Name and buttons stand at the same place for every artist.
+- Music: charts of the week, month, year and all time, and new music of your artists, near the top of the start page. They show while a Lidarr is connected and somebody may request.
+- Music: a song that is not here opens a sheet with the single or album that brings it. The button names what is requested.
+- Music: every name of an artist leads to their page, also in tiles, in the queue and in the full player.
+- Music: similar artists and suggestions from ListenBrainz are there but off, because their address names no terms. `SWIFTLY_SIMILAR_ARTISTS=on` switches them on.
+- Music: accounts with an age limit see no charts and no suggestions from outside.
+- Music: playlists with more than 5,000 songs are complete. The page loads on while you scroll, and playing and shuffling take every song. A queue holds up to 50,000.
+- Music: guests like "Tyler, The Creator" and "Simon & Garfunkel" stay one name.
+- Recently added: a series with a new season stands in front again, in the browser and in Swiftly Player. Before, only its oldest episode counted. A better file for an old episode changes nothing.
+- Apps: a search in Swiftly Music, Swiftly Player and other Jellyfin or Subsonic apps finds like the one in the browser: the exact title first, umlauts written out and small mistakes understood.
+- Apps: playlists and artists with more than 1000 songs are complete.
+- Apps: Swiftly Music shows the format of the songs in a playlist and the number of albums of a genre, and no playlists of films.
+- Apps: "watch again" in Swiftly Player goes on after the episode you saw last.
+- Apps: lists without pictures, and lists that name the files, are read with far fewer steps.
+- Plugins: administrators can install small programs from public sources, under Settings > Connections > Plugins. Before the install the server shows what a plugin hears about, where it connects to and what it may do. A plugin runs closed in, and one that keeps failing is switched off. Two come with our own source: a collection for the new films of every year, and a message at your 10th, 25th, 50th and 100th film. docs/plugins.md says how to build and publish your own.
+- Moving from Jellyfin: a song that cannot be read, an empty library or a restart during the first scan no longer hold up the people until every file is checked.
+
 ## 0.1.0-beta.4
 
 - Music requests: a tap on an album or an artist opens its page and asks for nothing. Only the button there asks, and a whole artist is confirmed first, with the number of albums.

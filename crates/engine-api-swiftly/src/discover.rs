@@ -73,6 +73,7 @@ pub(crate) fn routes() -> Vec<Entry> {
     vec![
         ("/discover/rows", &["GET"], get(rows)),
         ("/discover/rows/{id}", &["GET"], get(row)),
+        ("/discover/services", &["GET"], get(services)),
         ("/music/discover/top-artists", &["GET"], get(top_artists)),
         (
             "/admin/discover",
@@ -127,6 +128,8 @@ fn item_of(r: RowItem) -> w::DiscoverItem {
         image: None,
         status: status(r.status),
         in_library_item_id: r.in_library_item_id,
+        request_id: r.request_id,
+        on_watchlist: r.on_watchlist.then_some(true),
     }
 }
 
@@ -185,20 +188,28 @@ fn row_head(s: &Slider, de: bool) -> w::DiscoverRow {
         kind: s.kind.as_str().to_owned(),
         media: s.media.map(|m| m.as_str().to_owned()),
         items: None,
+        next_page: None,
+        edition: None,
     }
 }
+
+/// The tiles of one page of a row, and where it goes on.
+/// Titles, the page after them, and the edition they belong to.
+type Tiles = (Vec<w::DiscoverItem>, Option<u32>, Option<i64>);
 
 /// Newest library titles that can be shown as tiles (movies and series), `page` of 20.
 async fn library_items(
     st: &V1State,
     session: &engine_core::Session,
     page: u32,
-) -> Result<Vec<w::DiscoverItem>, ApiError> {
+) -> Result<Tiles, ApiError> {
     const PAGE: usize = 20;
-    let page = page.clamp(1, 25) as usize;
+    const LAST: usize = 25;
+    let page = page.clamp(1, LAST as u32) as usize;
     let s = session.clone();
     let views = blocking(&st.core, move |c| c.latest(&s, None, (PAGE * page) as u32)).await?;
-    Ok(views
+    let more = views.len() == PAGE * page && page < LAST;
+    let items = views
         .iter()
         .map(map::item_view)
         .filter(|i| matches!(i.kind, w::ItemKind::Movie | w::ItemKind::Series))
@@ -223,8 +234,11 @@ async fn library_items(
             image: i.image,
             status: w::DiscoverStatus::Available,
             in_library_item_id: Some(i.id.to_string()),
+            request_id: None,
+            on_watchlist: None,
         })
-        .collect())
+        .collect();
+    Ok((items, more.then_some(page as u32 + 1), None))
 }
 
 /// "Neue Alben": new albums of the library's artists, each marked by the viewer's own music
@@ -282,6 +296,8 @@ async fn music_items(
                 image: None,
                 status: status(status_of(false, state)),
                 in_library_item_id: None,
+                request_id: None,
+                on_watchlist: None,
             }
         })
         .collect())
@@ -331,6 +347,8 @@ async fn top_artist_items(
                 image: None,
                 status: status(status_of(a.in_library, state)),
                 in_library_item_id: None,
+                request_id: None,
+                on_watchlist: None,
             }
         })
         .collect())
@@ -356,26 +374,34 @@ async fn items_of(
     who: Actor,
     s: Slider,
     page: u32,
+    service: Option<i64>,
+    edition: Option<i64>,
     music: MusicSide,
     de: bool,
-) -> Result<Vec<w::DiscoverItem>, ApiError> {
+) -> Result<Tiles, ApiError> {
+    if service.is_some() && s.kind != RowKind::Popular {
+        return Err(ApiError(EngineError::invalid(
+            "service",
+            "only a popular row has services",
+        )));
+    }
     if s.kind.is_music_row() {
-        return music_items(&st, &session, &music, who, de, page, s.kind).await;
+        let items = music_items(&st, &session, &music, who, de, page, s.kind).await?;
+        return Ok((items, None, None));
     }
     if s.kind.is_library_row() {
         return library_items(&st, &session, page).await;
     }
     let policy = session.user.policy.clone();
-    let mut items: Vec<w::DiscoverItem> = svc
-        .row_items(&who, &policy, &s, page)
-        .await?
-        .into_iter()
-        .map(item_of)
-        .collect();
+    let found = svc
+        .row_page(&who, &policy, &s, page, service, edition)
+        .await?;
+    let mut items: Vec<w::DiscoverItem> = found.items.into_iter().map(item_of).collect();
     let ids: Vec<Option<engine_domain::Id>> = items
         .iter()
         .map(|i| i.in_library_item_id.as_deref().and_then(|v| v.parse().ok()))
         .collect();
+    let closed_for = session.clone();
     let seen = blocking(&st.core, move |c| {
         Ok(ids
             .iter()
@@ -383,12 +409,34 @@ async fn items_of(
             .collect::<Vec<bool>>())
     })
     .await?;
+    let title = |i: &w::DiscoverItem| {
+        let kind = if i.kind == "tv" {
+            RequestKind::Tv
+        } else {
+            RequestKind::Movie
+        };
+        i.tmdb_id.map(|id| (kind, id))
+    };
+    let mut unsure = Vec::new();
     for (i, ok) in items.iter_mut().zip(seen) {
-        if !ok {
-            i.in_library_item_id = None;
+        if !ok && i.in_library_item_id.take().is_some() {
+            unsure.extend(title(i));
         }
     }
-    Ok(items)
+    // Another copy can lie where they may look; without one it is not here for them.
+    let closed = crate::requests::closed_to(&st, &closed_for, &svc, unsure).await?;
+    for i in &mut items {
+        if title(i).is_some_and(|t| closed.contains(&t))
+            && matches!(
+                i.status,
+                w::DiscoverStatus::Available | w::DiscoverStatus::Partial
+            )
+        {
+            i.status = w::DiscoverStatus::None;
+            i.request_id = None;
+        }
+    }
+    Ok((items, found.next_page, found.edition))
 }
 
 /// Rows exist only while the built-in requests answer (not while Seerr holds the requests).
@@ -462,6 +510,12 @@ async fn top_artists(
     ok(&crate::music_api::top_artist_row(&st, a.session.clone(), side.top.clone(), de, 20).await)
 }
 
+/// The streaming services a popular row can be narrowed to.
+async fn services(State(st): State<V1State>, a: Authed, svc: Svc, proxy: Proxy) -> Out {
+    builtin_only(&st, &svc.0, proxy.is_some()).await?;
+    ok(&svc.0.services(&actor(&a)).await?)
+}
+
 /// A row's name; it is only compared with the configured rows, never used as a path.
 #[derive(Deserialize)]
 #[serde(transparent)]
@@ -470,6 +524,10 @@ struct RowId(String);
 #[derive(Deserialize, Default)]
 struct PageQuery {
     page: Option<u32>,
+    /// A number of `GET /discover/services`; popular rows only.
+    service: Option<i64>,
+    /// The `edition` of the page before.
+    edition: Option<i64>,
 }
 
 #[allow(clippy::too_many_arguments)] // axum extractors, one per argument
@@ -494,19 +552,23 @@ async fn row(
         return Err(ApiError(EngineError::NotFound));
     }
     let de = wants_german(&headers);
-    let items = items_of(
+    let (items, next_page, edition) = items_of(
         st.clone(),
         a.session.clone(),
         svc.0.clone(),
         actor(&a),
         slider.clone(),
         q.page.unwrap_or(1),
+        q.service,
+        q.edition,
         music,
         de,
     )
     .await?;
     let mut head = row_head(&slider, de);
     head.items = Some(items);
+    head.next_page = next_page;
+    head.edition = edition;
     Ok(Json(
         serde_json::to_value(head).map_err(|e| ApiError(EngineError::Io(e.to_string())))?,
     ))
@@ -597,6 +659,8 @@ pub(crate) async fn home_fields(
                 who,
                 s.clone(),
                 1,
+                None,
+                None,
                 music.clone(),
                 de,
             ))
@@ -604,7 +668,7 @@ pub(crate) async fn home_fields(
         .collect();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
     for (i, t) in tasks.into_iter().enumerate() {
-        if let Ok(Ok(Ok(items))) = tokio::time::timeout_at(deadline, t).await
+        if let Ok(Ok(Ok((items, ..)))) = tokio::time::timeout_at(deadline, t).await
             && !items.is_empty()
         {
             rows[i].items = Some(items);

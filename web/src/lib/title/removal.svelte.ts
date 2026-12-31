@@ -4,7 +4,7 @@ import type { DeleteAnswer, DeleteFile, DeletePart, DeletePreview, Item } from '
 import { t } from '../i18n';
 import { toast } from '../parts/toast';
 import { news } from '../state/library-news.svelte';
-import { blocked, brokeByChange, brokeOff, filesOf, firstPicked, goneText, isChange, NO_LIST, openFiles, pickedAfterChange, refusal, stillPicked, usable } from './delete-rules';
+import { aboutPicked, blocked, brokeByChange, brokeOff, filesOf, goneText, isChange, NO_LIST, openFiles, pickedAfterChange, refusal, stillPicked, usable, type About } from './delete-rules';
 
 /** One state of the window. `running`: the server is deleting this title, for whomever; `stuck`: nothing can be ticked and why; `left`: the library has nothing of it any more, but a file that may be the
  * title still lies there; `gone`: the title is no longer in the library. */
@@ -45,13 +45,19 @@ export class Removal {
   /** The window is open. */
   seen = true;
   /** What is ticked once the list is here. */
-  #pick: Pick1 = firstPicked;
+  #pick: Pick1;
+  /** Counts up when it is opened from something else: what broke off before says nothing about that. */
+  #aim = 0;
+  #anew = false;
   #turn = 0;
   constructor(
     public item: Pick<Item, 'id' | 'title' | 'kind'>,
     private api: Api = v1,
-    private pause = 4000
-  ) {}
+    private pause = 4000,
+    /** what it is opened from: ticked at first */ private about: About = {}
+  ) {
+    this.#pick = (d) => aboutPicked(d, about);
+  }
 
   get busy(): boolean {
     return this.view.kind === 'sending';
@@ -95,7 +101,7 @@ export class Removal {
           if (ran) this.rev++;
           const text = blocked(data);
           this.picked = text ? [] : this.#pick(data);
-          this.repeat = !!this.broke && this.picked.length > 0;
+          this.repeat = !!this.broke && !this.#anew && this.picked.length > 0;
           this.view = text ? { kind: 'stuck', text, retry: this.note !== '' || !!this.broke || PASSING.includes(data.code ?? ''), parts: data.parts } : { kind: 'choose', data, problem: '' };
           return;
         }
@@ -116,6 +122,8 @@ export class Removal {
     if (this.view.kind !== 'choose' || !this.picked.length || this.missing.length) return;
     const data = this.view.data;
     const picked = this.picked;
+    const aim = this.#aim;
+    this.#anew = false;
     const files = filesOf(this.#chosen(data)).map((f) => f.id);
     this.view = { kind: 'sending', data };
     this.note = '';
@@ -125,7 +133,7 @@ export class Removal {
     try {
       answer = await this.api.deleteTitle(this.item.id, data.fingerprint, picked, files);
     } catch (e) {
-      return this.#refused(e, data, picked);
+      return this.#refused(e, data, picked, aim);
     }
     this.rev++;
     // Not done is not gone, whatever the library knows of it.
@@ -137,17 +145,17 @@ export class Removal {
     }
     this.broke = { data, answer };
     this.#tell(brokeOff(answer));
-    this.#pick = (d) => (brokeByChange(answer) ? pickedAfterChange(data, d, picked) : stillPicked(d, picked));
+    this.#next(aim, (d) => (brokeByChange(answer) ? pickedAfterChange(data, d, picked) : stillPicked(d, picked)));
     await this.look();
   }
-  #refused(e: unknown, data: DeletePreview, picked: string[]): Promise<void> | void {
+  #refused(e: unknown, data: DeletePreview, picked: string[], aim: number): Promise<void> | void {
     if (status(e) === 404) return this.#vanished();
     const code = e instanceof ApiError ? e.code : '';
     if (isChange(code) || code === 'delete_running') {
       this.#tell(refusal(e));
       if (isChange(code)) this.note = 'changed';
       if (code !== 'delete_changed' && isChange(code)) this.changed = refusal(e);
-      this.#pick = (d) => pickedAfterChange(data, d, picked);
+      this.#next(aim, (d) => pickedAfterChange(data, d, picked));
       return this.look();
     }
     // Without a clear answer nobody knows how far it came: look again.
@@ -155,12 +163,13 @@ export class Removal {
       this.note = 'lost';
       this.rev++;
       this.#tell(t('Keine Antwort. Es ist nicht klar, was gelöscht ist.'));
-      this.#pick = (d) => stillPicked(d, picked);
+      this.#next(aim, (d) => stillPicked(d, picked));
       return this.look(TRIES);
     }
     const problem = refusal(e);
     this.#tell(problem);
-    this.repeat = true;
+    this.repeat = aim === this.#aim;
+    if (!this.repeat) this.picked = this.#pick(data);
     this.view = status(e) === 403 ? { kind: 'stuck', text: problem, retry: false } : { kind: 'choose', data, problem };
   }
 
@@ -169,9 +178,20 @@ export class Removal {
     if (this.view.kind === 'done') void toast(goneText(this.view.data, this.view.answer));
     this.#forget();
   };
-  /** The window is open again: what was left half way is looked at anew. */
-  back() {
+  /** What is ticked next time, unless the window was opened from something else meanwhile. */
+  #next(aim: number, pick: Pick1) {
+    if (aim === this.#aim) this.#pick = pick;
+  }
+  /** The window is open again: what was left half way is looked at anew. From another season, or a request in another quality, the
+   * report stays, but that one is ticked. */
+  back(about: About = {}) {
     this.seen = true;
+    if ((about.season !== undefined || about.is4k !== undefined) && (about.season !== this.about.season || about.is4k !== this.about.is4k)) {
+      this.about = about;
+      this.#aim++;
+      this.#anew = true;
+      this.#pick = (d) => aboutPicked(d, about);
+    }
     if (this.view.kind !== 'sending') void this.look(this.note === 'lost' ? TRIES : 1);
   }
   /** The window closed. Only a delete that runs or did not end well is kept for the next time. */
@@ -204,14 +224,14 @@ const status = (e: unknown): number => (e instanceof ApiError ? e.status : 0);
 const noAnswer = (e: unknown): boolean => !(e instanceof ApiError) || e.kind === 'offline' || e.status >= 500;
 
 const kept = new Map<string, Removal>();
-/** The delete of a title: the one that still runs or broke off, else a new one. */
-export function removalOf(item: Pick<Item, 'id' | 'title' | 'kind'>): Removal {
+/** The delete of a title: the one that still runs or broke off, else a new one. `about`: what it is opened from. */
+export function removalOf(item: Pick<Item, 'id' | 'title' | 'kind'>, about: About = {}): Removal {
   const old = kept.get(item.id);
   if (old) {
-    old.back();
+    old.back(about);
     return old;
   }
-  const r = new Removal(item);
+  const r = new Removal(item, undefined, undefined, about);
   kept.set(item.id, r);
   void r.look();
   return r;

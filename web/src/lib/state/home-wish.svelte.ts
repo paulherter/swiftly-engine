@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { toast } from '../parts/toast';
 import { issueRights } from './issues.svelte';
 import { follow, isTold, newer } from './request-live';
+import { reload } from './reload';
 import { requestsFlag } from './requests.svelte';
 import { session } from './session.svelte';
 
@@ -22,6 +23,11 @@ class HomeWish {
   #manages = false;
   #live: ReturnType<typeof follow> | undefined;
   #now = $state(Date.now());
+  constructor() {
+    // Loaded anew: it stands with the rows of the start page, or it would push them down.
+    const [was] = reload.keeps('home-wish', 1, () => (this.#block ? [[this.#who, this.#block]] : []));
+    if (was) [this.#who, this.#block] = was as [string, WishBlock];
+  }
 
   arrivals = $derived(this.#block ? arrivals(this.#block, this.#now) : []);
   rail = $derived(this.#block ? underWay(this.#block.rows, this.#now) : []);

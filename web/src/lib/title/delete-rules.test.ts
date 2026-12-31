@@ -4,7 +4,7 @@ import { ApiError } from '../api/core';
 import type { DeleteAnswer, DeleteFile, DeletePart, DeletePreview } from '../api/types';
 import { DELETE_CODES } from '../i18n/delete';
 import { en, lang } from '../i18n';
-import { allFacts, blocked, brokeByChange, bySeason, deleteWord, filesOf, firstPicked, flipSeason, foldersOf, goneText, isChange, kindsText, lastWord, leftFiles, leftOver, missingText, openFiles, partFacts, partName, pickedAfterChange, refusal, report, scaleOf, sentence, sharedText, staying, stayText, staysOf, tickOf, unlisted, usable, versionName, versionsText } from './delete-rules';
+import { aboutPicked, allFacts, blocked, brokeByChange, bySeason, deleteWord, filesOf, firstPicked, flipSeason, foldersOf, goneText, isChange, kindsText, lastWord, leftFiles, leftOver, missingText, openFiles, partFacts, partName, pickedAfterChange, refusal, report, scaleOf, sentence, sharedText, staying, stayText, staysOf, tickOf, unlisted, usable, versionName, versionsText } from './delete-rules';
 
 const GB = 1024 ** 3;
 const part = (id: string, more: Partial<DeletePart> = {}): DeletePart => ({ id, season: null, quality: 'hd', picture: 'hd', service: 'Radarr', way: 'radarr', files: 1, episodes: 0, bytes: GB, downloads: [], requests: 0, requestIds: [], possible: true, why: null, code: null, values: null, stays: [], list: [], ...more });
@@ -63,6 +63,21 @@ describe('what is ticked', () => {
   it('a film starts with every part that can go, a series with none', () => {
     expect(firstPicked(preview('movie', [part('a'), part('b', { quality: '4k' }), part('c', { possible: false })]))).toEqual(['a', 'b']);
     expect(firstPicked(preview('series', [season(1), season(2)]))).toEqual([]);
+  });
+  it('from an open season that one is ticked, never one that is only asked for', () => {
+    const d = preview('series', [season(1), season(2), season(2, { quality: '4k' }), season(3, { possible: false }), season(5, { files: 0, requests: 1 })]);
+    expect(aboutPicked(d, { season: 2 })).toEqual(['s2', 's24k']);
+    expect([3, 4, 5].map((season) => aboutPicked(d, { season }))).toEqual([[], [], []]);
+    expect(aboutPicked(d, {})).toEqual([]);
+  });
+  it('from a request only its own quality is ticked, nothing when that has no files', () => {
+    const show = preview('series', [season(1), season(2), season(2, { quality: '4k' }), season(3), season(3, { quality: '4k', files: 0, requests: 1 })]);
+    expect([true, false].map((is4k) => aboutPicked(show, { season: 2, is4k }))).toEqual([['s24k'], ['s2']]);
+    expect(aboutPicked(show, { season: 3, is4k: true })).toEqual([]);
+    const film = preview('movie', [part('a'), part('b', { quality: '4k' })]);
+    expect([true, false].map((is4k) => aboutPicked(film, { is4k }))).toEqual([['b'], ['a']]);
+    expect(aboutPicked(film, {})).toEqual(['a', 'b']);
+    expect(aboutPicked(preview('movie', [part('a')]), { is4k: true })).toEqual([]);
   });
   it('a season takes its normal and its 4K part, not one that can not go, and gives both back', () => {
     const l = [season(1), season(1, { quality: '4k' }), season(1, { id: 'no', possible: false })];

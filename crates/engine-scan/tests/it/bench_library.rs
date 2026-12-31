@@ -126,3 +126,75 @@ fn ten_k_library_matches_expected() {
         started.elapsed()
     );
 }
+
+/// How long newer rules keep a big library busy, with the real database: 100 000 files.
+#[test]
+#[ignore = "a measurement"]
+fn a_big_library_read_again_under_newer_rules() {
+    use engine_domain::{ItemQuery, ItemRepo, LibraryRepo, NewLibrary};
+    let size = if std::env::var_os("BIG").is_some() {
+        Size::K100
+    } else {
+        Size::K10
+    };
+    let plan = generate::plan(GenConfig { size, seed: 1 });
+    let t = Tmp::new("rules-big");
+    generate::write(&plan, &t.0).unwrap();
+    let cache = Tmp::new("rules-cache");
+    let db = Tmp::new("rules-db");
+    let store =
+        engine_db::Store::open(&db.0.join("e.db"), engine_db::DbOptions::default()).unwrap();
+    let mut cfg = engine_scan::ScanConfig::new(cache.0.clone());
+    cfg.stable_interval = std::time::Duration::ZERO;
+    let probe = std::sync::Arc::new(StubProbe::default());
+    let scanner = engine_scan::Scanner::new(
+        engine_scan::Repos::from_one(std::sync::Arc::new(store.clone())),
+        std::sync::Arc::<StubProbe>::clone(&probe) as _,
+        cfg,
+    );
+    for (kind, dir) in [
+        (LibraryKind::Movies, "movies"),
+        (LibraryKind::Shows, "series"),
+    ] {
+        let lib = LibraryRepo::create(
+            &store,
+            NewLibrary {
+                name: dir.into(),
+                kind,
+                roots: vec![t.0.join(dir)],
+                language: None,
+                country: None,
+                music_enabled: false,
+                now: 1,
+            },
+        )
+        .unwrap();
+        let ask = || {
+            let started = Instant::now();
+            let rep = scanner.scan_library(lib.id).unwrap();
+            (
+                started.elapsed(),
+                rep.stats.files_seen,
+                rep.stats.items_added,
+            )
+        };
+        let first = ask();
+        let same = ask();
+        let before = probe.count();
+        let count = || {
+            let q = ItemQuery {
+                library: Some(lib.id),
+                limit: 1,
+                ..ItemQuery::default()
+            };
+            ItemRepo::query(&store, &q).unwrap().total
+        };
+        let items = count();
+        LibraryRepo::set_scan_rules(&store, lib.id, 1).unwrap();
+        let again = ask();
+        println!(
+            "MEASURED {dir}: first {first:?}, unchanged {same:?}, newer rules {again:?}, items {items:?}"
+        );
+        assert_eq!((again.2, probe.count(), count()), (0, before, items));
+    }
+}

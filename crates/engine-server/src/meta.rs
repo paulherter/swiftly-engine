@@ -830,6 +830,35 @@ pub fn artist_pictures(
     })
 }
 
+/// Wide pictures of artists from the Lidarr the admin connected, kept in `<cache>/wide`.
+pub fn wide_pictures(
+    music: engine_requests::MusicRequests,
+    cache_dir: &std::path::Path,
+) -> Arc<dyn engine_domain::music_requests::ArtistWideSource> {
+    Arc::new(engine_meta::WidePictures::new(
+        music,
+        cache_dir.join("wide"),
+    ))
+}
+
+/// `on`: ask the Labs address of ListenBrainz who is similar. It names no terms, so it is off by itself.
+const SIMILAR_ENV: &str = "SWIFTLY_SIMILAR_ARTISTS";
+
+/// Charts, popular songs, songs nobody here has, similar artists (ListenBrainz and MusicBrainz, no
+/// key). Kept in `<cache>/songs`; none while MusicBrainz is switched off.
+pub fn song_catalog(
+    cache_dir: &std::path::Path,
+) -> Option<Arc<dyn engine_domain::music_requests::SongCatalog>> {
+    if std::env::var(MUSICBRAINZ_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+        return None;
+    }
+    crate::net::Transport::new().ok().map(|t| {
+        let similar = std::env::var(SIMILAR_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("on"));
+        Arc::new(engine_meta::Songs::new(t, cache_dir.join("songs")).with_similar(similar))
+            as Arc<dyn engine_domain::music_requests::SongCatalog>
+    })
+}
+
 #[cfg(test)]
 mod language_tests {
     use super::language_from;

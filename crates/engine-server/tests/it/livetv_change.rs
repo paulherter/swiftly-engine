@@ -454,3 +454,58 @@ async fn a_new_password_keeps_the_favourites_and_a_wrong_one_the_old_address() {
     }
     app.close();
 }
+
+/// The provider puts another token into every address each time the list is read, and names no guide ids.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_with_new_addresses_on_every_read_keeps_the_favourites() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let reads = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&reads);
+    let list = axum::routing::get(move || {
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        let mut m = "#EXTM3U\n".to_owned();
+        for (i, name) in ["Eins", "Zwei", "Drei"].iter().enumerate() {
+            m.push_str(&format!("#EXTINF:-1,{name}\n{base}/{i}.ts?token={n}\n"));
+        }
+        async move { m }
+    });
+    let source = format!("http://{}/a.m3u", l.local_addr().unwrap());
+    let host = Router::new().route("/a.m3u", list);
+    tokio::spawn(async move { axum::serve(l, host).await.unwrap() });
+
+    let app = start(tmp.path());
+    let rt = &app.router;
+    let (_, t) = login(rt).await;
+    let made = add(rt, &t, "tuners", "Heim", &source).await;
+    let page = wait_for(rt, CHANNELS, &t, |v| v["total"] == 3).await;
+    like(rt, &t, &id_of(&page, "Zwei")).await;
+    let before = favourites(rt, &t).await;
+    assert_eq!(before.len(), 1);
+
+    let seen = reads.load(Ordering::SeqCst);
+    let uri = format!("{ADMIN}/tuners/{}/refresh", made["id"].as_str().unwrap());
+    let (st, v) = call(rt, Method::POST, &uri, Some(&t), None).await;
+    assert!(st.is_success(), "{v}");
+    // The addresses in the database are the ones of the second read.
+    let urls = || {
+        let c = rusqlite::Connection::open(tmp.path().join("config/engine.db")).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let mut st = c.prepare("SELECT url FROM live_channel").unwrap();
+        st.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !urls().iter().any(|u| u.ends_with(&format!("token={seen}"))) {
+        assert!(std::time::Instant::now() < end, "not read again");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(favourites(rt, &t).await, before);
+    let (_, after) = call(rt, Method::GET, CHANNELS, Some(&t), None).await;
+    assert_eq!(after["total"], 3, "{after}");
+    app.close();
+}

@@ -133,19 +133,18 @@ fn edition(w: &World) -> Id {
             f
         })
         .collect();
-    ItemRepo::upsert_batch(
-        &w.repos,
-        vec![item(
-            w.lib_movies,
-            ItemKind::Movie,
-            "Edition",
-            "scan2:edition",
-            None,
-            None,
-            files,
-        )],
-    )
-    .unwrap()[0]
+    let mut film = item(
+        w.lib_movies,
+        ItemKind::Movie,
+        "Edition",
+        "scan2:edition",
+        None,
+        None,
+        files,
+    );
+    // Another film than the one of the world, so another number.
+    film.provider_ids = vec![(engine_domain::Provider::Tmdb, "604".into())];
+    ItemRepo::upsert_batch(&w.repos, vec![film]).unwrap()[0]
 }
 
 /// The longer cut is not over where the short version ends.
@@ -261,4 +260,36 @@ async fn one_movie_two_files_and_the_plan_picks_one_by_file_id() {
         fl[0]["id"],
         "no choice: the first version"
     );
+}
+
+/// A version in a folder of its own names its entry: that is the one to match again.
+#[tokio::test]
+async fn a_version_of_another_entry_names_it() {
+    let w = world();
+    let dir = DirRef {
+        library: w.lib_movies,
+        abs_path: w.root.join("movies").join("Movie 4K"),
+    };
+    DirRepo::upsert(&w.repos, &dir, None, 0, 0, 0, 1).unwrap();
+    let other = item(
+        w.lib_movies,
+        ItemKind::Movie,
+        "Movie 4K",
+        "scan2:4k",
+        None,
+        None,
+        vec![file(&dir, "Movie 4K.mkv", MOVIE_SIZE as u64)],
+    );
+    let other = ItemRepo::upsert_batch(&w.repos, vec![other]).unwrap()[0];
+    let t = w.login("alice").await;
+    let r = w.send(get(&format!("/items/{}", w.movie)).token(&t)).await;
+    let of = |name: &str| {
+        let v = r.json();
+        let files = v["files"].as_array().unwrap().clone();
+        files.into_iter().find(|f| f["name"] == name).unwrap()
+    };
+    assert_eq!(of("Movie 4K.mkv")["itemId"], other.to_string());
+    let there = w.send(get(&format!("/items/{other}")).token(&t)).await;
+    assert_eq!(there.json()["id"], other.to_string());
+    assert!(of("Movie (2020).mkv").get("itemId").is_none());
 }

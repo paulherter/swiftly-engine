@@ -146,6 +146,10 @@ fn lower_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
+/// Stands before a tag of a plugin where tags decide who may see a title. No tag has a control
+/// character of its own.
+pub const PLUGIN_MARK: char = '\u{1}';
+
 impl Policy {
     /// The policy of an API key without a user: sees every library, no age limit (API-11).
     pub fn admin() -> Policy {
@@ -274,14 +278,22 @@ impl Policy {
 
     /// Tag rule (Jellyfin `IsVisibleViaTags`): `tags` are the item's own tags and those of its
     /// season and series. A blocked tag hides the item; with allowed tags set, one of them is needed.
+    /// A tag of a plugin (behind [`PLUGIN_MARK`]) can hide a title and never opens one.
     pub fn tags_allow(&self, tags: &[String]) -> bool {
-        let have: Vec<String> = tags.iter().map(|t| t.trim().to_lowercase()).collect();
+        let have: Vec<String> = tags
+            .iter()
+            .map(|t| t.trim_start_matches(PLUGIN_MARK).trim().to_lowercase())
+            .collect();
         let blocked = lower_tags(&self.blocked_tags);
         if blocked.iter().any(|b| have.contains(b)) {
             return false;
         }
         let allowed = lower_tags(&self.allowed_tags);
-        allowed.is_empty() || allowed.iter().any(|a| have.contains(a))
+        allowed.is_empty()
+            || tags
+                .iter()
+                .zip(&have)
+                .any(|(t, h)| !t.starts_with(PLUGIN_MARK) && allowed.contains(h))
     }
 
     /// True when tags decide what this user sees.

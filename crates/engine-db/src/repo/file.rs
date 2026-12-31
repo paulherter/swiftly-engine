@@ -309,102 +309,128 @@ pub fn durations(c: &Connection, files: &[Id]) -> Result<std::collections::HashM
 }
 
 pub fn media_info(c: &Connection, file: Id) -> Result<Option<Tier1Info>> {
-    type Head = (Option<String>, Option<i64>, Option<i64>, Option<String>);
-    let head: Option<Head> = c
-        .query_row(
-            "SELECT container, duration_ms, bitrate, probe_json FROM media_info WHERE file_id = ?1",
-            [idb(&file)],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .db()?;
-    let Some((container, duration_ms, bitrate, tags_json)) = head else {
-        return Ok(None);
-    };
-    let mut stmt = c
-        .prepare_cached(
-            "SELECT idx, kind, codec, profile, level, language, title, is_default, is_forced, is_hi, is_external, \
-             external_path, width, height, bit_depth, frame_rate, channels, sample_rate, channel_layout, video_range, \
-             dv_profile, dv_level, dv_bl_compat_id, dv_el_present, hdr10plus, color_primaries, color_transfer, \
-             color_space, color_range, bit_rate FROM media_stream WHERE file_id = ?1 ORDER BY idx",
-        )
-        .db()?;
-    let u = |v: Option<i64>| v.and_then(|x| u32::try_from(x).ok());
-    let mut streams: Vec<StreamRow> = stmt
-        .query_map([idb(&file)], |r| {
-            let kind: Option<String> = r.get(1)?;
-            Ok(StreamRow {
-                idx: u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
-                kind: kind.and_then(|k| {
-                    serde_json::from_value::<StreamKind>(serde_json::Value::String(k)).ok()
-                }),
-                codec: r.get(2)?,
-                profile: r.get(3)?,
-                level: r
-                    .get::<_, Option<i64>>(4)?
-                    .and_then(|v| i32::try_from(v).ok()),
-                language: r.get(5)?,
-                title: r.get(6)?,
-                is_default: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
-                is_forced: r.get::<_, Option<i64>>(8)?.unwrap_or(0) != 0,
-                is_hi: r.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
-                is_external: r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
-                external_path: r.get(11)?,
-                width: u(r.get(12)?),
-                height: u(r.get(13)?),
-                bit_depth: u(r.get(14)?),
-                frame_rate: r.get(15)?,
-                channels: u(r.get(16)?),
-                sample_rate: u(r.get(17)?),
-                channel_layout: r.get(18)?,
-                video_range: r.get(19)?,
-                dv_profile: u(r.get(20)?),
-                dv_level: u(r.get(21)?),
-                dv_bl_compat_id: u(r.get(22)?),
-                dv_el_present: r.get::<_, Option<i64>>(23)?.map(|v| v != 0),
-                hdr10plus: r.get::<_, Option<i64>>(24)?.map(|v| v != 0),
-                color_primaries: r.get(25)?,
-                color_transfer: r.get(26)?,
-                color_space: r.get(27)?,
-                color_range: r.get(28)?,
-                bit_rate: r.get(29)?,
-                ..StreamRow::default()
-            })
-        })
-        .db()?
-        .collect::<std::result::Result<_, _>>()
-        .db()?;
-    let mut facts = c
-        .prepare_cached(
-            "SELECT idx, field_order, rotation, sar FROM media_stream_video WHERE file_id = ?1",
-        )
-        .db()?;
-    let rows = facts
-        .query_map([idb(&file)], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, Option<String>>(3)?,
+    Ok(media_infos(c, &[file])?.remove(&file))
+}
+
+/// The stored header data of the given files, three statements per chunk of 500.
+pub fn media_infos(
+    c: &Connection,
+    files: &[Id],
+) -> Result<std::collections::HashMap<Id, Tier1Info>> {
+    let mut out = std::collections::HashMap::with_capacity(files.len());
+    for chunk in files.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let ids = || rusqlite::params_from_iter(chunk.iter().map(|i| idb(i).to_vec()));
+        let mut heads = c
+            .prepare_cached(&format!( // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+                "SELECT file_id, container, duration_ms, bitrate, probe_json FROM media_info WHERE file_id IN ({marks})"
             ))
-        })
-        .db()?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .db()?;
-    for (idx, field_order, rotation, sar) in rows {
-        if let Some(s) = streams.iter_mut().find(|s| i64::from(s.idx) == idx) {
-            s.field_order = field_order;
-            s.rotation = rotation.and_then(|v| i32::try_from(v).ok());
-            s.sar = sar;
+            .db()?;
+        let rows = heads
+            .query_map(ids(), |r| {
+                let tags: Option<String> = r.get(4)?;
+                Ok((
+                    get_id(r, 0)?,
+                    Tier1Info {
+                        container: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        duration_ms: r.get(2)?,
+                        bitrate: r.get(3)?,
+                        streams: Vec::new(),
+                        tags: tags.and_then(|j| serde_json::from_str(&j).ok()),
+                    },
+                ))
+            })
+            .db()?;
+        for row in rows {
+            let (id, info) = row.db()?;
+            out.insert(id, info);
+        }
+        let mut streams = c
+            .prepare_cached(&format!( // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+                "SELECT idx, kind, codec, profile, level, language, title, is_default, is_forced, is_hi, is_external, \
+                 external_path, width, height, bit_depth, frame_rate, channels, sample_rate, channel_layout, video_range, \
+                 dv_profile, dv_level, dv_bl_compat_id, dv_el_present, hdr10plus, color_primaries, color_transfer, \
+                 color_space, color_range, bit_rate, file_id FROM media_stream WHERE file_id IN ({marks}) ORDER BY file_id, idx"
+            ))
+            .db()?;
+        let rows = streams
+            .query_map(ids(), |r| Ok((get_id(r, 30)?, stream_row(r)?)))
+            .db()?;
+        for row in rows {
+            let (id, s) = row.db()?;
+            if let Some(i) = out.get_mut(&id) {
+                i.streams.push(s);
+            }
+        }
+        let mut facts = c
+            .prepare_cached(&format!( // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+                "SELECT file_id, idx, field_order, rotation, sar FROM media_stream_video WHERE file_id IN ({marks})"
+            ))
+            .db()?;
+        let rows = facts
+            .query_map(ids(), |r| {
+                Ok((
+                    get_id(r, 0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .db()?;
+        for row in rows {
+            let (id, idx, field_order, rotation, sar) = row.db()?;
+            let of = out.get_mut(&id).map(|i| &mut i.streams);
+            if let Some(s) = of.and_then(|v| v.iter_mut().find(|s| i64::from(s.idx) == idx)) {
+                s.field_order = field_order;
+                s.rotation = rotation.and_then(|v| i32::try_from(v).ok());
+                s.sar = sar;
+            }
         }
     }
-    Ok(Some(Tier1Info {
-        container: container.unwrap_or_default(),
-        duration_ms,
-        bitrate,
-        streams,
-        tags: tags_json.and_then(|j| serde_json::from_str(&j).ok()),
-    }))
+    Ok(out)
+}
+
+/// A stream as [`media_infos`] selects it.
+fn stream_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StreamRow> {
+    let u = |v: Option<i64>| v.and_then(|x| u32::try_from(x).ok());
+    let kind: Option<String> = r.get(1)?;
+    Ok(StreamRow {
+        idx: u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+        kind: kind
+            .and_then(|k| serde_json::from_value::<StreamKind>(serde_json::Value::String(k)).ok()),
+        codec: r.get(2)?,
+        profile: r.get(3)?,
+        level: r
+            .get::<_, Option<i64>>(4)?
+            .and_then(|v| i32::try_from(v).ok()),
+        language: r.get(5)?,
+        title: r.get(6)?,
+        is_default: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+        is_forced: r.get::<_, Option<i64>>(8)?.unwrap_or(0) != 0,
+        is_hi: r.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
+        is_external: r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+        external_path: r.get(11)?,
+        width: u(r.get(12)?),
+        height: u(r.get(13)?),
+        bit_depth: u(r.get(14)?),
+        frame_rate: r.get(15)?,
+        channels: u(r.get(16)?),
+        sample_rate: u(r.get(17)?),
+        channel_layout: r.get(18)?,
+        video_range: r.get(19)?,
+        dv_profile: u(r.get(20)?),
+        dv_level: u(r.get(21)?),
+        dv_bl_compat_id: u(r.get(22)?),
+        dv_el_present: r.get::<_, Option<i64>>(23)?.map(|v| v != 0),
+        hdr10plus: r.get::<_, Option<i64>>(24)?.map(|v| v != 0),
+        color_primaries: r.get(25)?,
+        color_transfer: r.get(26)?,
+        color_space: r.get(27)?,
+        color_range: r.get(28)?,
+        bit_rate: r.get(29)?,
+        ..StreamRow::default()
+    })
 }
 
 /// Replaces the header data of a file.

@@ -2,9 +2,10 @@
 // stands until the new one is whole. Without this a page opened as an empty shape every time.
 import { untrack } from 'svelte';
 import { loading, settle, type Load } from './load';
+import { reload } from './reload';
 
 /** What a page with an address of its own shows. `picture`: the large one, so it is there with the page. */
-export type Source<T> = { name: string; get: (id: string) => Promise<T>; picture?: (d: T) => string | undefined };
+export type Source<T> = { name: string; /** `was`: what is known of it already */ get: (id: string, was?: T) => Promise<T>; picture?: (d: T) => string | undefined };
 
 type Kept = { state: Load<unknown>; at: number };
 /** An answer this young is not asked for again: the pointer that rests on a link has just fetched it. */
@@ -17,7 +18,10 @@ const LONG_MS = 1000;
 const MOST = 40;
 /** The page does not wait longer for its picture; it then comes in as pictures do. */
 const PICTURE_MS = 250;
-const kept = new Map<string, Kept>();
+// After a reload they stand there at once, and all of them are old enough to be asked for again.
+const kept: Map<string, Kept> = new Map(
+  reload.keeps('visits', 4, () => [...kept].filter(([, k]) => k.state.kind === 'ready').map(([key, k]) => [key, { ...k, at: 0 }])) as [string, Kept][]
+);
 const asking = new Map<string, Promise<Load<unknown>>>();
 
 function keep(key: string, state: Load<unknown>): void {
@@ -32,7 +36,8 @@ function ask<T>(src: Source<T>, id: string, anew = false): Promise<Load<T>> {
   const key = `${src.name}:${id}`;
   const running = asking.get(key) as Promise<Load<T>> | undefined;
   if (running && !anew) return running;
-  const p: Promise<Load<T>> = settle(() => src.get(id)).then((s) => {
+  const old = kept.get(key)?.state as Load<T> | undefined;
+  const p: Promise<Load<T>> = settle(() => src.get(id, old?.kind === 'ready' ? old.data : undefined)).then((s) => {
     if (asking.get(key) !== p) return asking.get(key) ? (asking.get(key) as Promise<Load<T>>) : ((kept.get(key)?.state ?? s) as Load<T>);
     asking.delete(key);
     keep(key, s);
@@ -58,6 +63,16 @@ export async function ahead<T>(src: Source<T>, id: string): Promise<void> {
   img.src = url;
   await Promise.race([img.decode().catch(() => undefined), new Promise((done) => setTimeout(done, PICTURE_MS))]);
 }
+
+/** A page seen before that may have moved on since: a moment for the new answer, then it opens as it was. */
+const SOON_MS = 300;
+export async function renew<T>(src: Source<T>, id: string): Promise<void> {
+  if (!up) return;
+  drop(src, id);
+  await Promise.race([ask(src, id), new Promise((done) => setTimeout(done, SOON_MS))]);
+}
+/** The page has moved on: what is kept of it must not come back. */
+export const drop = <T>(src: Source<T>, id: string): void => void kept.delete(`${src.name}:${id}`);
 
 /** What was fetched ahead for a page that keeps its own state. */
 export const taken = <T>(src: Source<T>, id: string): Load<T> | undefined => {

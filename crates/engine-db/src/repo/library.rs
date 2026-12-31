@@ -595,11 +595,16 @@ pub fn set_scan_rules(tx: &mut Tx<'_>, id: Id, version: u32) -> Result<()> {
             params![i64::from(version), idb(&id)],
         )
         .db()?;
-    // Fingerprint 0 means "not processed yet": the next scan parses every folder again.
+    // No folder has this fingerprint by itself: the next scan parses every one again.
+    let mark = if version == 0 {
+        0
+    } else {
+        engine_domain::READ_BY_OLDER_RULES
+    };
     tx.conn()
         .execute(
-            "UPDATE dir SET fingerprint = 0 WHERE library_id = ?1",
-            [idb(&id)],
+            "UPDATE dir SET fingerprint = ?2 WHERE library_id = ?1 AND fingerprint <> 0",
+            params![idb(&id), mark],
         )
         .db()?;
     tx.touch_library(id);

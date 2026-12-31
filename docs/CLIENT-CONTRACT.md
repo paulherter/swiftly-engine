@@ -313,6 +313,10 @@ Neighbours of the list:
 - `GET /items/{id}/people` → `{people:[{id, name, kind, role?, imageTag?}]}`; `GET /persons/{id}` →
   `{id, name, overview?, birthDate?, imageTag?, tmdbId?, credits:[Item]}`.
 - `GET /items/{id}/similar?limit=18` (1..50) → `ItemPage` without cursor.
+- `GET /items/{id}/next` → `{episode?, mode?, season?}`. For a series: where this person goes on, `mode` =
+  `start | resume | next`, and with it all episodes of that season (left out above 200). For an episode: the
+  one that follows while it plays. The rule is the one of the start page and of `/Shows/NextUp`: the one
+  after the episode watched last, specials only for who watches them. Nothing follows: `{}`.
 - `GET /items/{id}/extras` → `{items:[{id, kind, title, runtimeMs?, image?}]}`, `kind`:
   `trailer | behind_the_scenes | deleted_scene | featurette | interview | scene | short | clip | other | unknown`;
   an extra plays through the normal plan with its `id`.
@@ -337,7 +341,10 @@ answer never waits for TMDB. `series` is `{"<episode id>": {id, title, rev, imag
 ### `GET /search?q=&kinds=&limit=` (Bearer)
 
 `q` 1..200 characters (else 400), `kinds` comma separated from `movie, series, episode, music, person` (default
-all), `limit` 1..50 per group (default 10). Ranking: exact title, then prefix, then word start, then anywhere.
+all), `limit` 1..50 per group (default 10). Ranking: exact title (a leading article does not count), then prefix, then
+word start, then anywhere, then a name together with what it belongs to ("radiohead creep"). Accents, `ä`/`ae`, `ß`/`ss`,
+`&`/`and`, signs and the order of the words do not count, a year at the end picks one of the same name. Only when no group
+has a hit, small typing errors are forgiven. `episodeSeries` (episode id → series as in `/home`) is there when there are episodes.
 
 ```json
 {"movies":[Item],"series":[Item],"episodes":[Item],"music":[Item],"people":[{"id":"…","name":"Al Pacino","imageTag":"…","tmdbId":1158}]}
@@ -403,7 +410,7 @@ One socket per client, upgrade on `/swiftly/v1/events`. No `Origin` header is ne
      the caller's own devices; administrators see every device (the same view as Jellyfin `/Sessions`), `own` tells
      which are theirs. `id` goes into `/sessions/{id}/…`, `current` is the asking device, `controllable` says it is
      connected and takes commands, `takesPlay` that a film sent to it starts (a browser says no).
-   - `{"type":"request_removed","id":"…"}` (topic `requests`): that request was taken back or deleted; take it off your lists.
+   - `{"type":"request_removed","id":"…"}` (topic `requests`): that request, for a film, a show or music, was taken back or deleted; take it off your lists.
    - `{"type":"request","request":{…}}` (topic `requests`): a request was created or changed; `request` is the
      same object as `GET /requests/{id}` (`requests.rs` `request_json_for`). It goes to the owner and to everybody who
      may read that request (managers and the default REQUEST_VIEW right), built per socket, so a person never
@@ -558,6 +565,7 @@ Lists page with `cursor` (`o<offset>`) and `limit` (1..200, default 50) and answ
 | `GET /music/home?played=12&added=20&frequent=12&random=12&favourites=200&libraryId&seed` | the whole Music start page in one answer (below) |
 | `GET /music/artists/{id}` | `{artist, overview?, genres, albums:[AlbumCard], totalDurationMs, topTracks:[TrackRow] (up to 10 the person played, most played first), trackCount, overviewSource?, pictureCredit?}`. The id may also be a guest's (`TrackRow.artists[].id` of somebody without an album of their own): `albums` are then the albums they appear on, without a picture of their own and without `mbid`; the same id works as `artistId` in the album and track lists (their first 500 songs). An artist with a MusicBrainz id and no picture or text of its own gets them from Wikimedia Commons and Wikipedia in the background (never over a local `artist.jpg`, an NFO text, a hand edit or a locked field): the picture arrives as `artist.cover` (and `Primary` for Jellyfin apps), the text as `overview`. `overviewSource` `{name:"Wikipedia", url, license:"CC BY-SA 4.0"}` and `pictureCredit` `{author?, license, sourceUrl}` are present only while that text or picture is still the filled one; show them next to it (the licences ask for it). The text is in the server's metadata language, else English. |
 | `GET /music/artists/{id}/related` | `{similar:[ArtistCard], appearsOn:[AlbumCard]}`, for the lower part of an artist's page; ask it beside the page, never before it. `similar`: up to 20 artists of the library like this one, best first (shared genres, played together; the neighbours are worked out once a day, so a new artist can have none yet). `appearsOn`: up to 50 albums of others on which a song names the artist, newest year first, never one of `albums`. Both keys are always there; a guest has two empty lists. Library access and age limits as everywhere, `404` like the page itself. An older engine answers `404` for the route: leave the two rows out |
+| `GET /music/artists/{id}/wide`, `GET /music-requests/artists/{mbid}/wide` | the wide picture for the head of an artist's page, from the Lidarr the admin connected: for one who is here by the item, for one who is missing by the MusicBrainz id (`403` for who may not request). A picture (JPEG, PNG, WebP; the browser keeps it for a day), or `204`: no Lidarr, not in it, no such picture, or no answer right now. Draw the head without it and lay it in when it comes; it never moves anything. An older engine answers `404` |
 | `GET /music/albums?sort=newest\|recent\|alpha\|artist\|year&q&genre&year=2001,2002&artistId&favorite&cursor&limit` | page of `AlbumCard` |
 | `GET /music/albums/{id}` | `{album, overview?, genres, tracks:[TrackRow], discs:[{number,trackCount,durationMs}], discCount, trackCount, totalDurationMs, lossless}` |
 | `GET /music/tracks?albumId&artistId&sort=alpha\|newest\|recent\|played\|album&q&genre&favorite&cursor&limit` | page of `TrackRow`; `TrackRow.artists:[{id,name}]` = everybody the tag names ("A feat. B" is two), `artist` = the tag as written with the first person's id; `sort=album` = album year newest first, then album title, disc, track number (an artist's catalogue order) |
@@ -570,7 +578,7 @@ Lists page with `cursor` (`o<offset>`) and `limit` (1..200, default 50) and answ
 | `GET /music/genres?q` | `{genres:[name]}` |
 | `GET /music/search?q&limit` | `{artists:[ArtistCard], albums:[AlbumCard], tracks:[TrackRow], playlists:[PlaylistCard]}`, `limit` 1..50; `playlists` = the person's own audio playlists whose name contains `q`. Accents do not matter (`gerausch` finds "Geräusch", not `ae` for `ä`); guests stand in `artists` after the album artists (`albumCount` and `trackCount` are 0 there, the page has them) and their songs in `tracks` |
 | `GET /music/playlists` | `{playlists:[PlaylistCard]}`, the person's audio playlists |
-| `GET /music/playlists/{id}` | `{playlist:PlaylistCard, tracks:[TrackRow], entryIds:[id]}`; `tracks[i]` is the place `entryIds[i]` names, the id `POST /playlists/{id}/items/remove` and `.../items/{entry}/move` take. A video or a foreign playlist = `404` |
+| `GET /music/playlists/{id}` | `{playlist:PlaylistCard, tracks:[TrackRow], entryIds:[id]}`; `tracks[i]` is the place `entryIds[i]` names, the id `POST /playlists/{id}/items/remove` and `.../items/{entry}/move` take. Long ones in parts: `?limit=500`, then `?limit=500&after={nextAfter}` until `nextAfter` is missing (without `limit` all of it). `playlist` always counts the whole list; play and shuffle take all songs, not only the ones shown. A video or a foreign playlist, or an `after` that is gone = `404` |
 | `GET\|PUT\|PATCH\|DELETE /music/queue`, `POST /music/queue/append` | the server-side play queue, below |
 | `GET /music/radio?seed=<id>\|genre=<name>&exclude=<ids,>&limit=40&offset=0` | `{tracks:[TrackRow]}`, endless mix; `limit` 1..100, `exclude` = what played lately, `offset` = tracks the autoplay already took (the same-artist lift fades with it); the web uses this route |
 | `GET /Items/{id}/InstantMix?Limit=50&ExcludeItemIds=<ids,>&Offset=<n>` (Jellyfin API) | the route the music apps use for autoplay with similar music (seed = song, album, artist, genre id or playlist; same ranking as `/music/radio`). Extension keys `ExcludeItemIds` (at most 1000) and `Offset`; real Jellyfin ignores them. Refill when fewer than 5 tracks are left: ask `Limit=50` seeded by the last played track, with the last queue ids as `ExcludeItemIds`. 200 with `Items: []` when nothing fits, 404 unknown seed, 400 bad id or `Limit`, 403 without the playback right |
@@ -621,7 +629,7 @@ progress calls (`engine-scrobble/src/tracker.rs`); a client that sends only `/st
 ### Queue (one per person, kept on the server)
 
 - `GET /music/queue` → `{trackIds, index, positionMs, shuffle, repeat: off|all|one, updatedAt, currentTrackId?, tracks:[TrackRow]}`.
-- `PUT /music/queue` `{trackIds (≤2000, play order), index?, positionMs?, shuffle?, repeat?}` replaces it (an
+- `PUT /music/queue` `{trackIds (≤50000, play order), index?, positionMs?, shuffle?, repeat?}` replaces it (an
   invisible track id → 404, nothing changes).
 - `PATCH /music/queue` `{index?, positionMs?, shuffle?, repeat?}` (index past the end → 400; a new index without
   `positionMs` resets the position).
@@ -807,6 +815,23 @@ The built-in requests ("Anfragen"; Seerr alternative) for movies and shows. Ever
   built-in only (`API.md` "Discover rows", `requests.rs` `update_one`). `requestsSource` of `GET /system` tells an app which
   of the two is answering (section 1).
 
+### Popular titles and streaming services (feature `discover-services`)
+
+Only with `requestsSource: "builtin"`; with a Seerr these three are 404.
+
+1. `GET /discover/rows` names the rows in the administrator's order.
+2. `GET /discover/services` -> `{region, services: [{id, name, logo?}]}`. No services: show no choice. `logo` goes to
+   `GET /discover/poster?path=&size=logo`.
+3. `GET /discover/rows/{id}?page=&service=&edition=` -> the row with `items`, `nextPage?` and `edition?`. Without `page` it is
+   the first one; then send `nextPage` together with `edition` until `nextPage` is absent (never count yourself). A page may be
+   empty and go on: ask further, the web stops after five in a row. `service` only on `popular-movie` and `popular-tv`.
+
+Draw `status` as it comes: `available` is here, `requested`, `pending` and `partial` are asked for, `none` can be asked for
+with `POST /requests`. Age limit and blocked titles are already taken out. The list may move between two pages: leave out
+a title (`kind` and `tmdbId`) you already show. Coming back, read the pages anew from the first: marks change, and a title may
+have been blocked. Lists answer from a kept copy, also while TMDB is down. Where the services
+are shown, "JustWatch" has to be named as the source, beside TMDB.
+
 ### Rights: `GET /requests/rights`
 
 ```json
@@ -876,15 +901,19 @@ REQUEST_VIEW 16384, …), the booleans are the derived flags an app uses. An adm
 
 - For the page of a title that is not here, each only when TMDB knows it: `backdrop` (picture with `size=wide`),
   `runtimeMinutes` (films), `genres` (names), `certification`, `people:[{"id","name","kind":"director|actor",
-  "role?","profile?"}]` with TMDB ids. Built-in service only.
+  "role?","profile?"}]` with TMDB ids, `remoteTrailers:[{"url","name?","language?"}]` as in the item detail. Built-in
+  service only. While TMDB is away a title that was read since the start answers with what was known of it.
 - `seasons` (TMDB, aired episodes per season) is what the request sheet offers; `seasonsHave` what the library
   already holds; `options.partialSeasons: false` means the server requests whole shows only (the sheet then has
   no season picker), `options.specials: false` hides season 0 (`engine-domain/src/requests.rs:894-908`).
 - A movie has `seasons: []` and `seasonsHave: []`.
 - `itemId` (additive, optional): the item of the library with this TMDB number, for `GET /items/{id}`, once it has a file.
   Open that instead of looking for the title by its name: it can be called differently here. Of a title in several
-  libraries it is one the person may open; absent when they may open none (closed library, age limit). With a
-  Seerr too, there also while `inLibrary` is false because only a part is here.
+  libraries it is one the person may open; absent when they may open none (closed library, age limit). The title then
+  reads as one that is not here: `inLibrary` is false, `seasonsHave` is empty, and asking for it is 403
+  `request_blocked`, as for a blocked title. Whoever may not ask for anything still gets `card` (number, name, year),
+  `inLibrary` and `itemId` of a title they may open; every other title is 403 for them. With a
+  Seerr `itemId` is also there while `inLibrary` is false because only a part is here.
 - `card.releaseDate` (additive, `yyyy-mm-dd`, absent when TMDB has none): movie `release_date` or show
   `first_air_date`. It may lie in the future: draw the normal cover and write "kommt am 16. Dez." when it is after
   today. The same `releaseDate` sits on every `Card` of a list and on every `DiscoverItem` of a row (movie, show,
@@ -934,7 +963,8 @@ page of the title in the library, once the request is `available` or `partially_
 and the asking person may open it. It can come later than the state (Radarr reports the import before the scan has
 seen the file), so an app that shows a play button looks again until it is there. They also add `userName` (optional),
 the name of the person behind `userId`, only for who may approve requests (administrators and `MANAGE_REQUESTS`); for
-everybody else, also with the right to see all requests, and for a deleted account the field is missing. While a Seerr
+everybody else, also with the right to see all requests, and for a deleted account the field is missing. Beside it stands
+`hasAvatar` (bool): that person has a picture. While a Seerr
 answers only administrators get it, where Seerr sends the name. Music requests carry `userName` by the same rule, with
 the music right to approve. `state`: `pending | approved | processing | partially_available |
 available | declined | failed` (`engine-domain/src/requests.rs:41-70`). With auto-approve (the person's right or
@@ -996,6 +1026,11 @@ playing never depend on it. Ask again on every start and when the app comes back
 - Search: `GET /music-requests/search?q=&kinds=artist,album,track` -> `{artists: [{mbid, name, …}], albums: [{mbid, title, artist?, primaryType?,
   year?, coverUrl, …}], tracks?: […]}`, from MusicBrainz, no album twice. `tracks` stands there only when `kinds` names `track`, and is **empty where only
   whole albums can come**, which is every server of this beta: leave the section away then.
+- Beside the own music (`/music-requests/charts`, `/suggestions`, `/songs?q=`, `/artists/{mbid}/songs`, `/artists/{mbid}/similar`, fields in API.md): a song with
+  `track` plays; one without opens a page or sheet, where the button sends its `ask` as it stands and **names it** ("Request single", "Request album").
+  `coming` `{title, state}`: another release with the song was asked for already, say so. `libraryAlbumId` only where the person may open it. An account
+  with an age limit gets `available: false` for charts and suggestions, no source says how old one has to be. Similar artists and suggestions are off by default.
+  Never show an error for these rows: leave them away. ListenBrainz and MusicBrainz are named where the whole chart is shown.
 - Request: `POST /music/requests` `{kind: "artist" | "album", mbid, title, artist?}`; `mbid` is the MusicBrainz id (of an album: the release group). What is
   already requested answers with that request, or with 400 `already requested` when it is somebody else's and the person may not see those. 403 without the right, 429 `request_quota_exceeded` when the limit is used up.
 - `kind: "track"` is taken too, but where only whole albums can come the answer is a request that has ended already: `state: "failed"`,
@@ -1074,6 +1109,7 @@ without `after` is taken away from the app's list.
 `POST /me/notices/remove` `{ids}` or `{all: true, upto?}` answers `{unread}` and takes notices out of the person's list for good, on every
 device; `upto` is the newest `id` on the screen, so nothing goes that came since.
 `new_album` names `args.albumId`, `itemId` is the artist. `password_needed` (administrators, no setting of its own) names `args.count` and `args.names`: people who moved here and need an invite link.
+`plugin_message` (no setting of its own) is a plugin speaking: `args.plugin` is its name, `args.text` what it says; `itemId` may be there.
 
 ### Register (after every sign-in)
 

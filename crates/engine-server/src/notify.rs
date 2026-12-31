@@ -271,6 +271,7 @@ impl Facts {
                     E::Test => return true,
                     // About the server itself: no title, only a right.
                     E::UpdateAvailable | E::PasswordNeeded => return p.is_administrator,
+                    E::PluginMessage => return n.item_id.is_none() || open(n.item_id),
                     E::NewEpisode => return open(n.item_id),
                     // Rows from before the album's id went along tell nothing that could be closed to somebody
                     // without limits.

@@ -301,7 +301,8 @@ async fn request_message(
 }
 
 /// `{"type":"music_request","request":{..}}` for a music request the person may read, with the text
-/// they may see; anything else (or music switched off) sends nothing.
+/// they may see; `request_removed` for one that no longer exists, as with films. Anything else (or
+/// music switched off) sends nothing.
 async fn music_request_message(
     music: Option<&engine_requests::MusicRequests>,
     session: &Session,
@@ -312,14 +313,21 @@ async fn music_request_message(
         id: session.user.id,
         admin: session.user.policy.is_administrator && !session.device.pin_login,
     };
-    let request = tokio::task::spawn_blocking(move || {
-        let r = svc.get(&who, id)?;
-        Ok::<_, engine_domain::EngineError>(crate::music_requests::request_json(&svc, &who, &r))
+    tokio::task::spawn_blocking(move || match svc.get(&who, id) {
+        Ok(r) => {
+            let r = crate::music_requests::request_json(&svc, &who, &r);
+            Some(json!({"type": "music_request", "request": r}))
+        }
+        // Gone for everybody, not only out of this person's sight.
+        Err(EngineError::NotFound) => {
+            let all = engine_requests::Actor { admin: true, ..who };
+            (svc.enabled() && matches!(svc.get(&all, id), Err(EngineError::NotFound)))
+                .then(|| json!({"type": "request_removed", "id": id.to_string()}))
+        }
+        Err(_) => None,
     })
     .await
     .ok()?
-    .ok()?;
-    Some(json!({"type": "music_request", "request": request}))
 }
 
 /// The services a socket asks besides the core.

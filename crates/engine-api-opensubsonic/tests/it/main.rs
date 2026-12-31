@@ -2,6 +2,7 @@ mod auth;
 mod classes;
 mod common;
 mod keep;
+mod many_hits;
 mod media;
 mod music_apps;
 mod parental;

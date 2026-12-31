@@ -46,6 +46,8 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | choose seasons for a request | [Seasons to tick](#seasons-to-tick) | `SeasonRows.svelte` |
 | a list of songs | [Songs](#songs) | `Songs.svelte` |
 | change the order of songs | [Rows to reorder](#rows-to-reorder) | `Movable.svelte` |
+| who sings a song or an album | [Names of artists](#names-of-artists) | `Names.svelte` |
+| the songs the world hears | [Charts](#charts) | `Charts.svelte` |
 
 ### Tiles and rails
 
@@ -57,7 +59,9 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | any picture from the server | [Picture](#picture) | `Art.svelte` |
 | a collection or a playlist among others | [Collection or playlist tile](#collection-or-playlist-tile) | `StackTile.svelte` |
 | a trailer or a featurette | [Extra tile](#extra-tile) | `ExtraTile.svelte` |
+| a trailer on the net | [Trailer tile](#trailer-tile) | `TrailerTile.svelte` |
 | a title that can be requested | [Tile of a title that is not here](#tile-of-a-title-that-is-not-here) | `OutTile.svelte` |
+| who asked for a title, for which seasons and when | [Asked title](#asked-title) | `AskedCard.svelte` |
 | the cast | [People](#people) | `People.svelte` |
 | the picture of a person who uses the server | [Profile picture](#profile-picture) | `Face.svelte` |
 | the logo of a TV channel | [Channel logo](#channel-logo) | `ChannelLogo.svelte` |
@@ -128,6 +132,7 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | the seasons and episodes of a series | [Episodes](#episodes) | `SeriesTabs.svelte` |
 | the buttons to ask for a film, a series or one season, and to decide on a request | [Asking for a title](#asking-for-a-title) | `Asking.svelte` |
 | the page of an album, artist or playlist | [Music page with a head](#music-page-with-a-head) | `Page.svelte` |
+| what an artist put out | [Rows of an artist](#rows-of-an-artist) | `ArtistRows.svelte` |
 | every album or artist | [All albums or artists](#all-albums-or-artists) | `MusicList.svelte` |
 
 ### Player
@@ -183,7 +188,7 @@ The round glass button with one icon; `small` is the smaller one.
 A glass chip, 32 high. `on` lights it in the accent; leave it out for a chip that only opens something.
 
 - **Web:** `Chip` in [Chip.svelte](web/src/lib/parts/Chip.svelte)
-  - Takes: `Chip(n, on, children, ...rest)`
+  - Takes: `Chip(n, logo, on, children, ...rest)`
   - Used: `<Chip on={group === ''} onclick={() => (group = '')}>` in [+page.svelte](web/src/routes/livetv/+page.svelte), `+page`
 
 ### Chip with a menu
@@ -289,11 +294,11 @@ The seasons of a series to tick. One that is there or asked for says so and stay
 
 The rows of songs. A press plays from there on; the menu button and the right click open the same menu.
 
-`PagedSongs` loads a long list as it is scrolled.
+`PagedSongs` loads a long list as it is scrolled. `More` is the end of any list that comes in parts and asks for the next one.
 
-- **Web:** `Songs` in [Songs.svelte](web/src/lib/ui/music/Songs.svelte); also `PagedSongs` ([PagedSongs.svelte](web/src/lib/ui/music/PagedSongs.svelte)), `Plus` ([Plus.svelte](web/src/lib/ui/music/Plus.svelte)), `Waves` ([Waves.svelte](web/src/lib/ui/music/Waves.svelte))
-  - Takes: `Songs(tracks, kind = 'list', numbered: counts = true, here = '', by = '', source = '', first = 1, extra, all, rowKey = …)`
-  - Used: `<Songs tracks={top} here={d.artist.id} {source} />` in [+page.svelte](web/src/routes/music/artist/[id]/+page.svelte), `+page`
+- **Web:** `Songs` in [Songs.svelte](web/src/lib/ui/music/Songs.svelte); also `PagedSongs` ([PagedSongs.svelte](web/src/lib/ui/music/PagedSongs.svelte)), `More` ([More.svelte](web/src/lib/ui/music/More.svelte)), `Plus` ([Plus.svelte](web/src/lib/ui/music/Plus.svelte)), `Waves` ([Waves.svelte](web/src/lib/ui/music/Waves.svelte))
+  - Takes: `Songs(tracks = [], mixed, kind = 'list', numbered: counts = true, here = '', by = '', source = '', first = 1, extra, all, rest, rowKey = …)`
+  - Used: `<Songs mixed={row.items} source="charts" />` in [+page.svelte](web/src/routes/music/charts/+page.svelte), `+page`
 
 ### Rows to reorder
 
@@ -302,6 +307,20 @@ Songs whose order can be changed, with a handle that is pulled or moved with the
 - **Web:** `Movable` in [Movable.svelte](web/src/lib/ui/music/Movable.svelte)
   - Takes: `Movable(rows, onmove, onplay, onmenu, onremove)`
   - Used: `<Movable … >` in [+page.svelte](web/src/routes/music/playlist/[id]/+page.svelte), `+page`
+
+### Names of artists
+
+The people on a song or an album. Every name leads to its own page, here or outside the library.
+
+- **Web:** `Names` in [Names.svelte](web/src/lib/ui/music/Names.svelte)
+  - Used: no direct call in the app; another component draws it, or it waits for its first use
+
+### Charts
+
+The first five songs of the charts with the way to all of them. Without an answer from outside the row goes.
+
+- **Web:** `Charts` in [Charts.svelte](web/src/lib/ui/music/Charts.svelte)
+  - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### Tile
 
@@ -316,7 +335,7 @@ The tile of a title: picture, name, second line, and the marks for watched and p
 A heading with a row of tiles below it.
 
 - **Web:** `Rail` in [Rail.svelte](web/src/lib/ui/Rail.svelte)
-  - Takes: `Rail(title, hint = '', sub = '', href = '', shape = 'poster', all = '', children)`
+  - Takes: `Rail(title, hint = '', sub = '', href = '', shape = 'poster', all = '', onend, children)`
   - Used: `<Rail {title}>` in [+page.svelte](web/src/routes/requests/person/[id]/+page.svelte), `+page`
 
 ### Library page
@@ -353,13 +372,29 @@ One extra as a landscape tile, kind and runtime under the title.
   - Takes: `ExtraTile(extra)`
   - Used: `<ExtraTile extra={x} />` in [+page.svelte](web/src/routes/item/[id]/+page.svelte), `+page`
 
+### Trailer tile
+
+A trailer on YouTube beside the extras. It opens in a tab of its own.
+
+- **Web:** `TrailerTile` in [TrailerTile.svelte](web/src/lib/ui/TrailerTile.svelte)
+  - Takes: `TrailerTile(trailer, item, backdrop = null)`
+  - Used: `<TrailerTile {trailer} {item} backdrop={k ? top : null} />` in [+page.svelte](web/src/routes/item/[id]/+page.svelte), `+page`
+
 ### Tile of a title that is not here
 
 A title from outside the library: where its request stands, or a plus.
 
-- **Web:** `OutTile` in [OutTile.svelte](web/src/lib/ui/OutTile.svelte)
+- **Web:** `OutTile` in [OutTile.svelte](web/src/lib/ui/OutTile.svelte); also `AskBadge` ([AskBadge.svelte](web/src/lib/ui/AskBadge.svelte))
   - Takes: `OutTile(title: c, here = false, request, menu)`
   - Used: `<OutTile title={c} request={c.request} />` in [+page.svelte](web/src/routes/person/[id]/+page.svelte), `+page`
+
+### Asked title
+
+What was asked for of one title: the seasons and where they stand, who asked and when.
+
+- **Web:** `AskedCard` in [AskedCard.svelte](web/src/lib/ui/AskedCard.svelte)
+  - Takes: `AskedCard(card, names)`
+  - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### People
 
@@ -390,7 +425,7 @@ The logo of a channel on its tile. A dark one gets a light plate, a missing one 
 The tile of music: a square cover, round for an artist, and two lines.
 
 - **Web:** `MusicTile` in [MusicTile.svelte](web/src/lib/ui/music/MusicTile.svelte); also `ArtistTile` ([ArtistTile.svelte](web/src/lib/ui/music/ArtistTile.svelte)), `ReleaseTile` ([ReleaseTile.svelte](web/src/lib/ui/music/ReleaseTile.svelte))
-  - Takes: `MusicTile(album, artist, playlist, href, onclick, onplay, cover, url, name, sub, round = false, heart = false, disabled = false, label, badge)`
+  - Takes: `MusicTile(album, artist, playlist, href, onclick, onplay, cover, url, name, sub, by, round = false, heart = false, disabled = false, label, badge)`
   - Used: `<MusicTile album={a} />` in [+page.svelte](web/src/routes/music/+page.svelte), `+page`
 
 ### Music cover
@@ -668,25 +703,33 @@ The seasons of a series, on the server or not, and the episodes of the chosen on
 
 - **Web:** `SeriesTabs` in [SeriesTabs.svelte](web/src/lib/title/SeriesTabs.svelte); also `Episodes` ([Episodes.svelte](web/src/lib/title/Episodes.svelte)), `SeasonAway` ([SeasonAway.svelte](web/src/lib/title/SeasonAway.svelte))
   - Takes: `SeriesTabs(label, season, seasons, cast, castLoading = false, tab, change, eps, similar, extras)`
-  - Used: `<SeriesTabs label={c.title} season={season ? seasonName(season.number) : ''} seasons={list.length >` in [+page.svelte](web/src/routes/requests/[kind]/[id]/+page.svelte), `+page`
+  - Used: `<SeriesTabs … >` in [+page.svelte](web/src/routes/item/[id]/+page.svelte), `+page`
 
 ### Asking for a title
 
 What a person may do about a title or a season that is not here: ask, or see where the request stands and decide on it.
 
 - **Web:** `Asking` in [Asking.svelte](web/src/lib/title/Asking.svelte); also `AskedBy` ([AskedBy.svelte](web/src/lib/title/AskedBy.svelte))
-  - Takes: `Asking(d, rights, request: r, itemId = '', season, from, put, reload)`
-  - Used: `<Asking {d} {rights} request={r} {itemId} from={season?.number} {put} reload={() => load()} />` in [+page.svelte](web/src/routes/requests/[kind]/[id]/+page.svelte), `+page`
+  - Takes: `Asking(d, rights, request: r, season, head = false, bare, rows: beside = [], wipe, put, reload)`
+  - Used: `<Asking … >` in [+page.svelte](web/src/routes/item/[id]/+page.svelte), `+page`
 
 ### Music page with a head
 
 The frame of every music page with a head: cover, name, facts, the actions, the list below.
 
-`Page` holds the states, `Detail` draws the head.
+`Page` holds the states, `Detail` draws the head. An artist has the wide head of `ArtistDetail`.
 
-- **Web:** `Page` in [Page.svelte](web/src/lib/ui/music/Page.svelte); also `Detail` ([Detail.svelte](web/src/lib/ui/music/Detail.svelte)), `About` ([About.svelte](web/src/lib/ui/music/About.svelte))
-  - Takes: `Page(view, of = '', retry, round = false, ready)`
+- **Web:** `Page` in [Page.svelte](web/src/lib/ui/music/Page.svelte); also `Detail` ([Detail.svelte](web/src/lib/ui/music/Detail.svelte)), `ArtistDetail` ([ArtistDetail.svelte](web/src/lib/ui/music/ArtistDetail.svelte)), `About` ([About.svelte](web/src/lib/ui/music/About.svelte))
+  - Takes: `Page(view, of = '', retry, artist = false, ready)`
   - Used: `<Page {view} retry={load}>` in [+page.svelte](web/src/routes/music/requests/album/[id]/+page.svelte), `+page`
+
+### Rows of an artist
+
+Everything under the head of an artist, in the library or not: top songs, the newest release, albums, singles, live and similar artists.
+
+- **Web:** `ArtistRows` in [ArtistRows.svelte](web/src/lib/ui/music/ArtistRows.svelte)
+  - Takes: `ArtistRows(out, mbid = '', id = '', albums = [], top = [], alike = [], source = '')`
+  - Used: `<ArtistRows {out} mbid={id} />` in [+page.svelte](web/src/routes/music/requests/artist/[id]/+page.svelte), `+page`
 
 ### All albums or artists
 
@@ -794,9 +837,9 @@ Place `Glow`. `Ground` stands in the root layout and draws it.
 
 These belong to one page or one job. Do not build a second one, and do not use them elsewhere.
 
-- Web: `HomeWish.svelte`, `VideoWish.svelte`, `MusicWish.svelte`, `MusicFind.svelte`, `PhotoViewer.svelte`, `EpisodeBatch.svelte`, `CastEditor.svelte`. A part of one page.
+- Web: `HomeWish.svelte`, `VideoWish.svelte`, `DiscoverRows.svelte`, `MusicWish.svelte`, `MusicFind.svelte`, `Outside.svelte`, `PhotoViewer.svelte`, `EpisodeBatch.svelte`, `CastEditor.svelte`. A part of one page.
 - Web: `NoticePic.svelte`. A part of the bell.
-- Web: `AddToPlaylist.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `InviteSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
+- Web: `AddToPlaylist.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `PluginSheet.svelte`, `InviteSheet.svelte`, `SongSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
 - Web: `ChannelsMenu.svelte`, `EpisodesMenu.svelte`, `LookMenu.svelte`, `SettingsMenu.svelte`, `TracksMenu.svelte`. A menu of the video player.
 - Web: `PageHead.svelte`. The head of the older settings pages. New ones have none: the frame shows the title.
 - Web: `path.ts`. Shortens the path of a folder for a row.

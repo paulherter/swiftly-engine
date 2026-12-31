@@ -2092,6 +2092,150 @@
         "cause": "Der Server kann nicht sicher erkennen, dass du zu Hause bist. Ohne Passwort geht die Anmeldung aber nur dort.",
         "solution": "Melde dich mit deinem Passwort an. Hast du keins, kann ein Admin eins setzen."
       }
+    },
+    {
+      "number": "E811",
+      "words": [
+        "plugin_invalid"
+      ],
+      "en": {
+        "title": "Not a plugin",
+        "cause": "The file is no plugin for Swiftly Engine, or it is damaged.",
+        "solution": "Pick the .wasm file of the plugin. If it is the right one, tell its author."
+      },
+      "de": {
+        "title": "Kein Plugin",
+        "cause": "Die Datei ist kein Plugin für Swiftly Engine oder sie ist beschädigt.",
+        "solution": "Wähl die .wasm-Datei des Plugins. Ist es die richtige, sag dem Autor Bescheid."
+      }
+    },
+    {
+      "number": "E812",
+      "words": [
+        "plugin_too_new"
+      ],
+      "en": {
+        "title": "Plugin needs a newer server",
+        "cause": "The plugin was made for a newer version of Swiftly Engine.",
+        "solution": "Update the server, or take an older version of the plugin."
+      },
+      "de": {
+        "title": "Plugin braucht einen neueren Server",
+        "cause": "Das Plugin ist für eine neuere Version von Swiftly Engine gemacht.",
+        "solution": "Aktualisiere den Server oder nimm eine ältere Version des Plugins."
+      }
+    },
+    {
+      "number": "E813",
+      "words": [
+        "plugin_unreachable"
+      ],
+      "en": {
+        "title": "Source does not answer",
+        "cause": "The address of the source or of the file does not answer.",
+        "solution": "Check that the server reaches the internet and try again later."
+      },
+      "de": {
+        "title": "Die Quelle antwortet nicht",
+        "cause": "Die Adresse der Quelle oder der Datei antwortet nicht.",
+        "solution": "Prüf, ob der Server ins Internet kommt, und versuch es später noch mal."
+      }
+    },
+    {
+      "number": "E814",
+      "words": [
+        "plugin_expired"
+      ],
+      "en": {
+        "title": "Took too long",
+        "cause": "More than 15 minutes passed between picking the plugin and installing it, or the server started again.",
+        "solution": "Pick the plugin again."
+      },
+      "de": {
+        "title": "Zu lange gewartet",
+        "cause": "Zwischen Auswählen und Installieren lagen mehr als 15 Minuten, oder der Server wurde neu gestartet.",
+        "solution": "Wähl das Plugin noch mal aus."
+      }
+    },
+    {
+      "number": "E815",
+      "words": [
+        "plugin_incomplete"
+      ],
+      "en": {
+        "title": "Settings are missing",
+        "cause": "The plugin needs a setting that is still empty.",
+        "solution": "Fill in the settings of the plugin, then switch it on."
+      },
+      "de": {
+        "title": "Einstellungen fehlen",
+        "cause": "Das Plugin braucht eine Einstellung, die noch leer ist.",
+        "solution": "Füll die Einstellungen des Plugins aus und schalte es dann ein."
+      }
+    },
+    {
+      "number": "E816",
+      "words": [
+        "plugin_no_list"
+      ],
+      "en": {
+        "title": "No list of plugins",
+        "cause": "There is no list of plugins at the address, or the address is not public.",
+        "solution": "Use the address of the GitHub project or of the list. It starts with https:// and is not in your own network."
+      },
+      "de": {
+        "title": "Keine Plugin-Liste",
+        "cause": "Unter der Adresse gibt es keine Liste mit Plugins, oder die Adresse ist nicht öffentlich.",
+        "solution": "Nimm die Adresse des GitHub-Projekts oder die der Liste. Sie beginnt mit https:// und liegt nicht im eigenen Netz."
+      }
+    },
+    {
+      "number": "E817",
+      "words": [
+        "plugin_changed"
+      ],
+      "en": {
+        "title": "File does not match the version",
+        "cause": "For this version the source gives another file than before, or than its list says.",
+        "solution": "Do not install it. Ask the source, or wait for a new version."
+      },
+      "de": {
+        "title": "Datei passt nicht zur Version",
+        "cause": "Die Quelle liefert für diese Version eine andere Datei als vorher oder als ihre Liste sagt.",
+        "solution": "Installier sie nicht. Frag bei der Quelle nach oder warte auf eine neue Version."
+      }
+    },
+    {
+      "number": "E818",
+      "words": [
+        "plugin_other_source"
+      ],
+      "en": {
+        "title": "Plugin from another source",
+        "cause": "The plugin is installed from another source already.",
+        "solution": "Remove the plugin first. Its settings are lost with it."
+      },
+      "de": {
+        "title": "Plugin aus anderer Quelle",
+        "cause": "Das Plugin ist schon aus einer anderen Quelle installiert.",
+        "solution": "Entferne das Plugin zuerst. Seine Einstellungen gehen dabei verloren."
+      }
+    },
+    {
+      "number": "E819",
+      "words": [
+        "plugin_no_address"
+      ],
+      "en": {
+        "title": "Address can not be used",
+        "cause": "The name in the setting of the plugin does not exist, or it leads to the server itself.",
+        "solution": "Check the address. For a service on the same machine use the address of the machine in your network, not localhost."
+      },
+      "de": {
+        "title": "Adresse geht nicht",
+        "cause": "Den Namen in der Einstellung des Plugins gibt es nicht, oder er führt zum Server selbst.",
+        "solution": "Prüf die Adresse. Für einen Dienst auf demselben Gerät nimm die Adresse des Geräts im Heimnetz, nicht localhost."
+      }
     }
   ]
 }

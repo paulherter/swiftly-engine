@@ -17,13 +17,13 @@ use engine_scan::{Repos, ScanConfig, Scanner};
 
 use crate::common::{StubProbe, Tmp};
 
-struct World {
-    store: Store,
-    probe: Arc<StubProbe>,
+pub struct World {
+    pub store: Store,
+    pub probe: Arc<StubProbe>,
     scanner: Scanner,
-    lib: Library,
-    roots: Vec<Tmp>,
-    cache: Tmp,
+    pub lib: Library,
+    pub roots: Vec<Tmp>,
+    pub cache: Tmp,
 }
 
 fn scanner(store: &Store, probe: Arc<dyn HeaderProbe>, cache: &Tmp) -> Scanner {
@@ -33,7 +33,7 @@ fn scanner(store: &Store, probe: Arc<dyn HeaderProbe>, cache: &Tmp) -> Scanner {
 }
 
 impl World {
-    fn new(kind: LibraryKind, roots: usize) -> World {
+    pub fn new(kind: LibraryKind, roots: usize) -> World {
         let store = Store::new();
         let cache = Tmp::new("keep-cache");
         let roots: Vec<Tmp> = (0..roots).map(|_| Tmp::new("keep")).collect();
@@ -62,11 +62,11 @@ impl World {
         }
     }
 
-    fn scan(&self) {
+    pub fn scan(&self) {
         self.scanner.scan_library(self.lib.id).unwrap();
     }
 
-    fn live(&self, kind: ItemKind) -> Vec<ItemRow> {
+    pub fn live(&self, kind: ItemKind) -> Vec<ItemRow> {
         ItemRepo::query(
             &self.store,
             &ItemQuery {
@@ -80,7 +80,7 @@ impl World {
         .items
     }
 
-    fn only(&self, kind: ItemKind) -> ItemRow {
+    pub fn only(&self, kind: ItemKind) -> ItemRow {
         let mut v = self.live(kind);
         assert_eq!(
             v.len(),
@@ -631,4 +631,198 @@ fn a_file_without_read_permission_is_read_once_it_has_it() {
     mode(0o644);
     w.scan();
     assert_eq!(read_state(&w), (false, true));
+}
+
+/// The import reads from the folders whether a first scan stored everything: each one names how many
+/// folders are in it, and those are noted below it, all with a fingerprint.
+#[test]
+fn a_scan_notes_as_many_folders_as_there_are() {
+    for music in [true, false] {
+        let kind = if music {
+            LibraryKind::Music
+        } else {
+            LibraryKind::Movies
+        };
+        let w = World::new(kind, 1);
+        w.roots[0].file("Band/Record/01 One.mp3", b"1");
+        w.roots[0].file("Heat (1995)/Heat (1995).mkv", b"x");
+        w.roots[0].file("Heat (1995)/extras/Making of.mkv", b"y");
+        std::fs::create_dir_all(w.roots[0].0.join("Empty/Still empty")).unwrap();
+        w.scan();
+        let dirs = engine_domain::DirRepo::list(&w.store, w.lib.id).unwrap();
+        assert_eq!(dirs.len(), 7);
+        for d in &dirs {
+            let below = dirs.iter().filter(|c| c.parent_id == Some(d.id)).count();
+            assert_eq!(d.num_subdirs as usize, below, "{:?}", d.path);
+            assert_ne!(d.fingerprint, 0, "{:?}", d.path);
+        }
+    }
+}
+
+/// "Film (2009)" and "Film (2009) 4K" beside each other: one title with two versions once both have
+/// the number, also after the one folder moved, and one again when it is deleted.
+#[test]
+fn a_film_in_two_folders_is_two_versions_of_one_title() {
+    let w = World::new(LibraryKind::Movies, 1);
+    let root = &w.roots[0];
+    root.file("Film (2009)/Film (2009).mkv", b"hd");
+    root.file("The Film (2009) 4K/The Film (2009) 4K.mkv", b"uhd-uhd");
+    w.scan();
+    let user = w.user();
+    let find = |name: &str| {
+        let all = w.live(ItemKind::Movie);
+        let has = |m: &&ItemRow| m.files.iter().any(|f| f.name.starts_with(name));
+        all.iter().find(has).unwrap().clone()
+    };
+    let (hd, uhd) = (find("Film"), find("The Film"));
+    w.like(user, &uhd);
+    let versions = |id: Id| ItemRepo::versions_of(&w.store, &[id]).unwrap().remove(&id);
+    assert_eq!(versions(hd.id), None, "a name alone joins nothing");
+    for m in [&hd, &uhd] {
+        let patch = MetaPatch {
+            provider_ids: vec![(Provider::Tmdb, "77".into())],
+            ..MetaPatch::default()
+        };
+        MetaRepo::apply_meta(&w.store, m.id, patch, 5).unwrap();
+    }
+    assert_eq!(versions(hd.id), Some(vec![uhd.id]));
+    assert!(w.liked(user, &find("Film")));
+    // A scan reads both again, one of them from another place.
+    move_dir(
+        &root.0.join("The Film (2009) 4K"),
+        &root.0.join("More/The Film (2009) 4K"),
+    );
+    w.scan();
+    assert_eq!(versions(hd.id), Some(vec![uhd.id]));
+    assert!(w.liked(user, &find("Film")) && w.liked(user, &find("The Film")));
+    // One is deleted from the disk.
+    std::fs::remove_dir_all(root.0.join("More")).unwrap();
+    w.scan();
+    let left = w.only(ItemKind::Movie);
+    assert_eq!(left.id, hd.id);
+    ItemRepo::purge_missing_before(&w.store, i64::MAX).unwrap();
+    assert!(w.liked(user, &w.only(ItemKind::Movie)));
+}
+
+/// Newer rules read a library once more: nothing gets a new date, loses its picture or its match,
+/// is probed again or is announced, also when the first try was stopped.
+#[test]
+fn newer_rules_change_nothing_that_was_there() {
+    struct Told(std::sync::Mutex<Vec<Id>>);
+    impl EventSink for Told {
+        fn emit(&self, e: Event) {
+            if let Event::LibraryChanged { added, .. } = e {
+                self.0.lock().unwrap().extend(added);
+            }
+        }
+    }
+    let w = World::new(LibraryKind::Shows, 1);
+    let root = &w.roots[0];
+    for s in 1..4 {
+        for e in 1..6 {
+            root.file(&format!("Show/Season {s}/Show - S0{s}E0{e}.mkv"), b"x");
+        }
+    }
+    let recap = root.0.join("Show/Season 1/Recap.mkv");
+    w.scan();
+    let ep = w.live(ItemKind::Episode).remove(0);
+    let patch = MetaPatch {
+        title: Some("Found".into()),
+        overview: Some("About it".into()),
+        ..MetaPatch::default()
+    };
+    MetaRepo::apply_meta(&w.store, ep.id, patch, 77).unwrap();
+    let state = || {
+        let mut all = w.live(ItemKind::Episode);
+        all.extend(w.live(ItemKind::Series));
+        all.extend(w.live(ItemKind::Season));
+        all.retain(|i| i.title != "Recap");
+        all.sort_by_key(|i| i.id);
+        (all.into_iter())
+            .map(|i| (i.id, i.title, i.overview, i.added_at, i.content_key))
+            .collect::<Vec<_>>()
+    };
+    let (before, probed) = (state(), w.probe.count());
+    // As the older rules left it: the file lay there and was not listed.
+    root.file("Show/Season 1/Recap.mkv", b"r");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&recap)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    LibraryRepo::set_scan_rules(&w.store, w.lib.id, 1).unwrap();
+    let told = Arc::new(Told(std::sync::Mutex::default()));
+    let again = || scanner(&w.store, Arc::<StubProbe>::clone(&w.probe) as _, &w.cache);
+    // Stopped before it began, then a restart.
+    let stop = Arc::new(StopAtParsing(std::sync::OnceLock::new()));
+    let first = Arc::new(again().with_events(Arc::clone(&stop) as _));
+    stop.0.set(Arc::downgrade(&first)).unwrap();
+    assert!(first.scan_library(w.lib.id).unwrap().cancelled);
+    again()
+        .with_events(Arc::clone(&told) as _)
+        .scan_library(w.lib.id)
+        .unwrap();
+    assert!(w.live(ItemKind::Episode).iter().any(|e| e.title == "Recap"));
+    assert_eq!(state(), before);
+    assert_eq!(
+        w.probe.count(),
+        probed + 1,
+        "only the file that is listed now"
+    );
+    assert_eq!(*told.0.lock().unwrap(), [], "nothing is new");
+    // A file that really comes in is.
+    root.file("Show/Season 1/Show - S01E09.mkv", b"new");
+    again()
+        .with_events(Arc::clone(&told) as _)
+        .scan_library(w.lib.id)
+        .unwrap();
+    assert_eq!(told.0.lock().unwrap().len(), 1);
+}
+
+/// A new episode with an old date whose first reading was cut off is news in the next one.
+#[test]
+fn a_new_episode_after_a_stopped_scan_is_told() {
+    struct Told(AtomicUsize);
+    impl EventSink for Told {
+        fn emit(&self, e: Event) {
+            if let Event::LibraryChanged { added, .. } = e {
+                self.0.fetch_add(added.len(), Ordering::SeqCst);
+            }
+        }
+    }
+    let w = World::new(LibraryKind::Shows, 1);
+    w.roots[0].file("Show/Season 1/Show - S01E01.mkv", b"x");
+    w.scan();
+    w.roots[0].file("Show/Season 2/Show - S02E01.mkv", b"y");
+    let new = w.roots[0].0.join("Show/Season 2/Show - S02E01.mkv");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let f = std::fs::File::options().write(true).open(&new).unwrap();
+    f.set_modified(old).unwrap();
+    let again = || scanner(&w.store, Arc::<StubProbe>::clone(&w.probe) as _, &w.cache);
+    let stop = Arc::new(StopAtParsing(std::sync::OnceLock::new()));
+    let first = Arc::new(again().with_events(Arc::clone(&stop) as _));
+    stop.0.set(Arc::downgrade(&first)).unwrap();
+    assert!(first.scan_library(w.lib.id).unwrap().cancelled);
+    let told = Arc::new(Told(AtomicUsize::new(0)));
+    let s = again().with_events(Arc::clone(&told) as _);
+    s.scan_library(w.lib.id).unwrap();
+    assert_eq!(w.live(ItemKind::Episode).len(), 2);
+    assert!(told.0.load(Ordering::SeqCst) > 0);
+}
+
+/// Ends the scan as soon as it has read the names.
+struct StopAtParsing(std::sync::OnceLock<std::sync::Weak<Scanner>>);
+impl EventSink for StopAtParsing {
+    fn emit(&self, e: Event) {
+        if let Event::ScanProgress {
+            state: ScanState::Parsing { done: 0, .. },
+            ..
+        } = e
+            && let Some(s) = self.0.get().and_then(std::sync::Weak::upgrade)
+        {
+            s.cancel();
+        }
+    }
 }

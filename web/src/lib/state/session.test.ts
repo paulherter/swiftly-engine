@@ -39,6 +39,20 @@ describe('the profile picture is asked for only when there is one', () => {
   });
 });
 
+describe('a fresh sign-in', () => {
+  it('says whose pages are kept for a reload from here on', async () => {
+    const [{ session }, { reload }, { v1 }] = await Promise.all([import('./session.svelte'), import('./reload'), import('../api/client')]);
+    const login = vi.spyOn(v1, 'login').mockResolvedValue({ user: { id: 'a', name: 'Ada', isAdmin: false } } as Awaited<ReturnType<typeof v1.login>>);
+    const said = vi.spyOn(reload, 'signedIn');
+    session.user = null;
+    await session.signIn('Ada', 'test');
+    expect(said).toHaveBeenCalledOnce();
+    session.user = null;
+    login.mockRestore();
+    said.mockRestore();
+  });
+});
+
 describe('sign-out stops pending image loads', () => {
   const img = (complete: boolean, src: string | null) => {
     const attrs: Record<string, string | null> = { src, srcset: 'x 2x' };

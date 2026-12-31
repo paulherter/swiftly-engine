@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { recall, remember, settle } from './load';
+import { keepShown, recall, remember, settle } from './load';
 import { ApiError } from '../api/client';
 import { t } from '../i18n';
 
@@ -29,5 +29,15 @@ describe('remember', () => {
     remember('y', { kind: 'offline' });
     remember('y', { kind: 'error', message: 'x' });
     expect(recall('y')).toEqual({ kind: 'empty' });
+  });
+  it('what the server no longer has for this person goes, from the page and from here', () => {
+    const shown = { kind: 'ready', data: [1] } as const;
+    const gone = { kind: 'error', message: 'x', missing: true } as const;
+    remember('z', shown);
+    remember('z', gone);
+    expect(recall('z')).toBeUndefined();
+    expect(keepShown(shown, gone)).toEqual(gone);
+    expect(keepShown(shown, { kind: 'error', message: 'x' }), 'a failure is not that').toEqual(shown);
+    expect(keepShown(shown, { kind: 'offline' })).toEqual(shown);
   });
 });

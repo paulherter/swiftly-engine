@@ -2,7 +2,7 @@
 //! test message, and hand events to the background worker.
 
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use engine_domain::{EngineError, Id, NotifyEvent, NotifyKind, NotifyRepo, NotifyTarget, Result};
 use engine_requests::crypto::Seal;
@@ -40,6 +40,7 @@ pub(crate) struct Inner {
     /// Deliveries waiting or running per target, so one dead target cannot starve the others.
     pub pending_by_target: Mutex<std::collections::HashMap<Id, usize>>,
     pub permits: Semaphore,
+    pub listener: OnceLock<Arc<dyn Listener>>,
 }
 
 impl Inner {
@@ -51,6 +52,17 @@ impl Inner {
         }
         f
     }
+}
+
+/// Hears every event of the webhooks. Both calls must return at once.
+pub trait Listener: Send + Sync {
+    fn wants(&self, event: NotifyEvent) -> bool;
+    /// Can it take many more of these right now? New titles come by the thousand and wait for it.
+    fn room(&self, _event: NotifyEvent) -> bool {
+        true
+    }
+    /// `body` is what a webhook is sent; `user` and `item` are who and what it is about.
+    fn hear(&self, event: NotifyEvent, user: Option<Id>, item: Option<Id>, body: serde_json::Value);
 }
 
 #[derive(Clone)]
@@ -200,8 +212,14 @@ impl Notify {
                 pending: AtomicUsize::new(0),
                 pending_by_target: Mutex::default(),
                 permits,
+                listener: OnceLock::new(),
             }),
         }
+    }
+
+    /// Somebody inside the server who hears the events as well (the plugins). Once.
+    pub fn listen(&self, l: Arc<dyn Listener>) {
+        let _ = self.inner.listener.set(l);
     }
 
     pub(crate) fn now(&self) -> i64 {

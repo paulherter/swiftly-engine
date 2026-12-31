@@ -18,10 +18,10 @@ const offline = () => new ApiError('offline', 'x');
 
 let n = 0;
 /** Each call takes the next answer of its list, the last one stays. */
-function made(looks: (DeletePreview | Error)[], sends: (DeleteAnswer | Error)[] = []) {
+function made(looks: (DeletePreview | Error)[], sends: (DeleteAnswer | Error)[] = [], about = {}) {
   const next = <T,>(l: (T | Error)[]) => vi.fn(async () => { const x = l.length > 1 ? l.shift()! : l[0]; if (x instanceof Error) throw x; return x as T; });
   const api = { deletePreview: next(looks), deleteTitle: next(sends) };
-  return { api, r: new Removal({ id: `s${++n}`, title: 'S', kind: 'series' }, api as never, 1) };
+  return { api, r: new Removal({ id: `s${++n}`, title: 'S', kind: 'series' }, api as never, 1, about) };
 }
 beforeEach(() => toast.mockClear());
 
@@ -54,6 +54,36 @@ describe('a delete', () => {
     expect(api.deleteTitle).toHaveBeenCalledTimes(1);
     await r.send();
     expect(api.deleteTitle.mock.calls[1]).toEqual([r.item.id, 'f2', ['b'], ['b-v']]);
+  });
+  it('that broke off keeps its report when another season opens it, and ticks that one', async () => {
+    const both = [part('b', 2), part('c', 3)];
+    for (const end of [answer({ done: false }), offline()]) {
+      const { api, r } = made([look(both)], [end, answer()], { season: 2 });
+      await r.look();
+      expect(r.picked).toEqual(['b']);
+      await r.send();
+      r.left();
+      r.back({ season: 2 });
+      await vi.waitFor(() => expect([r.view.kind, r.picked]).toEqual(['choose', ['b']]));
+      r.left();
+      r.back({ season: 3 });
+      await vi.waitFor(() => expect([r.view.kind, r.picked, r.repeat]).toEqual(['choose', ['c'], false]));
+      expect(!!r.broke).toBe(!(end instanceof Error));
+      await r.send();
+      expect(api.deleteTitle.mock.calls[1]).toEqual([r.item.id, 'f1', ['c'], ['c-v']]);
+    }
+  });
+  it('that breaks off after another season was opened ticks that one, too', async () => {
+    const both = [part('b', 2), part('c', 3)];
+    for (const end of [answer({ done: false }), new ApiError('server', 'x', 'tied_alone', 0, 400, { seasons: [3] })]) {
+      const { r } = made([look(both)], [end], { season: 2 });
+      await r.look();
+      const over = r.send();
+      r.left();
+      r.back({ season: 3 });
+      await over;
+      expect([r.view.kind, r.picked, r.repeat]).toEqual(['choose', ['c'], false]);
+    }
   });
   it('of a list that changed reads it again and deletes nothing', async () => {
     const { api, r } = made([look(), look([{ ...part('a', 1), files: 5 }, part('b', 2)])], [new ApiError('server', 'x', 'delete_changed', 0, 409)]);

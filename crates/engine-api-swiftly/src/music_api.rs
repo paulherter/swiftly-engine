@@ -15,13 +15,14 @@ use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post, put};
 use engine_core::music_mix::MixKind;
-use engine_core::music_queue::{MusicQueue, Repeat};
+use engine_core::music_queue::{MusicQueue, QUEUE_MAX, Repeat};
 use engine_core::{Core, ItemView, Session};
 use engine_domain::artist_profile::{ArtistProfileState, profile_key};
 use engine_domain::music_requests::{
-    ArtistPictureSource, CoverSource, MusicNewRelease, NEW_RELEASE_BATCH, NewReleaseCatalog,
-    TopArtistCatalog,
+    ArtistPictureSource, CoverImage, CoverSource, MusicNewRelease, NEW_RELEASE_BATCH,
+    NewReleaseCatalog, TopArtistCatalog,
 };
+use engine_domain::search_text::TitleSearch;
 use engine_domain::{
     EngineError, Id, ItemKind, ItemQuery, LibraryKind, Playlist, PlaylistMedia, Provider,
     SortField, SortOrder, StreamKind,
@@ -52,7 +53,8 @@ const NEW_ARTISTS: usize = 100;
 const TOP_TRACKS: u32 = 10;
 
 pub(crate) fn routes() -> Vec<Entry> {
-    let queue_body = DefaultBodyLimit::max(160 * 1024);
+    // The longest queue: an id is 36 characters, two quotes and a comma.
+    let queue_body = DefaultBodyLimit::max(QUEUE_MAX * 40 + 4 * 1024);
     let small = DefaultBodyLimit::max(64 * 1024);
     let all: Vec<Entry> = vec![
         ("/music", &["GET"], get(summary)),
@@ -119,7 +121,7 @@ pub(crate) fn routes() -> Vec<Entry> {
 
 // ---- mapping ----
 
-fn first_cover(owner: Id, v: &ItemView) -> Option<Cover> {
+pub(crate) fn first_cover(owner: Id, v: &ItemView) -> Option<Cover> {
     let imgs = map::image_refs(&v.images);
     imgs.get("primary").map(|r| Cover {
         item_id: owner,
@@ -129,7 +131,7 @@ fn first_cover(owner: Id, v: &ItemView) -> Option<Cover> {
     })
 }
 
-fn mbid_of(v: &ItemView, p: Provider) -> Option<String> {
+pub(crate) fn mbid_of(v: &ItemView, p: Provider) -> Option<String> {
     v.row
         .provider_ids
         .iter()
@@ -392,7 +394,7 @@ fn random_cursor(cursor: Option<String>) -> Result<(Option<String>, Option<u64>)
 }
 
 /// Every row of a query, in chunks, up to `cap`.
-fn fetch_all(
+pub(crate) fn fetch_all(
     c: &Core,
     s: &Session,
     q: &ItemQuery,
@@ -793,7 +795,7 @@ async fn follows(
 }
 
 /// Whose page an artist id opens.
-enum Who {
+pub(crate) enum Who {
     /// An album artist, by the id of their item.
     Artist(Id),
     /// Somebody named only on songs, with those songs.
@@ -802,7 +804,7 @@ enum Who {
 
 /// The person behind an artist id: an album artist, or one a song's tag names ([`people_of`]). A
 /// guest who has albums of their own is that album artist.
-fn who(c: &Core, s: &Session, id: Id) -> Result<Who, EngineError> {
+pub(crate) fn who(c: &Core, s: &Session, id: Id) -> Result<Who, EngineError> {
     match artist_or_name(c, s, id)? {
         Ok(real) => Ok(Who::Artist(real)),
         Err(name) => {
@@ -813,7 +815,11 @@ fn who(c: &Core, s: &Session, id: Id) -> Result<Who, EngineError> {
 }
 
 /// The album artist behind an artist id, or the name of a guest, without reading their songs.
-fn artist_or_name(c: &Core, s: &Session, id: Id) -> Result<Result<Id, String>, EngineError> {
+pub(crate) fn artist_or_name(
+    c: &Core,
+    s: &Session,
+    id: Id,
+) -> Result<Result<Id, String>, EngineError> {
     match c.item(s, id) {
         Ok(v) if v.row.kind == ItemKind::Artist => return Ok(Ok(id)),
         Ok(_) => return Err(EngineError::NotFound),
@@ -1470,48 +1476,52 @@ async fn search(
     let s = a.session;
     Ok(Json(
         blocking(&st.core, move |c| {
-            let find = |kind: ItemKind, sources: bool| {
-                c.items_ex(
-                    &s,
-                    ItemQuery {
-                        kinds: vec![kind],
-                        recursive: true,
-                        search: Some(text.clone()),
-                        limit,
-                        ..ItemQuery::default()
-                    },
-                    sources,
-                )
-                .map(|p| p.items)
-            };
-            let needle = engine_domain::fold_name(&text);
-            let mut playlists = Vec::new();
-            for pl in audio_playlists(c, &s)? {
-                if playlists.len() >= limit as usize {
-                    break;
-                }
-                if engine_domain::fold_name(&pl.name).contains(&needle) {
-                    playlists.push(playlist_card(c, &s, &pl)?);
-                }
-            }
-            let mut artists: Vec<ArtistCard> = find(ItemKind::Artist, false)?
-                .iter()
-                .map(artist_card)
-                .collect();
-            // People named only on songs come after the ones with albums.
-            let room = (limit as usize).saturating_sub(artists.len());
-            for (name, song) in c.guests_matching(&s, &text, room)? {
-                artists.push(guest_card(&name, Some(&song), 0, 0));
-            }
-            Ok(SearchFound {
-                playlists,
-                artists,
-                albums: find(ItemKind::Album, false)?
+            let search = TitleSearch::new(&text);
+            let lists = audio_playlists(c, &s)?;
+            let most = limit as usize;
+            let look = |typos: bool| -> Result<SearchFound, EngineError> {
+                let find = |kind: ItemKind, sources: bool| {
+                    c.find_titles(&s, &[kind], &search, typos, most, sources)
+                };
+                let mut named: Vec<(u32, &Playlist)> = lists
                     .iter()
-                    .map(album_card)
-                    .collect(),
-                tracks: find(ItemKind::Track, true)?.iter().map(track_row).collect(),
-            })
+                    .filter_map(|pl| Some((search.name(&pl.name, typos)?, pl)))
+                    .collect();
+                named.sort_by_key(|(n, _)| *n);
+                let playlists = named
+                    .into_iter()
+                    .take(most)
+                    .map(|(_, pl)| playlist_card(c, &s, pl))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut artists: Vec<ArtistCard> = find(ItemKind::Artist, false)?
+                    .iter()
+                    .map(artist_card)
+                    .collect();
+                // People named only on songs come after the ones with albums.
+                let room = most.saturating_sub(artists.len());
+                for (name, song) in c.guests_matching(&s, &text, room)? {
+                    artists.push(guest_card(&name, Some(&song), 0, 0));
+                }
+                Ok(SearchFound {
+                    playlists,
+                    artists,
+                    albums: find(ItemKind::Album, false)?
+                        .iter()
+                        .map(album_card)
+                        .collect(),
+                    tracks: find(ItemKind::Track, true)?.iter().map(track_row).collect(),
+                })
+            };
+            let found = look(false)?;
+            let nothing = found.playlists.is_empty()
+                && found.artists.is_empty()
+                && found.albums.is_empty()
+                && found.tracks.is_empty();
+            // Only when nothing at all is written like this: a guess never stands beside a hit.
+            if nothing && search.may_be_misspelled() {
+                return look(true);
+            }
+            Ok(found)
         })
         .await?,
     ))
@@ -1520,7 +1530,11 @@ async fn search(
 // ---- the queue ----
 
 /// The visible tracks of `ids` by id; what is hidden or gone is left out.
-fn rows_map(c: &Core, s: &Session, ids: &[Id]) -> Result<HashMap<Id, TrackRow>, EngineError> {
+pub(crate) fn rows_map(
+    c: &Core,
+    s: &Session,
+    ids: &[Id],
+) -> Result<HashMap<Id, TrackRow>, EngineError> {
     let mut found = HashMap::new();
     for chunk in ids.chunks(200) {
         let page = c.items_ex(
@@ -1546,8 +1560,23 @@ fn rows_of(c: &Core, s: &Session, ids: &[Id]) -> Result<Vec<TrackRow>, EngineErr
     Ok(ids.iter().filter_map(|id| found.get(id).cloned()).collect())
 }
 
-fn queue_view(c: &Core, s: &Session, q: MusicQueue) -> Result<QueueView, EngineError> {
-    let tracks = rows_of(c, s, &q.track_ids)?;
+#[derive(Deserialize)]
+struct QueueParams {
+    /// `false`: the answer to a change leaves `tracks` empty.
+    tracks: Option<bool>,
+}
+
+fn queue_view(
+    c: &Core,
+    s: &Session,
+    q: MusicQueue,
+    tracks: Option<bool>,
+) -> Result<QueueView, EngineError> {
+    let tracks = if tracks == Some(false) {
+        Vec::new()
+    } else {
+        rows_of(c, s, &q.track_ids)?
+    };
     Ok(QueueView {
         current_track_id: q.track_ids.get(q.index).copied(),
         track_ids: q.track_ids,
@@ -1569,7 +1598,7 @@ async fn queue_get(State(st): State<V1State>, a: Authed) -> Result<Json<QueueVie
     Ok(Json(
         blocking(&st.core, move |c| {
             let q = c.music_queue(&s)?;
-            queue_view(c, &s, q)
+            queue_view(c, &s, q, None)
         })
         .await?,
     ))
@@ -1593,6 +1622,7 @@ struct QueueBody {
 async fn queue_put(
     State(st): State<V1State>,
     a: Authed,
+    V1Query(p): V1Query<QueueParams>,
     V1Json(b): V1Json<QueueBody>,
 ) -> Result<Json<QueueView>, ApiError> {
     let s = a.session;
@@ -1609,7 +1639,7 @@ async fn queue_put(
                     updated_at: 0,
                 },
             )?;
-            queue_view(c, &s, q)
+            queue_view(c, &s, q, p.tracks)
         })
         .await?,
     ))
@@ -1628,6 +1658,7 @@ struct QueuePatch {
 async fn queue_patch(
     State(st): State<V1State>,
     a: Authed,
+    V1Query(p): V1Query<QueueParams>,
     V1Json(b): V1Json<QueuePatch>,
 ) -> Result<Json<QueueView>, ApiError> {
     let s = a.session;
@@ -1654,7 +1685,7 @@ async fn queue_patch(
                 }
                 Ok(())
             })?;
-            queue_view(c, &s, q)
+            queue_view(c, &s, q, p.tracks)
         })
         .await?,
     ))
@@ -1681,6 +1712,7 @@ struct AppendBody {
 async fn queue_append(
     State(st): State<V1State>,
     a: Authed,
+    V1Query(p): V1Query<QueueParams>,
     V1Json(b): V1Json<AppendBody>,
 ) -> Result<Json<QueueView>, ApiError> {
     if b.track_ids.is_empty() {
@@ -1690,7 +1722,7 @@ async fn queue_append(
     Ok(Json(
         blocking(&st.core, move |c| {
             let q = c.append_music_queue(&s, b.track_ids, b.next)?;
-            queue_view(c, &s, q)
+            queue_view(c, &s, q, p.tracks)
         })
         .await?,
     ))
@@ -2143,7 +2175,7 @@ pub(crate) async fn top_artist_row(
     limit: usize,
 ) -> TopArtistRow {
     let mut row = TopArtistRow::none(de);
-    let Some(top) = top else {
+    let Some(top) = top.filter(|_| !crate::music_world::has_age_limit(&s)) else {
         return row;
     };
     row.available = true;
@@ -2273,6 +2305,12 @@ async fn music_artist_picture(
     let Ok(Some(img)) = src.picture(mbid).await else {
         return Ok(axum::http::StatusCode::NO_CONTENT.into_response());
     };
+    Ok(picture(img))
+}
+
+/// A picture the engine fetched itself, kept by the browser for a day.
+pub(crate) fn picture(img: CoverImage) -> axum::response::Response {
+    use axum::response::IntoResponse;
     let mut res = (
         [
             (axum::http::header::CONTENT_TYPE, img.content_type),
@@ -2283,7 +2321,7 @@ async fn music_artist_picture(
     )
         .into_response();
     res.extensions_mut().insert(crate::mw::KeepCache);
-    Ok(res)
+    res
 }
 
 // ---- playlists ----
@@ -2296,38 +2334,33 @@ fn audio_playlists(c: &Core, s: &Session) -> Result<Vec<Playlist>, EngineError> 
         .collect())
 }
 
-/// Most entries of one playlist a card or a detail reads.
-const PLAYLIST_CAP: usize = 5_000;
+/// Tracks by id. `with_sources`: what [`TrackRow::format`] is read from, only needed for rows.
+fn tracks_by_id(
+    c: &Core,
+    s: &Session,
+    ids: &[Id],
+    with_sources: bool,
+) -> Result<HashMap<Id, ItemView>, EngineError> {
+    let mut found: HashMap<Id, ItemView> = HashMap::new();
+    for chunk in ids.chunks(200) {
+        let q = ItemQuery {
+            ids: chunk.to_vec(),
+            kinds: vec![ItemKind::Track],
+            limit: ItemQuery::MAX_LIMIT,
+            ..ItemQuery::default()
+        };
+        let some = c.items_ex(s, q, with_sources)?.items;
+        found.extend(some.into_iter().map(|v| (v.row.id, v)));
+    }
+    Ok(found)
+}
 
 /// The entries of a playlist the person sees as tracks, in playlist order: the entry id and the
 /// track. Entries of hidden or missing items are left out.
-fn playlist_tracks(
-    c: &Core,
-    s: &Session,
-    id: Id,
-    with_sources: bool,
-) -> Result<Vec<(Id, ItemView)>, EngineError> {
-    let mut pairs = c.playlist_item_ids(s, id)?;
-    pairs.truncate(PLAYLIST_CAP);
+fn playlist_tracks(c: &Core, s: &Session, id: Id) -> Result<Vec<(Id, ItemView)>, EngineError> {
+    let pairs = c.playlist_item_ids(s, id)?;
     let ids: Vec<Id> = pairs.iter().map(|p| p.1).collect();
-    let mut found: HashMap<Id, ItemView> = HashMap::new();
-    for chunk in ids.chunks(200) {
-        for v in c
-            .items_ex(
-                s,
-                ItemQuery {
-                    ids: chunk.to_vec(),
-                    kinds: vec![ItemKind::Track],
-                    limit: ItemQuery::MAX_LIMIT,
-                    ..ItemQuery::default()
-                },
-                with_sources,
-            )?
-            .items
-        {
-            found.insert(v.row.id, v);
-        }
-    }
+    let found = tracks_by_id(c, s, &ids, false)?;
     Ok(pairs
         .into_iter()
         .filter_map(|(entry, item)| found.get(&item).cloned().map(|v| (entry, v)))
@@ -2346,7 +2379,7 @@ fn card_of(pl: &Playlist, tracks: &[(Id, ItemView)]) -> PlaylistCard {
 }
 
 fn playlist_card(c: &Core, s: &Session, pl: &Playlist) -> Result<PlaylistCard, EngineError> {
-    Ok(card_of(pl, &playlist_tracks(c, s, pl.id, false)?))
+    Ok(card_of(pl, &playlist_tracks(c, s, pl.id)?))
 }
 
 fn playlist_cards(c: &Core, s: &Session) -> Result<Vec<PlaylistCard>, EngineError> {
@@ -2364,25 +2397,57 @@ async fn playlists(State(st): State<V1State>, a: Authed) -> Result<Json<Playlist
     }))
 }
 
-/// `GET /music/playlists/{id}`: the tracks as `TrackRow`s with the entry id of each place (what
-/// the playlist edit routes take). A stranger's or a video playlist answers `404`.
+#[derive(Deserialize)]
+struct PlaylistParams {
+    limit: Option<usize>,
+    /// Only what stands behind this entry.
+    after: Option<Id>,
+}
+
+/// `GET /music/playlists/{id}?limit=&after=`: the tracks as `TrackRow`s with the entry id of each place (what
+/// the playlist edit routes take). All of them without `limit`; with it `nextAfter` names the entry the
+/// next page goes on behind. A stranger's or a video playlist answers `404`, and so does an `after`
+/// that is no longer in the list.
 async fn playlist(
     State(st): State<V1State>,
     a: Authed,
     V1Path(id): V1Path<Id>,
+    V1Query(p): V1Query<PlaylistParams>,
 ) -> Result<Json<PlaylistDetail>, ApiError> {
     let s = a.session;
+    if p.limit == Some(0) {
+        return Err(invalid("limit must be at least 1"));
+    }
     Ok(Json(
         blocking(&st.core, move |c| {
             let pl = c.playlist(&s, id)?;
             if pl.media != PlaylistMedia::Audio {
                 return Err(EngineError::NotFound);
             }
-            let rows = playlist_tracks(c, &s, id, true)?;
+            let all = playlist_tracks(c, &s, id)?;
+            let from = match p.after {
+                None => 0,
+                Some(e) => {
+                    let at = all.iter().position(|(entry, _)| *entry == e);
+                    at.ok_or(EngineError::NotFound)? + 1
+                }
+            };
+            let to = p
+                .limit
+                .map_or(all.len(), |n| all.len().min(from.saturating_add(n)));
+            let part = &all[from..to];
+            let ids: Vec<Id> = part.iter().map(|(_, v)| v.row.id).collect();
+            let rows = tracks_by_id(c, &s, &ids, true)?;
+            // Gone between the two reads: it counts as never read.
+            let there = part
+                .iter()
+                .filter_map(|(e, v)| Some((*e, rows.get(&v.row.id)?)));
+            let (entry_ids, tracks) = there.map(|(e, v)| (e, track_row(v))).unzip();
             Ok(PlaylistDetail {
-                playlist: card_of(&pl, &rows),
-                entry_ids: rows.iter().map(|(e, _)| *e).collect(),
-                tracks: rows.iter().map(|(_, v)| track_row(v)).collect(),
+                playlist: card_of(&pl, &all),
+                entry_ids,
+                tracks,
+                next_after: (to < all.len()).then(|| part.last().map(|l| l.0)).flatten(),
             })
         })
         .await?,

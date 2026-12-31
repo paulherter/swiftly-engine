@@ -147,6 +147,8 @@ pub fn words(event: NotifyEvent, args: &Value, lang: Lang) -> Words {
             },
             text("names"),
         ),
+        // Under its own name, so that it can not pass for the server.
+        E::PluginMessage => (text("plugin"), text("text")),
         E::Test => (
             say("Mitteilungen sind an".into(), "Notifications are on".into()),
             say(

@@ -127,6 +127,7 @@ pub fn item_row(r: &ItemRow, data: Option<&UserItemData>) -> w::Item {
                 size: f.size,
                 container: None,
                 duration_ms: None,
+                item_id: f.item_id.filter(|i| *i != r.id),
                 bitrate: None,
                 version_label: f.version_label.clone(),
                 streams: Vec::new(),
@@ -185,6 +186,27 @@ pub(crate) fn image_refs(
         });
     }
     out
+}
+
+/// The series of these episodes by episode id, out of `series`.
+pub(crate) fn series_of_episodes<'a>(
+    items: impl Iterator<Item = &'a ItemView>,
+    series: &[ItemView],
+) -> std::collections::BTreeMap<String, w::HomeSeries> {
+    items
+        .filter(|v| v.row.kind == engine_domain::ItemKind::Episode)
+        .filter_map(|v| {
+            let id = v.series.as_ref()?.0;
+            let of = series.iter().find(|s| s.row.id == id)?;
+            let of = w::HomeSeries {
+                id: of.row.id,
+                title: of.row.title.clone(),
+                rev: of.row.rev,
+                images: image_refs(&of.images),
+            };
+            Some((v.row.id.to_string(), of))
+        })
+        .collect()
 }
 
 pub fn item_view(v: &ItemView) -> w::Item {

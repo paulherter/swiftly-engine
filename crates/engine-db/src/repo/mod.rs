@@ -34,3 +34,4 @@ pub mod segment;
 pub mod title_delete;
 pub mod user;
 pub mod userdata;
+pub mod versions;

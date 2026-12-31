@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "id": "my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "author": "Your name",
+  "about": "Tells whoever finished a title so.",
+  "aboutDe": "Sagt Bescheid, wenn jemand einen Titel zu Ende gesehen hat.",
+  "events": ["playback_stop"],
+  "hosts": [],
+  "rights": ["notify"],
+  "settings": [
+    { "key": "greeting", "label": "Greeting", "labelDe": "Gruß", "kind": "text" }
+  ]
+}

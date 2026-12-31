@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { t } from './i18n';
 import type { DiscoverDetail, RequestRow } from './api/types';
-import { covers, missingSeasons, requestWords, restComes, seasonMark, seasonRow, seasonState, isPast, allThere, askWord, firstOpen, flipIn, pickRequest, seasonPicks, canKeep, isKept, keepNote, keptText, deletedText, removeSeasons, approveBody, askError, cleanReason, declineNote, editBody, isBlocked, isWaiting, limitText, parseLimit, REASON_MAX, serversFor, sortedBlocks, waitWords, type ArrChoice } from './requests';
+import { cameSince, covers, mayAsk, seasonStanding, stateLabel, missingSeasons, removeNote, withdrawNote, requestWords, restComes, seasonMark, seasonRow, seasonState, isPast, allThere, askWord, firstOpen, flipIn, pickRequest, seasonPicks, canKeep, isKept, keepNote, keptText, deletedText, removeSeasons, approveBody, askError, cleanReason, declineNote, editBody, isBlocked, isWaiting, limitText, parseLimit, REASON_MAX, serversFor, sortedBlocks, waitWords, type ArrChoice } from './requests';
 
 const tv = { kind: 'tv' as const, seasons: [{ season: 1, state: 'pending', episodes: 8 }, { season: 2, state: 'pending', episodes: 8 }], profileId: 4, rootFolder: '/tv' };
 
@@ -19,6 +19,19 @@ describe('decline reason', () => {
     expect(declineNote({ state: 'declined', error: ' Gibt es schon. ' })).toBe('Gibt es schon.');
     expect(declineNote({ state: 'declined', error: null })).toBe('');
     expect(declineNote({ state: 'failed', error: 'connect refused' })).toBe('');
+  });
+});
+
+describe('a manager removes a request', () => {
+  const run = { ...tv, state: 'processing' as const, progress: 40 };
+  it('an own download is called off, so nothing says that it stays', () => {
+    expect(removeNote(run, true)).toBe(withdrawNote(run));
+    expect(removeNote(run, true)).toContain('40');
+  });
+  it('that of somebody else, and what is here, stays', () => {
+    expect(removeNote(run, false)).toBe(t('Dateien bleiben liegen'));
+    expect(removeNote({ ...run, state: 'partially_available' }, true)).toBe(t('Dateien bleiben liegen'));
+    expect(removeNote({ ...run, state: 'pending' }, false)).toBeUndefined();
   });
 });
 
@@ -280,6 +293,8 @@ describe('the seasons of a series that is here in part', () => {
     expect(missingSeasons(d, [1, 2]).map((s) => s.number)).toEqual([3, 4, 5, 0]);
     // Named as complete by the server, but not shown to this person: nothing to ask for.
     expect(missingSeasons(d, [2]).map((s) => s.number)).toEqual([3, 4, 5, 0]);
+    // Came just now, and the library does not list it yet: it stays.
+    expect(missingSeasons(d, [2], [1]).map((s) => s.number)).toEqual([1, 3, 4, 5, 0]);
   });
   it('offers nothing new without a Sonarr, only what was asked for stays', () => {
     expect(missingSeasons({ ...d, waitsForService: true }, [1, 2]).map((s) => s.number)).toEqual([3, 4]);
@@ -306,6 +321,21 @@ describe('the seasons of a series that is here in part', () => {
     expect(seasonMark(d, null, 5, now)).toContain('2027');
     expect(seasonMark(d, null, 5, Date.parse('2027-04-01'))).toBe('');
   });
+  it('gives the percent of a request over several seasons to none of them', () => {
+    const two = req('processing', [[4, 'processing'], [5, 'processing']], { progress: 100 });
+    expect(seasonMark(d, two, 4)).toBe(t('angefragt'));
+    expect(stateLabel(seasonStanding('processing', two)).text).toBe(t('Angefragt'));
+    expect(stateLabel(seasonStanding('processing', two, true)).text).toContain('100');
+    // Nothing is on its way: then it is searched for, each of them.
+    expect(seasonMark(d, { ...two, progress: null }, 4)).toBe(t('wird gesucht'));
+  });
+  it('knows which seasons came since', () => {
+    const was = req('partially_available', [[1, 'available'], [2, 'processing'], [3, 'processing']]);
+    expect(cameSince(was, req('partially_available', [[1, 'available'], [2, 'available'], [3, 'processing']]))).toEqual([2]);
+    expect(cameSince(was, was)).toEqual([]);
+    expect(cameSince(was, req('available', [[1, 'available'], [2, 'available'], [3, 'available']]))).toEqual([2, 3]);
+    expect(cameSince(undefined, was)).toEqual([]);
+  });
   it('shows a request above the own episodes only while the rest is on its way', () => {
     expect(restComes(d, req('processing', [[2, 'processing']]), 2)).toBe(true);
     expect(restComes(d, req('partially_available', [[2, 'partially_available']]), 2)).toBe(false);
@@ -323,5 +353,23 @@ describe('the seasons of a series that is here in part', () => {
     const r = req('declined', [[4, 'declined'], [3, 'declined']], { userId: 'b', userName: 'Ben', error: 'Zu groß.' });
     expect(requestWords(r, { id: 'me', name: 'Ich' })).toEqual([{ by: 'Ben' }, { seasons: t('Staffel {n}', { n: '3, 4' }) }, { why: 'Zu groß.' }]);
     expect(requestWords({ ...r, userName: undefined, state: 'approved', error: null, seasons: [] }, null)).toEqual([]);
+  });
+});
+
+describe('one page for every title', () => {
+  it('with nothing here every season is on the list, also without a Sonarr', () => {
+    const d: DiscoverDetail = { card: { kind: 'tv', tmdbId: 1, title: 'S', inLibrary: false }, seasons: [{ number: 1, episodes: 4 }, { number: 2, episodes: 4 }], seasonsHave: [], inLibrary: false };
+    expect(missingSeasons(d, []).map((s) => s.number)).toEqual([1, 2]);
+    expect(missingSeasons({ ...d, waitsForService: true }, []).map((s) => s.number)).toEqual([1, 2]);
+  });
+  it('the right to ask is one for films and one for series', () => {
+    const may = (perm?: number, more: object = {}) => (['movie', 'tv'] as const).map((k) => mayAsk({ request: true, manage: false, perm, ...more }, k));
+    expect(may()).toEqual([true, true]);
+    expect(may(32)).toEqual([true, true]);
+    expect(may(262_144)).toEqual([true, false]);
+    expect(may(524_288)).toEqual([false, true]);
+    expect(may(262_144, { manage: true })).toEqual([true, true]);
+    expect(may(32, { request: false })).toEqual([false, false]);
+    expect(mayAsk(null, 'movie')).toBe(false);
   });
 });

@@ -126,7 +126,7 @@ async fn changed(svc: &Requests, who: Actor, r: Request) -> Out {
     Ok(Json(v))
 }
 
-/// The requests as the caller reads them: [`named_json`] with `itemId`, the page of the title in the library: only
+/// The requests as the caller reads them: [`named_json`] with `hasAvatar` beside a name and with `itemId`, the page of the title in the library: only
 /// once it is here, and only for who may open it.
 pub(crate) fn requests_json_for(
     core: &engine_core::Core,
@@ -136,7 +136,14 @@ pub(crate) fn requests_json_for(
     rows: &[Request],
 ) -> Vec<Value> {
     let mut out = named_json(svc, who, rows);
+    let mut pictures = std::collections::HashMap::new();
     for (v, r) in out.iter_mut().zip(rows) {
+        if v.get("userName").is_some() {
+            let has = pictures
+                .entry(r.user_id)
+                .or_insert_with(|| core.avatar(r.user_id).is_some());
+            v["hasAvatar"] = json!(has);
+        }
         if let Some(id) = svc
             .library_item(r)
             .filter(|id| core.item_row(session, *id).is_ok())
@@ -328,6 +335,7 @@ pub async fn create(
     if allowed != [true] {
         return Err(ApiError(EngineError::NotFound));
     }
+    not_closed(&st, &a, &svc.0, (b.kind, b.tmdb_id)).await?;
     let r = svc
         .0
         .request_title(&who, b.kind, b.tmdb_id, b.seasons, n)
@@ -351,6 +359,71 @@ async fn via_seerr(
         return Ok(None);
     }
     seerr.map(|Extension(u)| Some(u)).ok_or_else(seerr_down)
+}
+
+type Title = (RequestKind, i64);
+
+/// Those of the titles the library has, but only where this person may not look (a closed library). To them a title like
+/// that is not here.
+pub(crate) async fn closed_to(
+    st: &V1State,
+    session: &engine_core::Session,
+    svc: &Requests,
+    titles: Vec<Title>,
+) -> Result<std::collections::HashSet<Title>, ApiError> {
+    if titles.is_empty() {
+        return Ok(Default::default());
+    }
+    let (svc, session) = (svc.clone(), session.clone());
+    crate::blocking(&st.core, move |c| {
+        Ok(titles
+            .into_iter()
+            .filter(|(kind, id)| {
+                let all = svc.library_items(*kind, *id);
+                !all.is_empty() && !all.iter().any(|i| c.item_row(&session, *i).is_ok())
+            })
+            .collect())
+    })
+    .await
+}
+
+/// A title somebody may not open can not be asked for either: it is here, so nothing would come. It ends like a
+/// blocked one, which does not say why.
+pub(crate) async fn not_closed(
+    st: &V1State,
+    a: &Authed,
+    svc: &Requests,
+    title: Title,
+) -> Result<(), ApiError> {
+    if closed_to(st, &a.session, svc, vec![title])
+        .await?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    Err(ApiError(engine_requests::title_blocked()))
+}
+
+/// The cards this person may see, marked with what they may know of the library.
+async fn shown(
+    st: &V1State,
+    a: &Authed,
+    svc: &Requests,
+    found: Vec<engine_requests::Marked>,
+) -> Result<Vec<engine_requests::Marked>, ApiError> {
+    let mut out = svc.filter_marked(&a.session.user.policy, found).await;
+    let here = out
+        .iter()
+        .filter(|m| m.in_library)
+        .map(|m| (m.card.kind, m.card.tmdb_id))
+        .collect();
+    let closed = closed_to(st, &a.session, svc, here).await?;
+    for m in &mut out {
+        if closed.contains(&(m.card.kind, m.card.tmdb_id)) {
+            m.not_here();
+        }
+    }
+    Ok(out)
 }
 
 /// A request id as it is in the path: a number for Seerr, an id of ours for the built-in service.
@@ -591,10 +664,7 @@ pub async fn search(
         return seerr_browse(&st, &a, &up, what).await;
     }
     let found = svc.0.find(&actor(&a), &q.q, q.page.unwrap_or(1)).await?;
-    let results = svc
-        .0
-        .filter_marked(&a.session.user.policy, found.titles)
-        .await;
+    let results = shown(&st, &a, &svc.0, found.titles).await?;
     ok(&json!({"results": results, "people": found.people}))
 }
 
@@ -603,7 +673,7 @@ pub async fn trending(State(st): State<V1State>, a: Authed, svc: Svc, seerr: See
         return seerr_browse(&st, &a, &up, engine_api_seerr::Browse::Trending).await;
     }
     let found = svc.0.trending(&actor(&a)).await?;
-    ok(&json!({"results": svc.0.filter_marked(&a.session.user.policy, found).await}))
+    ok(&json!({"results": shown(&st, &a, &svc.0, found).await?}))
 }
 
 #[derive(Deserialize)]
@@ -623,7 +693,7 @@ pub async fn popular(
         return seerr_browse(&st, &a, &up, what).await;
     }
     let found = svc.0.popular(&actor(&a), q.kind).await?;
-    ok(&json!({"results": svc.0.filter_marked(&a.session.user.policy, found).await}))
+    ok(&json!({"results": shown(&st, &a, &svc.0, found).await?}))
 }
 
 pub async fn upcoming(
@@ -638,7 +708,7 @@ pub async fn upcoming(
         return seerr_browse(&st, &a, &up, what).await;
     }
     let found = svc.0.upcoming(&actor(&a), q.kind).await?;
-    ok(&json!({"results": svc.0.filter_marked(&a.session.user.policy, found).await}))
+    ok(&json!({"results": shown(&st, &a, &svc.0, found).await?}))
 }
 
 /// `GET /discover/{kind}/{id}`: the title as the catalogue knows it, with `itemId`, its page in the library, for who may
@@ -652,33 +722,55 @@ pub async fn detail(
 ) -> Out {
     let up = via_seerr(&st, &svc.0, seerr).await?;
     let from_seerr = up.is_some();
-    let mut v = if let Some(up) = up {
+    let (requests, session) = (svc.0.clone(), a.session.clone());
+    let page = crate::blocking(&st.core, move |c| {
+        let mut found = requests.library_items(kind, id).into_iter();
+        Ok(found.find_map(|id| c.item_row(&session, id).ok()))
+    })
+    .await?;
+    let found = if let Some(up) = up {
         let ids = user_ids_of(&st.core, a.session.user.id).await?;
         engine_api_seerr::title_detail(&up, &a.session, &ids, kind == RequestKind::Movie, id)
-            .await?
+            .await
+            .map_err(ApiError::from)
     } else {
-        // A title above the user's age limit (or without a known rating) is "not found".
-        let allowed = svc
-            .0
-            .allowed_flags(&a.session.user.policy, &[(kind, id)])
-            .await;
-        if allowed != [true] {
-            return Err(ApiError(EngineError::NotFound));
-        }
-        ok(&svc.0.detail(&actor(&a), kind, id).await?)?.0
+        catalogued(&st, &a, &svc.0, kind, id).await
+    };
+    let mut v = match (found, &page) {
+        // What is here and open to them opens, whether they may ask for titles or the catalogue rates it too high.
+        (Err(ApiError(EngineError::Forbidden | EngineError::NotFound)), Some(row)) => json!({
+            "card": {"kind": kind, "tmdbId": id, "title": row.title, "year": row.year},
+            "seasons": [], "seasonsHave": [], "inLibrary": true,
+        }),
+        (found, _) => found?,
     };
     // A Seerr says `inLibrary` only of what is here as a whole; the library itself knows better.
-    if from_seerr || v["inLibrary"] == true {
-        let (requests, session) = (svc.0.clone(), a.session.clone());
-        let page = crate::blocking(&st.core, move |c| {
-            let mut found = requests.library_items(kind, id).into_iter();
-            Ok(found.find(|id| c.item_row(&session, *id).is_ok()))
-        });
-        if let Some(id) = page.await? {
-            v["itemId"] = json!(id.to_string());
-        }
+    if let Some(row) = page.filter(|_| from_seerr || v["inLibrary"] == true) {
+        v["itemId"] = json!(row.id.to_string());
     }
     Ok(Json(v))
+}
+
+/// The title as the catalogue of the built-in service has it for this person.
+async fn catalogued(
+    st: &V1State,
+    a: &Authed,
+    svc: &Requests,
+    kind: RequestKind,
+    id: i64,
+) -> Result<Value, ApiError> {
+    // A title above the user's age limit (or without a known rating) is "not found".
+    let allowed = svc
+        .allowed_flags(&a.session.user.policy, &[(kind, id)])
+        .await;
+    if allowed != [true] {
+        return Err(ApiError(EngineError::NotFound));
+    }
+    let closed = closed_to(st, &a.session, svc, vec![(kind, id)]).await?;
+    let d = svc
+        .detail_for(&actor(a), kind, id, !closed.is_empty())
+        .await?;
+    Ok(ok(&d)?.0)
 }
 
 /// `GET /discover/tv/{id}/season/{season}` -> `{season, episodes: [{number, title, overview?,
@@ -723,10 +815,9 @@ pub async fn person(
 ) -> Out {
     built_in_only(&st, &svc.0, seerr).await?;
     let p = svc.0.person(&actor(&a), id).await?;
-    let policy = &a.session.user.policy;
     let (cast, crew) = (
-        svc.0.filter_marked(policy, p.cast).await,
-        svc.0.filter_marked(policy, p.crew).await,
+        shown(&st, &a, &svc.0, p.cast).await?,
+        shown(&st, &a, &svc.0, p.crew).await?,
     );
     ok(&json!({"person": p.person, "cast": cast, "crew": crew}))
 }
@@ -742,7 +833,7 @@ pub async fn collection(
     built_in_only(&st, &svc.0, seerr).await?;
     let c = svc.0.collection(&actor(&a), id).await?;
     let had_parts = !c.parts.is_empty();
-    let parts = svc.0.filter_marked(&a.session.user.policy, c.parts).await;
+    let parts = shown(&st, &a, &svc.0, c.parts).await?;
     // A collection whose every part is above the age limit is "not found": its name, text and
     // pictures would show it anyway.
     if had_parts && parts.is_empty() {
@@ -768,7 +859,7 @@ async fn related(
     if svc.0.allowed_flags(policy, &[(kind, id)]).await != [true] {
         return Err(ApiError(EngineError::NotFound));
     }
-    ok(&json!({"results": svc.0.filter_marked(policy, found).await}))
+    ok(&json!({"results": shown(&st, &a, &svc.0, found).await?}))
 }
 
 /// `GET /discover/{kind}/{id}/similar` -> `{results: [Card]}`.

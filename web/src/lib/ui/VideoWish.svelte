@@ -10,39 +10,42 @@
   import { askNow, askError, canKeep, isKept, isWaiting, keepNote, keptKey, keptText, type KeptMap } from '#lib/requests';
   import { keepShown, loading, recall, remember, settle, type Load } from '#lib/state/load';
   import { follow, isTold, onItsWay, place } from '#lib/state/request-live';
+  import { askedRows, manyPeople } from '#lib/request-cards';
   import { requestsFlag } from '#lib/state/requests.svelte';
   import { session } from '#lib/state/session.svelte';
-  import OutTile from '#lib/ui/OutTile.svelte';
+  import { Found } from '#lib/state/found.svelte';
+  import DiscoverRows from '#lib/ui/DiscoverRows.svelte';
+  import AskedCard from '#lib/ui/AskedCard.svelte';
   import Rail from '#lib/ui/Rail.svelte';
   import RequestSheet from '#lib/ui/RequestSheet.svelte';
   import StateView from '#lib/ui/StateView.svelte';
 
   // Requests of films and series: what waits for a manager, what was asked for last, and what there is to ask for.
-  type Row = { id: string; title: string; items: DiscoverCard[] };
-  type Data = { manage: boolean; waiting: RequestRow[]; latest: RequestRow[]; rows: Row[]; /** the catalogue did not answer */ dry: boolean };
+  type Data = { manage: boolean; waiting: RequestRow[]; latest: RequestRow[] };
   // `off`: the admin has not set requests up, or this person may not request. Not an error.
   let view = $state<Load<Data> | { kind: 'off' }>(recall<Data>('requests') ?? loading);
+
+  const found = new Found();
+  /** Requests taken back while the page is open. */
+  let gone = $state<string[]>([]);
+  /** Requests that changed while the page is open, newer than the rows below. */
+  let news = $state<Record<string, RequestRow>>({});
+  $effect(() => () => found.stop());
 
   async function fetchAll(): Promise<Data | 'off'> {
     await requestsFlag.refresh();
     if (!requestsFlag.enabled) return 'off';
     const rights = await v1.rights();
     if (!rights.request) return 'off';
-    // The catalogue is an outside service (TMDB): when it fails, only its rows go.
-    const quiet = (p: Promise<DiscoverCard[]>) => p.catch(() => null);
-    const [mine, all, open, trend, films, shows] = await Promise.all([v1.requests(true), rights.manage ? v1.requests(false).catch(() => [] as RequestRow[]) : [], rights.manage ? v1.waiting().catch(() => [] as RequestRow[]) : [], quiet(v1.trending()), quiet(v1.popular('movie')), quiet(v1.popular('tv'))]);
+    // The catalogue is an outside service (TMDB): the requests never wait for it.
+    void found.load(requestsFlag.rows);
+    const [mine, all, open] = await Promise.all([v1.requests(true), rights.manage ? v1.requests(false).catch(() => [] as RequestRow[]) : [], rights.manage ? v1.waiting().catch(() => [] as RequestRow[]) : []]);
     const waiting = open.length ? open : all.filter(isWaiting);
     const rest = [...new Map([...mine, ...all].map((r) => [r.id, r])).values()].filter((r) => !waiting.some((w) => w.id === r.id));
     return {
       manage: rights.manage,
       waiting,
-      latest: rest.sort((a, b) => b.createdAt - a.createdAt),
-      rows: [
-        { id: 'trend', title: t('Im Trend'), items: trend ?? [] },
-        { id: 'movie', title: t('Beliebte Filme'), items: films ?? [] },
-        { id: 'tv', title: t('Beliebte Serien'), items: shows ?? [] }
-      ].filter((r) => r.items.length > 0),
-      dry: !trend && !films && !shows
+      latest: rest.sort((a, b) => b.createdAt - a.createdAt)
     };
   }
   async function load() {
@@ -57,10 +60,17 @@
     void load();
   }
   $effect(() => void load());
+  const asked = $derived(view.kind === 'ready' ? askedRows(view.data.waiting, view.data.latest) : null);
+  const names = $derived(view.kind === 'ready' && manyPeople([...view.data.waiting, ...view.data.latest], session.user?.id));
   // The rows of requests move by themselves: a percent, a state, a request somebody made just now.
   const ready = $derived(view.kind === 'ready');
-  const put = (l: RequestRow[]) => {
+  const put = (l: RequestRow[], told = false) => {
     if (view.kind !== 'ready') return;
+    const was = new Map([...view.data.waiting, ...view.data.latest].map((r) => [r.id, r.state]));
+    const moved = l.filter((r) => (was.has(r.id) ? was.get(r.id) !== r.state : told));
+    news = { ...news, ...Object.fromEntries(l.filter((r) => moved.includes(r) || news[r.id]).map((r) => [r.id, r])) };
+    // One is through: the rows say themselves what is here now.
+    if (moved.some((r) => !onItsWay(r))) void found.load(requestsFlag.rows);
     const who = { id: session.user?.id, manage: view.data.manage };
     view = { kind: 'ready', data: l.reduce((d, r) => place(d, r, who), view.data) };
   };
@@ -71,8 +81,9 @@
       follow({
         look: async () => put(await v1.requests(!(view.kind === 'ready' && view.data.manage))),
         needs: () => (all().some(onItsWay) ? 'news' : 'off'),
-        told: (r) => put([r]),
+        told: (r) => put([r], true),
         gone: (id) => {
+          gone = [...gone, id];
           if (view.kind !== 'ready') return;
           const rest = (l: RequestRow[]) => l.filter((r) => r.id !== id);
           view = { kind: 'ready', data: { ...view.data, waiting: rest(view.data.waiting), latest: rest(view.data.latest) } };
@@ -120,12 +131,9 @@
   {@const none = d.waiting.length === 0 && d.latest.length === 0}
   <div class="rows">
     {#if none}<div class="none s-page"><State n="requests" title={t('Noch keine Anfragen')} /></div>{/if}
-    {#if d.waiting.length}<Rail title={t('Wartet auf dich')}>{#each d.waiting as r (r.id)}<OutTile title={r} request={r} />{/each}</Rail>{/if}
-    {#if d.latest.length}<Rail title={t('Zuletzt angefragt')}>{#each d.latest as r (r.id)}<OutTile title={r} request={r} />{/each}</Rail>{/if}
-    {#each d.rows as row (row.id)}
-      <Rail title={row.title}>{#each row.items as c (`${c.kind}${c.tmdbId}`)}<OutTile title={c} here={c.inLibrary} request={c.request} menu={(el) => menu(el, c)} />{/each}</Rail>
-    {/each}
-    {#if d.dry}<p class="dry" role="status">{t('Vorschläge laden gerade nicht.')}</p>{/if}
+    {#if asked?.waiting.length}<Rail title={t('Wartet auf dich')} shape="land">{#each asked.waiting as card (card.key)}<AskedCard {card} {names} />{/each}</Rail>{/if}
+    {#if asked?.latest.length}<Rail title={t('Zuletzt angefragt')} shape="land">{#each asked.latest as card (card.key)}<AskedCard {card} {names} />{/each}</Rail>{/if}
+    <DiscoverRows {found} asked={[...d.waiting, ...d.latest]} {gone} {news} {menu} />
   </div>
 {:else if view.kind === 'off'}
   <div class="mid s-page"><State n="requests" title={t('Anfragen sind aus')} text={t('Ein Verwalter kann sie einschalten.')} /></div>
@@ -136,7 +144,9 @@
         {#each [0, 1] as i (i)}
           <section class="rail">
             <span class="s-sk s-c hd"></span>
-            <div class="track">{#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as n (n)}<span class="tile"><span class="pic s-c s-sk"></span><span class="s-sk s-c l1"></span><span class="s-sk s-c l2"></span></span>{/each}</div>
+            <div class="track" class:land={!i}>
+              {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as n (n)}{#if i}<span class="tile"><span class="pic s-c s-sk"></span><span class="s-sk s-c l1"></span><span class="s-sk s-c l2"></span></span>{:else}<span class="s-sk s-c cd"></span>{/if}{/each}
+            </div>
           </section>
         {/each}
       </div>
@@ -150,12 +160,6 @@
     margin-top: var(--p-36);
   }
 
-  .dry {
-    margin: var(--p-36) 0 0;
-    font-size: var(--p-15);
-    color: var(--color-text-tertiary);
-  }
-
   .mid {
     display: grid;
     min-height: calc(100dvh - var(--p-240));
@@ -165,6 +169,13 @@
   .hd {
     width: var(--p-180);
     height: var(--p-20);
+  }
+
+  /* as high as a card: its picture and the edge around it */
+  .cd {
+    --r: var(--r-l);
+
+    height: calc(var(--p-88) * 1.5 + 2 * var(--p-8));
   }
 
   .l1,

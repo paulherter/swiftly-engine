@@ -165,6 +165,40 @@ async fn movies_sort_by_file_date_not_scan_order() {
     assert!(at.starts_with("2033-05-2"), "{at}");
 }
 
+/// Swiftly Player sorts a library by `DateCreated` and means the newest; another app gets the date
+/// it asks for, the one it also reads in the answer.
+#[tokio::test]
+async fn the_player_gets_a_series_where_its_newest_episode_puts_it() {
+    let w = world();
+    let l = lib(&w, "Serien", LibraryKind::Shows);
+    show(&w, &l, "X", "7001", &[(1, T0), (2, T0 + 9 * DAY)]);
+    show(&w, &l, "Y", "7002", &[(1, T0 + 5 * DAY)]);
+    let base = format!(
+        "/Items?ParentId={}&Recursive=true&IncludeItemTypes=Series&SortOrder=Descending&SortBy=",
+        l.id
+    );
+    for (app, sort, want) in [
+        ("Swiftly Player", "DateCreated", ["X", "Y"]),
+        ("Swiftly Player", "DateCreated,SortName", ["X", "Y"]),
+        ("Infuse", "DateCreated", ["Y", "X"]),
+        ("Infuse", "DateLastContentAdded", ["X", "Y"]),
+    ] {
+        // The app names itself in every call.
+        let by = |uri: &str| {
+            let mut r = get(uri);
+            r.headers[0].1 = AUTH.replace("Swiftly", app).replace("dev-1", app);
+            r
+        };
+        let r = by("/Users/AuthenticateByName")
+            .method(axum::http::Method::POST)
+            .json(serde_json::json!({"Username": "alice", "Pw": "secret-pass"}));
+        let r = w.send(r).await.json();
+        let t = r["AccessToken"].as_str().unwrap().to_owned();
+        let v = w.send(by(&format!("{base}{sort}")).token(&t)).await.json();
+        assert_eq!(names(&v["Items"]), want, "{app} {sort}");
+    }
+}
+
 #[tokio::test]
 async fn latest_groups_per_series_ordered_by_newest_file_date() {
     let w = world();

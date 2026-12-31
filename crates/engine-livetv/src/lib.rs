@@ -19,5 +19,5 @@ pub mod time;
 pub mod tsinfo;
 pub mod xmltv;
 
-pub use ingest::{ChannelRow, ProgramRow};
+pub use ingest::{ChannelRow, ProgramRow, ProgramTime};
 pub use store::{Channel, GuideSource, Health, LiveTvStore, Tuner};

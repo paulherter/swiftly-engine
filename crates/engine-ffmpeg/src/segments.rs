@@ -3,7 +3,6 @@
 //! one season. The comparison is plain Rust over `u32` sub-fingerprints; a segment is reported
 //! only when at least two episodes agree on it (better no button than a wrong one).
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
@@ -27,8 +26,25 @@ const MAX_HAMMING: u32 = 6;
 const MAX_GAP_SECS: f64 = 3.5;
 pub const MIN_SECS: f64 = 15.0;
 pub const MAX_SECS: f64 = 120.0;
+/// Credits run longer than an intro does.
+pub const MAX_OUTRO_SECS: f64 = 420.0;
 /// Agreement between episodes, seconds.
-const AGREE_SECS: f64 = 1.0;
+const AGREE_SECS: f64 = 2.0;
+/// Episodes one episode is compared with.
+pub const PARTNERS: usize = 4;
+/// The windows searched at the start and at the end of an episode, seconds: the second one only
+/// when the first shows nothing.
+const START_WINDOWS: [u32; 2] = [240, 600];
+const END_WINDOWS: [u32; 2] = [180, 450];
+/// The two prints of a long window overlap by this much: the last values of a print need the
+/// sound behind them.
+const OVERLAP_SECS: u32 = 4;
+/// A sub-fingerprint looks this far ahead, so the last one that matches lies before the end of the
+/// shared sound. Half of it is added: a jump rather lands a moment early than in the story.
+const LOOK_AHEAD_SECS: f64 = 1.3;
+/// This close to the start or the end of the file a segment reaches it: the last seconds have no
+/// print of their own, and players offer "next episode" only for credits that run to the end.
+const EDGE_MS: i64 = 5_000;
 /// A chapter longer than this is not an intro/recap/outro marker.
 const MAX_CHAPTER_MS: i64 = 15 * 60 * 1000;
 
@@ -57,6 +73,20 @@ fn title_words(t: &str) -> Vec<String> {
         words.push(cur);
     }
     words
+}
+
+/// "Ending", "Ending 2", "Ending Theme": the song at the end. "The Ending" or "Happy Ending" is the
+/// last scene, and "Defending" is no ending at all.
+fn names_the_ending(words: &[String]) -> bool {
+    let song = ["theme", "song", "sequence", "animation", "start"];
+    words.split_first().is_some_and(|(first, rest)| {
+        first
+            .strip_prefix("ending")
+            .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+            && rest
+                .iter()
+                .all(|w| song.contains(&w.as_str()) || w.chars().all(|c| c.is_ascii_digit()))
+    })
 }
 
 /// Kind of a chapter by its title, `None` for ordinary chapters.
@@ -91,7 +121,11 @@ pub fn classify_chapter(title: &str) -> Option<SegmentKind> {
     } else if word(&["credit", "credits"]) && word(&["open", "opening", "intro", "vorspann"]) {
         // The credits at the START of an episode are the intro.
         Some(SegmentKind::Intro)
-    } else if has(&["outro", "abspann", "ending"]) || word(&["credit", "credits"]) || is(&["ed"]) {
+    } else if word(&["outro", "credit", "credits"])
+        || has(&["abspann"])
+        || is(&["ed"])
+        || names_the_ending(&words)
+    {
         Some(SegmentKind::Outro)
     } else if has(&["intro", "opening", "vorspann", "title sequence", "theme"])
         || word(&["open"])
@@ -227,7 +261,16 @@ pub fn parse_raw(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// Runs the fingerprint of one window. `None` when ffmpeg fails, times out or prints too much.
+/// Why there is no fingerprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPrint {
+    /// ffmpeg can not read a sound track here: asking again changes nothing.
+    Unreadable,
+    /// The run was stopped, took too long or lost its disk: a later one may work.
+    CutOff,
+}
+
+/// Runs the fingerprint of one window.
 pub fn fingerprint(
     ffmpeg: &Path,
     low_io: bool,
@@ -236,7 +279,7 @@ pub fn fingerprint(
     len_secs: u32,
     stop: &std::sync::atomic::AtomicBool,
     pause: &std::sync::atomic::AtomicBool,
-) -> Option<Vec<u32>> {
+) -> Result<Vec<u32>, NoPrint> {
     let mut cmd = if low_io {
         let mut c = Command::new("ionice");
         c.args(["-c", "3"]).arg(ffmpeg);
@@ -246,15 +289,97 @@ pub fn fingerprint(
     };
     crate::proc::clean_env(&mut cmd);
     cmd.args(build_fp_argv(input, from_secs, len_secs));
-    let out = crate::keyframes::run_capped_stop(
+    let run = crate::keyframes::run_to_end(
         &mut cmd,
         Duration::from_secs(300),
         MAX_FP_BYTES,
         Some(stop),
         Some(pause),
-    )?;
-    let fp = parse_raw(&out);
-    (!fp.is_empty()).then_some(fp)
+    );
+    match run {
+        crate::keyframes::Run::Done(out) if out.len() >= 4 => Ok(parse_raw(&out)),
+        crate::keyframes::Run::Cut => Err(NoPrint::CutOff),
+        _ => Err(NoPrint::Unreadable),
+    }
+}
+
+/// The part of an episode in which its intro or its credits are searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// Second of the file it starts at.
+    pub from: u32,
+    pub len: u32,
+    /// The window that was searched before and is a part of this one.
+    done: Option<u32>,
+    at_end: bool,
+}
+
+impl Window {
+    /// The windows of a file of `duration` seconds, the short one first. None goes past the middle:
+    /// the theme at the end of a short episode is no intro.
+    pub fn of(kind: SegmentKind, duration: u32) -> Vec<Window> {
+        let at_end = kind == SegmentKind::Outro;
+        let [short, long] =
+            if at_end { END_WINDOWS } else { START_WINDOWS }.map(|w| w.min(duration / 2));
+        let make = |len: u32, done| Window {
+            from: if at_end { duration - len } else { 0 },
+            len,
+            done,
+            at_end,
+        };
+        let mut v = vec![make(short, None)];
+        if long > short + OVERLAP_SECS {
+            v.push(make(long, Some(short)));
+        }
+        v
+    }
+
+    /// The print of this window, from `print(from, len)`. What the shorter window has read is asked
+    /// for with the same numbers again, so that it comes from the cache and not from the disk.
+    pub fn print<E>(
+        &self,
+        mut print: impl FnMut(u32, u32) -> Result<Vec<u32>, E>,
+    ) -> Result<Vec<u32>, E> {
+        let Some(done) = self.done else {
+            return print(self.from, self.len);
+        };
+        let new = self.len - done;
+        let (mut first, second, at) = if self.at_end {
+            let first = print(self.from, new + OVERLAP_SECS)?;
+            (first, print(self.from + new, done)?, new)
+        } else {
+            let at = done - OVERLAP_SECS;
+            (print(0, done)?, print(at, new + OVERLAP_SECS)?, at)
+        };
+        first.resize((f64::from(at) / HOP_SECS).round() as usize, 0);
+        first.extend(second);
+        Ok(first)
+    }
+
+    /// A stretch that begins or ends where the window is cut off goes on behind the cut: its true
+    /// length is not known. The start and the end of the file are no cut.
+    fn cuts(&self, start: usize, end: usize, len: usize) -> bool {
+        let edge = (1.0 / HOP_SECS) as usize;
+        if self.at_end {
+            self.from > 0 && start <= edge
+        } else {
+            end + edge >= len
+        }
+    }
+}
+
+/// Start and end in milliseconds of a stretch `(start, end)` seconds into window `w` of a file.
+pub fn to_file_ms(w: &Window, (start, end): (f64, f64), duration_ms: i64) -> (i64, i64) {
+    let ms = |s: f64| ((f64::from(w.from) + s) * 1000.0) as i64;
+    let (start, end) = (ms(start), ms(end + LOOK_AHEAD_SECS));
+    (
+        if start <= EDGE_MS { 0 } else { start },
+        if end >= duration_ms - EDGE_MS {
+            duration_ms
+        } else {
+            end
+        },
+    )
 }
 
 /// True when this ffmpeg lists the `chromaprint` muxer (`ffmpeg -muxers`).
@@ -295,91 +420,136 @@ fn distinct_enough(v: &[u32]) -> bool {
     d.len() * 5 >= v.len()
 }
 
-/// The longest shared stretch (Hamming <= 6, gaps up to 3.5 s) between two fingerprints that is
-/// 15..=120 s long. Runs of near-identical values (silence) do not count.
-pub fn best_common(a: &[u32], b: &[u32]) -> Option<Common> {
+/// A run of matches between two prints: its first and last place, and all of them.
+struct Run {
+    first: usize,
+    last: usize,
+    hits: Vec<usize>,
+}
+
+impl Run {
+    /// Without the ends that match by chance: a few values in a thousand are alike in unrelated
+    /// sound, and one of them within the gap would draw the stretch out. At each end half of a
+    /// second has to match.
+    fn trimmed(&self) -> Option<(usize, usize, usize)> {
+        let near = (1.0 / HOP_SECS) as usize;
+        let h = &self.hits;
+        let half = near / 2;
+        let from = (0..h.len()).find(|i| h.get(i + half).is_some_and(|n| n - h[*i] < near))?;
+        let to = (half..h.len()).rev().find(|i| h[*i] - h[i - half] < near)?;
+        (from < to).then(|| (h[from], h[to], to - from + 1))
+    }
+}
+
+/// The shared stretch (Hamming <= 6, gaps up to 3.5 s) between two fingerprints that has the most
+/// matches and is 15..=`max_secs` long. Runs of near-identical values (silence) do not count, and
+/// neither do those where less than half matches.
+pub fn best_common(a: &[u32], b: &[u32], max_secs: f64) -> Option<Common> {
     let gap = (MAX_GAP_SECS / HOP_SECS) as usize;
     let min = (MIN_SECS / HOP_SECS).ceil() as usize;
-    let max = (MAX_SECS / HOP_SECS) as usize;
-    let mut best: Option<Common> = None;
+    let max = (max_secs / HOP_SECS) as usize;
+    let mut best: Option<(usize, Common)> = None;
     let (la, lb) = (a.len() as isize, b.len() as isize);
     for shift in -(la - 1)..lb {
         // a[i] pairs with b[i + shift]
         let i0 = (-shift).max(0) as usize;
         let i1 = (lb - shift).min(la) as usize;
-        let mut run: Option<(usize, usize)> = None; // first and last matching index
-        let close = |run: Option<(usize, usize)>, best: &mut Option<Common>| {
-            if let Some((st, en)) = run {
-                let len = en - st + 1;
+        let mut run: Option<Run> = None;
+        let close = |run: Option<Run>, best: &mut Option<(usize, Common)>| {
+            // Most runs are one chance match.
+            let Some(run) = run.filter(|r| r.last - r.first + 1 >= min) else {
+                return;
+            };
+            let Some((st, en, hits)) = run.trimmed() else {
+                return;
+            };
+            let len = en - st + 1;
+            if (min..=max).contains(&len)
+                && hits * 2 >= len
+                && best.is_none_or(|(n, _)| hits > n)
+                && distinct_enough(&a[st..=en])
+            {
                 let b_start = (st as isize + shift) as usize;
-                if (min..=max).contains(&len)
-                    && best.is_none_or(|x| len > x.len)
-                    && distinct_enough(&a[st..=en])
-                {
-                    *best = Some(Common {
+                *best = Some((
+                    hits,
+                    Common {
                         a_start: st,
                         b_start,
                         len,
-                    });
-                }
+                    },
+                ));
             }
         };
         for (i, &av) in a.iter().enumerate().take(i1).skip(i0) {
             let j = (i as isize + shift) as usize;
             if (av ^ b[j]).count_ones() <= MAX_HAMMING {
-                run = match run {
-                    Some((st, en)) if i - en <= gap => Some((st, i)),
-                    other => {
-                        close(other, &mut best);
-                        Some((i, i))
+                match &mut run {
+                    Some(r) if i - r.last <= gap => {
+                        r.last = i;
+                        r.hits.push(i);
                     }
-                };
+                    _ => {
+                        let next = Run {
+                            first: i,
+                            last: i,
+                            hits: vec![i],
+                        };
+                        close(run.replace(next), &mut best);
+                    }
+                }
             }
         }
         close(run, &mut best);
     }
-    best
+    best.map(|(_, c)| c)
 }
 
-/// One window's fingerprints of a season: `(episode key, fingerprint)`.
-pub type SeasonFps<K> = Vec<(K, Vec<u32>)>;
-
-/// Per episode, the stretch (start_secs, end_secs, support) at least two episodes agree on.
-/// `support` counts the partners that agree. Episodes without agreement are absent.
-pub fn detect_season<K: Clone + Eq + std::hash::Hash>(
-    eps: &SeasonFps<K>,
-) -> HashMap<K, (f64, f64, usize)> {
-    let mut out = HashMap::new();
-    if eps.len() < 2 {
-        return out;
+/// The `(start_secs, end_secs, support)` within its window that an episode shares with the others:
+/// `me` and `others` are its print and theirs, each with its window. `support` counts the others
+/// that agree. With three others or more two have to agree, with fewer one is enough.
+pub fn detect(
+    kind: SegmentKind,
+    me: (&Window, &[u32]),
+    others: &[(Window, Vec<u32>)],
+) -> Option<(f64, f64, usize)> {
+    let max = if kind == SegmentKind::Outro {
+        MAX_OUTRO_SECS
+    } else {
+        MAX_SECS
+    };
+    let found: Vec<(f64, f64)> = others
+        .iter()
+        .filter_map(|(w, fp)| {
+            let c = best_common(me.1, fp, max)?;
+            let cut = me.0.cuts(c.a_start, c.a_start + c.len, me.1.len())
+                || w.cuts(c.b_start, c.b_start + c.len, fp.len());
+            (!cut).then(|| c.a_secs())
+        })
+        .collect();
+    // The biggest group of stretches that start and end together wins; its middle is the answer.
+    let group = found
+        .iter()
+        .map(|f| {
+            found
+                .iter()
+                .filter(|o| (o.0 - f.0).abs() <= AGREE_SECS && (o.1 - f.1).abs() <= AGREE_SECS)
+                .copied()
+                .collect::<Vec<_>>()
+        })
+        .max_by_key(Vec::len)?;
+    let required = if others.len() >= 3 { 2 } else { 1 };
+    if group.len() < required {
+        return None;
     }
-    for (i, (key, fa)) in eps.iter().enumerate() {
-        let mut found: Vec<(f64, f64)> = Vec::new();
-        let partners: Vec<usize> = (0..eps.len()).filter(|j| *j != i).take(4).collect();
-        for &j in &partners {
-            if let Some(c) = best_common(fa, &eps[j].1) {
-                found.push(c.a_secs());
-            }
-        }
-        // A group of stretches within +-1 s on both ends; the biggest group wins.
-        let best = found
-            .iter()
-            .map(|f| {
-                let g: Vec<&(f64, f64)> = found
-                    .iter()
-                    .filter(|o| (o.0 - f.0).abs() <= AGREE_SECS && (o.1 - f.1).abs() <= AGREE_SECS)
-                    .collect();
-                (g.len(), *f)
-            })
-            .max_by_key(|g| g.0);
-        let required = if partners.len() >= 3 { 2 } else { 1 };
-        if let Some((n, (st, en))) = best
-            && n >= required
-        {
-            out.insert(key.clone(), (st, en, n));
-        }
-    }
-    out
+    let middle = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    Some((
+        middle(group.iter().map(|g| g.0).collect()),
+        middle(group.iter().map(|g| g.1).collect()),
+        group.len(),
+    ))
 }
 
 #[cfg(test)]
@@ -463,6 +633,34 @@ mod tests {
                 (SegmentKind::Outro, 3_445_400, 3_569_883),
             ]
         );
+    }
+
+    /// These took the viewer to the next episode in the middle of the last scene.
+    #[test]
+    fn a_scene_about_an_ending_is_not_the_credits() {
+        for t in [
+            "Defending",
+            "Defending the Wall",
+            "Spending Spree",
+            "Attending",
+            "The Ending",
+            "Happy Ending",
+            "Ending It All",
+            "Routrobe",
+        ] {
+            assert_eq!(classify_chapter(t), None, "{t}");
+        }
+        for t in [
+            "Ending",
+            "ENDING",
+            "Ending 2",
+            "Ending2",
+            "Ending Theme",
+            "ED",
+            "Outro",
+        ] {
+            assert_eq!(classify_chapter(t), Some(SegmentKind::Outro), "{t}");
+        }
     }
 
     #[test]
@@ -559,22 +757,38 @@ mod tests {
         let intro = noise(99, secs(45.0));
         let a = episode(1, secs(240.0), &intro, secs(60.0));
         let b = episode(2, secs(240.0), &intro, secs(20.0));
-        let c = best_common(&a, &b).expect("common");
+        let c = best_common(&a, &b, MAX_SECS).expect("common");
         let (st, en) = c.a_secs();
         assert!((st - 60.0).abs() <= 1.0, "start {st}");
         assert!((en - 105.0).abs() <= 1.0, "end {en}");
         assert!((c.b_start as f64 * HOP_SECS - 20.0).abs() <= 1.0);
     }
 
+    /// One value of the story that is alike by chance does not make the intro longer: the jump would
+    /// land in the story.
+    #[test]
+    fn a_chance_match_behind_the_intro_does_not_draw_it_out() {
+        let intro = noise(99, secs(45.0));
+        let mut a = episode(1, secs(240.0), &intro, secs(60.0));
+        let b = episode(2, secs(240.0), &intro, secs(20.0));
+        a[secs(60.0) + intro.len() + 20] = b[secs(20.0) + intro.len() + 20];
+        a[secs(60.0) - 20] = b[secs(20.0) - 20];
+        let (st, en) = best_common(&a, &b, MAX_SECS).unwrap().a_secs();
+        assert!(
+            (st - 60.0).abs() <= 0.5 && (en - 105.0).abs() <= 0.5,
+            "{st} {en}"
+        );
+    }
+
     #[test]
     fn unrelated_episodes_share_nothing() {
-        assert!(best_common(&noise(1, secs(240.0)), &noise(2, secs(240.0))).is_none());
+        assert!(best_common(&noise(1, secs(240.0)), &noise(2, secs(240.0)), MAX_SECS).is_none());
     }
 
     #[test]
     fn silence_is_not_an_intro() {
         let a = vec![0_u32; secs(120.0)];
-        assert!(best_common(&a, &a).is_none());
+        assert!(best_common(&a, &a, MAX_SECS).is_none());
     }
 
     #[test]
@@ -582,57 +796,181 @@ mod tests {
         let short = noise(5, secs(8.0));
         let a = episode(1, secs(200.0), &short, 100);
         let b = episode(2, secs(200.0), &short, 300);
-        assert!(best_common(&a, &b).is_none());
+        assert!(best_common(&a, &b, MAX_SECS).is_none());
         let long = noise(6, secs(150.0));
         let a = episode(1, secs(400.0), &long, 100);
         let b = episode(2, secs(400.0), &long, 200);
-        assert!(best_common(&a, &b).is_none());
+        assert!(best_common(&a, &b, MAX_SECS).is_none());
+    }
+
+    /// The window at the start of an episode whose print is `len` values long.
+    fn start(len: usize) -> Window {
+        Window {
+            from: 0,
+            len: (len as f64 * HOP_SECS) as u32,
+            done: None,
+            at_end: false,
+        }
+    }
+
+    /// What episode `i` shares with the other prints.
+    fn search(
+        kind: SegmentKind,
+        eps: &[(Window, Vec<u32>)],
+        i: usize,
+    ) -> Option<(f64, f64, usize)> {
+        let mut others = eps.to_vec();
+        let me = others.remove(i);
+        detect(kind, (&me.0, &me.1), &others)
+    }
+
+    fn intro_of(prints: Vec<Vec<u32>>, i: usize) -> Option<(f64, f64, usize)> {
+        let eps: Vec<_> = prints.into_iter().map(|p| (start(p.len()), p)).collect();
+        search(SegmentKind::Intro, &eps, i)
     }
 
     #[test]
     fn a_season_agrees_on_the_intro_and_a_control_season_on_nothing() {
         let intro = noise(77, secs(40.0));
-        let eps: SeasonFps<u32> = (0..4)
-            .map(|i| {
-                (
-                    i,
-                    episode(
-                        10 + u64::from(i),
-                        secs(200.0),
-                        &intro,
-                        secs(10.0 + 15.0 * f64::from(i)),
-                    ),
-                )
-            })
+        let at = |i: u32| 10.0 + 15.0 * f64::from(i);
+        let eps: Vec<Vec<u32>> = (0..4)
+            .map(|i| episode(10 + u64::from(i), secs(200.0), &intro, secs(at(i))))
             .collect();
-        let got = detect_season(&eps);
-        assert_eq!(got.len(), 4);
-        for (i, (st, en, n)) in got {
-            let want = 10.0 + 15.0 * f64::from(i);
+        for i in 0..4 {
+            let (st, en, n) = intro_of(eps.clone(), i as usize).unwrap();
+            let want = at(i);
             assert!(
                 (st - want).abs() <= 1.0 && (en - want - 40.0).abs() <= 1.0,
                 "{i}: {st} {en}"
             );
-            assert!(n >= 2);
+            assert_eq!(n, 3);
         }
-        let control: SeasonFps<u32> = (0..4)
-            .map(|i| (i, noise(500 + u64::from(i), secs(200.0))))
-            .collect();
-        assert!(detect_season(&control).is_empty());
+        let control: Vec<Vec<u32>> = (0..4).map(|i| noise(500 + i, secs(200.0))).collect();
+        assert!((0..4).all(|i| intro_of(control.clone(), i).is_none()));
     }
 
     #[test]
     fn one_episode_alone_gets_nothing() {
-        assert!(detect_season(&vec![(1_u32, noise(1, 500))]).is_empty());
+        assert!(intro_of(vec![noise(1, 500)], 0).is_none());
     }
 
     #[test]
     fn two_episodes_are_enough_when_they_agree() {
         let intro = noise(8, secs(30.0));
-        let eps: SeasonFps<u32> = vec![
-            (1, episode(1, secs(150.0), &intro, secs(5.0))),
-            (2, episode(2, secs(150.0), &intro, secs(25.0))),
+        let eps = vec![
+            episode(1, secs(150.0), &intro, secs(5.0)),
+            episode(2, secs(150.0), &intro, secs(25.0)),
         ];
-        assert_eq!(detect_season(&eps).len(), 2);
+        assert!(intro_of(eps.clone(), 0).is_some() && intro_of(eps, 1).is_some());
+    }
+
+    #[test]
+    fn a_first_episode_with_its_own_opening_gets_none_and_the_others_theirs() {
+        let (own, intro) = (noise(5, secs(50.0)), noise(8, secs(30.0)));
+        let mut eps = vec![episode(1, secs(200.0), &own, secs(20.0))];
+        eps.extend((2..5).map(|i| episode(i, secs(200.0), &intro, secs(10.0 * i as f64))));
+        assert!(intro_of(eps.clone(), 0).is_none());
+        for i in 1..4 {
+            let (st, ..) = intro_of(eps.clone(), i).unwrap();
+            assert!((st - 10.0 * (i + 1) as f64).abs() <= 1.0, "{i}: {st}");
+        }
+    }
+
+    /// One scene that two episodes share (a look back) is not the intro of four.
+    #[test]
+    fn what_only_one_of_four_others_shares_is_no_intro() {
+        let scene = noise(8, secs(30.0));
+        let mut eps: Vec<_> = (3..6).map(|i| noise(i, secs(200.0))).collect();
+        eps.push(episode(1, secs(200.0), &scene, secs(20.0)));
+        eps.push(episode(2, secs(200.0), &scene, secs(90.0)));
+        assert!((0..5).all(|i| intro_of(eps.clone(), i).is_none()));
+    }
+
+    #[test]
+    fn credits_of_three_minutes_are_found_in_the_long_window() {
+        let credits = noise(8, secs(200.0));
+        let dur = 2400;
+        let windows = Window::of(SegmentKind::Outro, dur);
+        assert_eq!(
+            windows.iter().map(|w| (w.from, w.len)).collect::<Vec<_>>(),
+            [(2220, 180), (1950, 450)]
+        );
+        // They fill the short window: how long they are can not be seen there.
+        let short: Vec<_> = (0..3)
+            .map(|_| (windows[0], credits[secs(20.0)..].to_vec()))
+            .collect();
+        assert!(search(SegmentKind::Outro, &short, 0).is_none());
+        let long: Vec<_> = (0..3)
+            .map(|i| (windows[1], episode(i, secs(450.0), &credits, secs(249.0))))
+            .collect();
+        let (st, en, _) = search(SegmentKind::Outro, &long, 0).unwrap();
+        let (st, en) = to_file_ms(&windows[1], (st, en), i64::from(dur) * 1000);
+        assert!((st - 2_199_000).abs() <= 1000, "{st}");
+        assert_eq!(en, 2_400_000, "they run to the end of the file");
+        // As an intro this would be far too long.
+        assert!(search(SegmentKind::Intro, &long, 0).is_none());
+    }
+
+    #[test]
+    fn a_scene_after_the_credits_stays() {
+        let w = Window::of(SegmentKind::Outro, 2400)[0];
+        assert_eq!(
+            to_file_ms(&w, (30.0, 90.0), 2_400_000),
+            (2_250_000, 2_311_300)
+        );
+        // An intro right at the start begins with the file.
+        let w = Window::of(SegmentKind::Intro, 2400)[0];
+        assert_eq!(to_file_ms(&w, (2.0, 40.0), 2_400_000), (0, 41_300));
+    }
+
+    #[test]
+    fn the_windows_of_a_short_episode_do_not_overlap() {
+        for dur in [60, 300, 500, 1300, 3000] {
+            let intro = Window::of(SegmentKind::Intro, dur);
+            let outro = Window::of(SegmentKind::Outro, dur);
+            assert!(
+                intro.iter().all(|w| w.from + w.len <= dur / 2),
+                "{dur}: {intro:?}"
+            );
+            assert!(
+                outro
+                    .iter()
+                    .all(|w| w.from >= dur / 2 && w.from + w.len == dur),
+                "{dur}: {outro:?}"
+            );
+        }
+        assert_eq!(Window::of(SegmentKind::Intro, 300).len(), 1);
+    }
+
+    #[test]
+    fn a_long_window_reads_only_what_the_short_one_has_not() {
+        // The print of a file is a stretch of one long row of values.
+        let whole = noise(3, secs(3000.0) + 50);
+        for kind in [SegmentKind::Intro, SegmentKind::Outro] {
+            let w = Window::of(kind, 2400);
+            let mut asked = Vec::new();
+            let mut print = |from: u32, len: u32| -> Result<Vec<u32>, ()> {
+                asked.push((from, len));
+                let at = |s: u32| (f64::from(s) / HOP_SECS).round() as usize;
+                // The end of a real print is missing: nothing lies behind it.
+                Ok(whole[at(from)..at(from + len) - secs(2.7)].to_vec())
+            };
+            w[0].print(&mut print).unwrap();
+            let long = w[1].print(&mut print).unwrap();
+            let first = (f64::from(w[1].from) / HOP_SECS).round() as usize;
+            assert_eq!(long, whole[first..first + long.len()], "{kind:?}");
+            assert!((long.len() as f64 * HOP_SECS - f64::from(w[1].len)).abs() < 4.0);
+            assert_eq!(
+                asked.iter().filter(|a| **a == asked[0]).count(),
+                2,
+                "from the cache"
+            );
+            let read: u32 = asked[1..]
+                .iter()
+                .filter(|a| **a != asked[0])
+                .map(|a| a.1)
+                .sum();
+            assert_eq!(read, w[1].len - w[0].len + OVERLAP_SECS);
+        }
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::enums::Provider;
+use crate::enums::{ItemKind, Provider};
 use crate::error::Result;
 use crate::job::{JobKind, JobRow, JobSpec};
 use crate::missing::MissingTitles;
@@ -15,8 +15,12 @@ use crate::model::{
 };
 use crate::roots::RootChange;
 use crate::scan::ScanState;
+use crate::search_text::{TitleRow, TitleScope};
 use crate::upsert::{DirRef, ItemUpsert, Tier1Info};
 use swiftly_proto::Id;
+
+/// Fingerprint of a folder that was read whole, under older scan rules.
+pub const READ_BY_OLDER_RULES: i64 = 1;
 
 pub trait LibraryRepo: Send + Sync {
     /// Checks the roots (`roots::validate_roots`, `EngineError::Invalid{field: "roots"}`).
@@ -71,7 +75,9 @@ pub trait LibraryRepo: Send + Sync {
     ) -> Result<Vec<Id>>;
     /// Records the scan rules the library was last read with. When they differ, every folder is
     /// marked unprocessed, so a library scanned under older naming rules is read again by the
-    /// next scan and heals itself. No-op when the version is the same.
+    /// next scan and heals itself. No-op when the version is the same. Folders that were read get
+    /// the fingerprint [`READ_BY_OLDER_RULES`], so what newer rules find there is told from what an
+    /// interrupted scan left (0); version 0 makes all of them unread.
     fn set_scan_rules(&self, id: Id, version: u32) -> Result<()>;
     /// Saves the metadata language (`de-DE` or `de`), the country (`DE`) and the switches of
     /// the library. `None` language or country means "the server's own". Never starts a scan.
@@ -103,6 +109,16 @@ pub trait DirRepo: Send + Sync {
     ) -> Result<DirRow>;
     fn find(&self, dir: &DirRef) -> Result<Option<DirRow>>;
     fn get(&self, id: Id) -> Result<Option<DirRow>>;
+    /// Many folders by their id. One read for all.
+    fn get_many(&self, ids: &[Id]) -> Result<HashMap<Id, DirRow>> {
+        let mut out = HashMap::new();
+        for id in ids {
+            if let Some(d) = self.get(*id)? {
+                out.insert(*id, d);
+            }
+        }
+        Ok(out)
+    }
     fn list(&self, library: Id) -> Result<Vec<DirRow>>;
     fn mark_missing(&self, id: Id, at: i64) -> Result<()>;
     fn mark_unreadable(&self, id: Id, at: i64) -> Result<()>;
@@ -126,6 +142,16 @@ pub trait FileRepo: Send + Sync {
     fn set_probe(&self, file_id: Id, info: Tier1Info) -> Result<()>;
     /// The stored header data of a file, if any.
     fn media_info(&self, file_id: Id) -> Result<Option<Tier1Info>>;
+    /// [`FileRepo::media_info`] of many files. One read for all.
+    fn media_infos(&self, file_ids: &[Id]) -> Result<HashMap<Id, Tier1Info>> {
+        let mut out = HashMap::new();
+        for id in file_ids {
+            if let Some(i) = self.media_info(*id)? {
+                out.insert(*id, i);
+            }
+        }
+        Ok(out)
+    }
     /// The stored duration (ms, above 0 only) of each file that has one. One read for all.
     fn durations(&self, file_ids: &[Id]) -> Result<HashMap<Id, i64>> {
         let mut out = HashMap::new();
@@ -271,6 +297,10 @@ pub trait ItemRepo: Send + Sync {
         Ok(out)
     }
     fn query(&self, query: &ItemQuery) -> Result<Page<ItemRow>>;
+    /// The titles of these kinds a search may mean, unsorted and without missing ones. NOT
+    /// filtered by what somebody may see: the caller asks [`ItemRepo::query`] for the ids before
+    /// anything of them leaves the server.
+    fn titles_like(&self, kinds: &[ItemKind], scope: &TitleScope) -> Result<Vec<TitleRow>>;
     /// The distinct artist tags of the audio files of the tracks `query` selects (visibility,
     /// library and parent apply like in `query`; paging does not): an administrator's choice for
     /// a track replaces the file's tag. One read, never one per track; tracks without an artist
@@ -370,6 +400,12 @@ pub trait ItemRepo: Send + Sync {
         Ok(Vec::new())
     }
     fn find_by_content_key(&self, key: &str) -> Result<Vec<Id>>;
+    /// The other versions of the films among `ids`: entries of the same library with the same number
+    /// at TMDB or IMDb, also missing ones, never by name. Films without any are left out.
+    /// Default: none.
+    fn versions_of(&self, _ids: &[Id]) -> Result<HashMap<Id, Vec<Id>>> {
+        Ok(HashMap::new())
+    }
     /// Changes the key of an item. A series cascades to seasons, episodes and all their
     /// `user_item_data` rows, an album to its tracks, in ONE transaction (prefix replace; on a
     /// clash the newer `last_played_at` wins).
@@ -513,6 +549,9 @@ pub trait JobRepo: Send + Sync {
     fn complete(&self, id: Id, now: i64) -> Result<()>;
     /// `attempts >= 5` ends as `failed`, otherwise the job is queued again.
     fn fail(&self, id: Id, error: &str, now: i64) -> Result<()>;
+    /// The job could not even begin (its drive is away): it is queued again from `not_before` on,
+    /// and this attempt does not count.
+    fn put_back(&self, id: Id, error: &str, not_before: i64) -> Result<()>;
     fn get(&self, id: Id) -> Result<Option<JobRow>>;
     /// Expired leases go back to `queued` (done at start).
     fn requeue_expired(&self, now: i64) -> Result<u32>;

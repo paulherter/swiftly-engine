@@ -351,6 +351,8 @@ pub struct NextUpQuery {
     pub enable_resumable: bool,
     /// Series last watched before this (Unix ms) are skipped.
     pub date_cutoff: Option<i64>,
+    /// A series seen to the end goes on behind the episode seen last (`EnableRewatching`).
+    pub rewatching: bool,
 }
 
 impl Core {
@@ -429,8 +431,35 @@ fn top_level_kinds(kind: LibraryKind) -> Vec<ItemKind> {
     }
 }
 
+/// The files of the film are its parts (cd1, cd2, a DVD folder), not versions of it.
+fn in_parts(row: &ItemRow) -> bool {
+    (row.files.iter())
+        .any(|f| f.missing_since.is_none() && (f.part_no.is_some() || is_disc_part(f)))
+}
+
+/// What the sources of a list are made of, read in one go.
+#[derive(Default)]
+pub(crate) struct SourceFacts {
+    infos: HashMap<Id, engine_domain::Tier1Info>,
+    cues: HashMap<Id, engine_domain::CueTrack>,
+    dirs: HashMap<Id, engine_domain::DirRow>,
+}
+
+/// Whether a file of an item of this kind is something to play, read or load.
+fn is_source(kind: ItemKind, f: &FileRow) -> bool {
+    f.missing_since.is_none()
+        && f.unreadable_since.is_none()
+        && match f.kind {
+            FileKind::Video | FileKind::Audio => true,
+            // A photo's original and an e-book's file are their one source.
+            FileKind::Image => kind == ItemKind::Photo,
+            FileKind::Book => kind == ItemKind::Book,
+            _ => false,
+        }
+}
+
 /// Merges one series, movie or episode that exists twice: in two libraries or in two folders
-/// of one library. Same TMDB id, or same name (and year for a movie; a series folder may or may
+/// of one library. Same TMDB id, for a movie also the same IMDb id, or same name (and year for a movie; a series folder may or may
 /// not carry the year), unless both carry different TMDB ids. An episode is the same when its
 /// series is the same by that rule and season and episode number match. Everything else is
 /// never merged.
@@ -438,8 +467,13 @@ fn top_level_kinds(kind: LibraryKind) -> Vec<ItemKind> {
 pub(crate) struct TitleSeen {
     /// Per kind, for an episode also per season and episode number (else zeros).
     seen: HashMap<(ItemKind, u32, u32), SeenIdents>,
+    /// The IMDb ids of the movies kept, and whether each had a TMDB id.
+    imdb: HashMap<String, bool>,
     /// Season id to the identity of its series.
     series_of: HashMap<Id, Option<Ident>>,
+    /// Films to their versions in the same library, and the versions of the films kept.
+    versions: HashMap<Id, Vec<Id>>,
+    taken: HashSet<Id>,
 }
 
 /// The identities seen so far, found by TMDB id and by name instead of one after the other.
@@ -476,9 +510,12 @@ impl SeenIdents {
 type Ident = (String, Option<String>, Option<i32>);
 
 fn tmdb_of(r: &ItemRow) -> Option<String> {
-    r.provider_ids
-        .iter()
-        .find(|(p, _)| *p == engine_domain::Provider::Tmdb)
+    provider_no(r, engine_domain::Provider::Tmdb)
+}
+
+fn provider_no(r: &ItemRow, p: engine_domain::Provider) -> Option<String> {
+    (r.provider_ids.iter())
+        .find(|(x, _)| *x == p)
         .map(|(_, id)| id.clone())
 }
 
@@ -491,9 +528,45 @@ fn same_identity(a: &Ident, b: &Ident) -> bool {
     }
 }
 
+/// What of the titles of a list is shown and so has to be read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shown {
+    pictures: bool,
+    state: bool,
+}
+
+impl Shown {
+    pub(crate) fn of(q: &ItemQuery) -> Self {
+        Shown {
+            pictures: !q.no_pictures,
+            state: !q.no_user_data,
+        }
+    }
+}
+
 impl TitleSeen {
+    /// Reads the versions of the films among `rows`: two may be one only through a third, one with
+    /// the TMDB number and one with the IMDb number of an entry that has both.
+    pub(crate) fn note<'a>(
+        &mut self,
+        core: &Core,
+        rows: impl IntoIterator<Item = &'a ItemRow>,
+    ) -> Result<()> {
+        let films: Vec<Id> = (rows.into_iter())
+            .filter(|r| r.kind == ItemKind::Movie)
+            .map(|r| r.id)
+            .collect();
+        if !films.is_empty() {
+            self.versions.extend(core.r().items.versions_of(&films)?);
+        }
+        Ok(())
+    }
+
     /// `true` the first time a title is seen, `false` for a duplicate.
     pub(crate) fn first(&mut self, core: &Core, r: &ItemRow) -> bool {
+        if self.taken.contains(&r.id) {
+            return false;
+        }
         match r.kind {
             ItemKind::Series | ItemKind::Movie => {
                 let year = if r.kind == ItemKind::Movie {
@@ -506,7 +579,23 @@ impl TitleSeen {
                     tmdb_of(r),
                     (r.kind == ItemKind::Series).then_some(r.year).flatten(),
                 );
-                self.seen.entry((r.kind, 0, 0)).or_default().first(id)
+                let imdb = provider_no(r, engine_domain::Provider::Imdb)
+                    .filter(|_| r.kind == ItemKind::Movie);
+                let has_tmdb = id.1.is_some();
+                // Two different TMDB ids are two films, whatever IMDb says.
+                if let Some(other) = imdb.as_ref().and_then(|i| self.imdb.get(i))
+                    && !(*other && has_tmdb)
+                {
+                    return false;
+                }
+                let first = self.seen.entry((r.kind, 0, 0)).or_default().first(id);
+                if first && let Some(i) = imdb {
+                    *self.imdb.entry(i).or_default() |= has_tmdb;
+                }
+                if first && let Some(others) = self.versions.get(&r.id) {
+                    self.taken.extend(others);
+                }
+                first
             }
             ItemKind::Episode => {
                 let (Some(season), Some(n)) = (r.parent_id, r.numbers) else {
@@ -653,10 +742,105 @@ impl Core {
     pub(crate) fn visible_row(&self, s: &Session, id: Id) -> Result<ItemRow> {
         let row = self.r().items.by_id(id)?.ok_or(EngineError::NotFound)?;
         if self.visible(s, &row) {
-            Ok(row)
+            self.with_versions(s, row)
         } else {
             Err(EngineError::NotFound)
         }
+    }
+
+    fn with_versions(&self, s: &Session, row: ItemRow) -> Result<ItemRow> {
+        let mut one = [row];
+        self.add_versions(s, &mut one, None)?;
+        let [row] = one;
+        Ok(row)
+    }
+
+    /// Two entries of one library with the same number at TMDB or IMDb are one film in two versions
+    /// ("Film (2009)" and "Film (2009) 4K"): each row gets the files of the others the person may
+    /// see. Only read together, `FileRow::item_id` still says whose a file is. A film in parts stays
+    /// by itself: its files are no versions. `read`: the versions of these films, when the caller
+    /// has them already.
+    fn add_versions(
+        &self,
+        s: &Session,
+        rows: &mut [ItemRow],
+        read: Option<&HashMap<Id, Vec<Id>>>,
+    ) -> Result<()> {
+        let films: Vec<Id> = rows
+            .iter()
+            .filter(|r| r.kind == ItemKind::Movie && !in_parts(r))
+            .map(|r| r.id)
+            .collect();
+        if films.is_empty() {
+            return Ok(());
+        }
+        let of: HashMap<Id, Vec<Id>> = match read {
+            Some(of) => (films.iter())
+                .filter_map(|id| Some((*id, of.get(id)?.clone())))
+                .collect(),
+            None => self.r().items.versions_of(&films)?,
+        };
+        if of.is_empty() {
+            return Ok(());
+        }
+        let mut ids: Vec<Id> = of.values().flatten().copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut found = self.r().items.by_ids(&ids)?;
+        found.retain(|_, r| !in_parts(r) && self.visible(s, r));
+        for row in rows.iter_mut() {
+            for other in of.get(&row.id).into_iter().flatten() {
+                let Some(other) = found.get(other) else {
+                    continue;
+                };
+                for f in &other.files {
+                    if !row.files.iter().any(|x| x.id == f.id) {
+                        row.files.push(f.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `ids` with every film once: a second version is left out, one that is gone is stood in for by
+    /// a version that is there.
+    fn one_per_film(&self, s: &Session, ids: Vec<Id>) -> Result<Vec<Id>> {
+        let of = self.r().items.versions_of(&ids)?;
+        if of.is_empty() {
+            return Ok(ids);
+        }
+        let mut near: Vec<Id> = of.values().flatten().chain(of.keys()).copied().collect();
+        near.sort_unstable();
+        near.dedup();
+        let rows = self.r().items.by_ids(&near)?;
+        let here = |id: &Id| rows.get(id).is_some_and(|r| self.visible(s, r));
+        let mut out: Vec<Id> = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(others) = of.get(&id) else {
+                out.push(id);
+                continue;
+            };
+            if out.contains(&id) || others.iter().any(|o| out.contains(o)) {
+                continue;
+            }
+            let shown = if here(&id) {
+                id
+            } else {
+                others.iter().copied().find(here).unwrap_or(id)
+            };
+            out.push(shown);
+        }
+        Ok(out)
+    }
+
+    /// `ids` and the other versions of the films among them.
+    pub(crate) fn with_other_versions(&self, ids: &[Id]) -> Result<Vec<Id>> {
+        let mut out = ids.to_vec();
+        out.extend(self.r().items.versions_of(ids)?.into_values().flatten());
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
     }
 
     /// The row an id of a client names: the item, or the film whose part file has this id (see
@@ -679,9 +863,11 @@ impl Core {
     /// [`Core::visible_row`] that also takes the id of a part of a film. Only for reading and for
     /// the person's own data: what changes an item takes the item's id.
     pub(crate) fn visible_film(&self, s: &Session, id: Id) -> Result<ItemRow> {
-        self.row_or_film(id)?
+        let row = self
+            .row_or_film(id)?
             .filter(|row| self.visible(s, row))
-            .ok_or(EngineError::NotFound)
+            .ok_or(EngineError::NotFound)?;
+        self.with_versions(s, row)
     }
 
     /// A place a player reports in one file, as the place in the whole film: `item` may be the id
@@ -935,7 +1121,8 @@ impl Core {
     }
 
     /// One page of `/Artists`: album artists and performing artists together, A to Z by name
-    /// (`desc` reverses), `term` a substring of the name. Returns the page, the exact number of
+    /// (`desc` reverses). With a `term` only the names it means, the closest first unless `sorted`.
+    /// Returns the page, the exact number of
     /// artists and whether any performing artist is among them. Reads the distinct artist tags
     /// (one statement) and the artist rows, never a row per track and no cap.
     pub fn artists_page(
@@ -943,6 +1130,7 @@ impl Core {
         s: &Session,
         query: ItemQuery,
         term: Option<&str>,
+        sorted: bool,
         desc: bool,
     ) -> Result<(Vec<ArtistSlot>, u64, bool)> {
         let (start, limit) = (query.start as usize, query.limit as usize);
@@ -951,31 +1139,44 @@ impl Core {
         };
         let real = self.real_artist_index(s, &scope)?;
         let known: HashSet<&String> = real.iter().map(|r| &r.0).collect();
-        let term = term.map(engine_domain::fold_name);
-        let hit = |n: &str| {
-            term.as_ref()
-                .is_none_or(|t| engine_domain::fold_name(n).contains(t.as_str()))
+        let mut names: Vec<(Option<Id>, String)> =
+            real.iter().map(|r| (Some(r.1), r.2.clone())).collect();
+        names.extend(
+            self.track_artist_names(s, query)?
+                .into_iter()
+                .filter(|(k, _)| !known.contains(k))
+                .map(|(_, n)| (None, n)),
+        );
+        let search = term.map(engine_domain::search_text::TitleSearch::new);
+        // How close each name is; without a term all of them the same.
+        let meant = |typos: bool| -> Vec<(u32, String, Option<Id>, String)> {
+            names
+                .iter()
+                .filter_map(|(id, n)| {
+                    let near = match &search {
+                        Some(t) => t.name(n, typos)?,
+                        None => 0,
+                    };
+                    let near = if sorted { 0 } else { near };
+                    Some((near, n.to_lowercase(), *id, n.clone()))
+                })
+                .collect()
         };
-        let guests: Vec<String> = self
-            .track_artist_names(s, query)?
-            .into_iter()
-            .filter(|(k, n)| !known.contains(k) && hit(n))
-            .map(|(_, n)| n)
-            .collect();
-        let has_guests = !guests.is_empty();
-        let mut all: Vec<(String, Option<Id>, String)> = real
-            .iter()
-            .filter(|r| hit(&r.2))
-            .map(|r| (r.2.to_lowercase(), Some(r.1), r.2.clone()))
-            .collect();
-        all.extend(guests.into_iter().map(|g| (g.to_lowercase(), None, g)));
-        all.sort_by(|x, y| x.0.cmp(&y.0));
+        let mut all = meant(false);
+        if all.is_empty()
+            && let Some(t) = term
+            && self.may_guess(s, &[ItemKind::Artist], t)?
+        {
+            all = meant(true);
+        }
+        let has_guests = all.iter().any(|a| a.2.is_none());
+        all.sort_by(|x, y| (x.0, &x.1).cmp(&(y.0, &y.1)));
         if desc {
             all.reverse();
         }
         let total = all.len() as u64;
         let page: Vec<_> = all.into_iter().skip(start).take(limit).collect();
-        let ids: Vec<Id> = page.iter().filter_map(|p| p.1).collect();
+        let ids: Vec<Id> = page.iter().filter_map(|p| p.2).collect();
         let mut views: HashMap<Id, ItemView> = HashMap::new();
         for chunk in ids.chunks(100) {
             let got = self.items_ex(
@@ -991,7 +1192,7 @@ impl Core {
         }
         let slots = page
             .into_iter()
-            .filter_map(|(_, id, name)| match id {
+            .filter_map(|(_, _, id, name)| match id {
                 Some(id) => views.remove(&id).map(|v| ArtistSlot::Real(Box::new(v))),
                 None => Some(ArtistSlot::Guest(name)),
             })
@@ -1076,7 +1277,7 @@ impl Core {
         query: ItemQuery,
         with_sources: bool,
     ) -> Result<Page<ItemView>> {
-        self.scoped(|| self.items_in_scope(s, query, with_sources, false))
+        self.scoped(|| self.items_in_scope(s, query, with_sources, None))
     }
 
     /// Like [`Core::items_ex`] for a request without a limit: every row from `start` on.
@@ -1086,7 +1287,7 @@ impl Core {
         query: ItemQuery,
         with_sources: bool,
     ) -> Result<Page<ItemView>> {
-        self.scoped(|| self.items_in_scope(s, query, with_sources, true))
+        self.scoped(|| self.items_in_scope(s, query, with_sources, Some(UNPAGED_MAX)))
     }
 
     fn items_in_scope(
@@ -1094,19 +1295,89 @@ impl Core {
         s: &Session,
         query: ItemQuery,
         with_sources: bool,
-        unpaged: bool,
+        whole: Option<usize>,
     ) -> Result<Page<ItemView>> {
-        let (rows, total, start) = self.listed_rows(s, query, unpaged)?;
+        let shown = Shown::of(&query);
+        let (rows, total, start) = self.listed_rows(s, query, whole)?;
         let mut items = Vec::with_capacity(rows.len());
         let mut rows = rows.into_iter().peekable();
         while rows.peek().is_some() {
             let chunk = rows.by_ref().take(ItemQuery::MAX_LIMIT as usize).collect();
-            items.extend(self.enrich(s, chunk, with_sources)?);
+            items.extend(self.enrich_for(s, chunk, with_sources, shown)?);
         }
         Ok(Page {
             items,
             total,
             start,
+        })
+    }
+
+    /// [`Core::items_ex`] for a page of more than [`ItemQuery::MAX_LIMIT`] titles: an app that
+    /// pages by 1500 goes on 1500 further, so a page cut short would leave a gap.
+    pub fn items_long(
+        &self,
+        s: &Session,
+        query: ItemQuery,
+        with_sources: bool,
+    ) -> Result<Page<ItemView>> {
+        let most = (query.limit as usize).min(UNPAGED_MAX);
+        self.scoped(|| self.items_in_scope(s, query, with_sources, Some(most)))
+    }
+
+    /// The titles of these kinds a search means that the user may see, the closest first, at most
+    /// `limit`. `typos`: also what is spelled a little differently.
+    pub fn find_titles(
+        &self,
+        s: &Session,
+        kinds: &[ItemKind],
+        search: &engine_domain::search_text::TitleSearch,
+        typos: bool,
+        limit: usize,
+        with_sources: bool,
+    ) -> Result<Vec<ItemView>> {
+        self.scoped(|| {
+            let mut hits: Vec<(u32, String, Id)> = self
+                .r()
+                .items
+                .titles_like(kinds, &search.scope(typos))?
+                .into_iter()
+                .filter_map(|t| Some((search.closeness(&t, typos)?, t.sort_title, t.id)))
+                .collect();
+            hits.sort_unstable();
+            // Only what is shown is read whole, and only through the list that knows who may see
+            // what.
+            let mut seen = TitleSeen::default();
+            let mut kept: Vec<ItemRow> = Vec::new();
+            let mut hits = hits.into_iter().map(|h| h.2).peekable();
+            let mut many = limit.saturating_mul(2).clamp(20, 100);
+            while kept.len() < limit && hits.peek().is_some() {
+                let ids: Vec<Id> = hits.by_ref().take(many).collect();
+                let (rows, _, _) = self.listed_rows(
+                    s,
+                    ItemQuery {
+                        ids: ids.clone(),
+                        kinds: kinds.to_vec(),
+                        recursive: true,
+                        limit: ItemQuery::MAX_LIMIT,
+                        skip_total: true,
+                        ..ItemQuery::default()
+                    },
+                    None,
+                )?;
+                seen.note(self, &rows)?;
+                let mut rows: HashMap<Id, ItemRow> = rows.into_iter().map(|r| (r.id, r)).collect();
+                for id in ids {
+                    if let Some(row) = rows.remove(&id)
+                        && seen.first(self, &row)
+                    {
+                        kept.push(row);
+                    }
+                }
+                // Somebody who may see little is not asked for in small steps.
+                many = 500;
+            }
+            kept.truncate(limit);
+            self.enrich(s, kept, with_sources)
         })
     }
 
@@ -1119,7 +1390,7 @@ impl Core {
         most: usize,
     ) -> Result<Vec<(String, String)>> {
         query.start = 0;
-        let (rows, _, _) = self.scoped(|| self.listed_rows(s, query, true))?;
+        let (rows, _, _) = self.scoped(|| self.listed_rows(s, query, Some(UNPAGED_MAX)))?;
         Ok(rows
             .into_iter()
             .take(most)
@@ -1128,11 +1399,11 @@ impl Core {
     }
 
     /// The rows of a list with its total and start.
-    fn listed_rows(
+    pub(crate) fn listed_rows(
         &self,
         s: &Session,
         query: ItemQuery,
-        unpaged: bool,
+        whole: Option<usize>,
     ) -> Result<(Vec<ItemRow>, Option<u64>, u32)> {
         let start = query.start;
         let Some(query) = self.narrowed(s, query) else {
@@ -1148,27 +1419,36 @@ impl Core {
                 .kinds
                 .iter()
                 .any(|k| matches!(k, ItemKind::Series | ItemKind::Movie | ItemKind::Episode));
-        Ok(if merge || unpaged {
-            let want = if unpaged {
-                UNPAGED_MAX
-            } else {
-                query.limit as usize
-            };
+        Ok(if merge || whole.is_some() {
+            let want = whole.unwrap_or(query.limit as usize);
+            // Only a list that leaves doubles out has to be read from its beginning.
+            let first = if merge { 0 } else { start };
+            let need = want.saturating_add((start - first) as usize);
             let mut seen = TitleSeen::default();
             let mut kept: Vec<ItemRow> = Vec::new();
-            let (mut dropped, mut offset) = (0u64, 0u32);
+            let (mut dropped, mut offset, mut read) = (0u64, first, 0usize);
             let mut total: Option<u64> = None;
             loop {
                 let mut q = query.clone();
                 q.start = offset;
-                q.limit = ItemQuery::MAX_LIMIT;
+                // Every row counts where none is left out: no more than is wanted.
+                q.limit = if merge {
+                    ItemQuery::MAX_LIMIT
+                } else {
+                    u32::try_from(need - read)
+                        .map_or(ItemQuery::MAX_LIMIT, |n| n.min(ItemQuery::MAX_LIMIT))
+                };
+                let asked = q.limit as usize;
                 // The count is the same for every chunk: only the first one asks for it.
-                q.skip_total = offset > 0;
+                q.skip_total = offset > first;
                 let page = self.query_rows(q)?;
-                if offset == 0 {
+                if offset == first {
                     total = page.total;
                 }
                 let n = page.items.len();
+                if merge {
+                    seen.note(self, &page.items)?;
+                }
                 for r in page.items {
                     if !self.visible(s, &r) {
                         continue;
@@ -1180,13 +1460,15 @@ impl Core {
                     }
                 }
                 offset = offset.saturating_add(u32::try_from(n).unwrap_or(0));
-                if n < ItemQuery::MAX_LIMIT as usize || kept.len() >= start as usize + want {
+                read += n;
+                if n < asked || if merge { kept.len() } else { read } >= need {
                     break;
                 }
             }
-            let mut rows: Vec<ItemRow> = kept.into_iter().skip(start as usize).collect();
-            if unpaged && rows.len() > want {
-                tracing::warn!(rows = rows.len(), "list without a limit cut short");
+            let mut rows: Vec<ItemRow> = kept.into_iter().skip((start - first) as usize).collect();
+            let all = total.unwrap_or(0);
+            if whole == Some(UNPAGED_MAX) && all > u64::from(start) + UNPAGED_MAX as u64 {
+                tracing::warn!(rows = all, "list without a limit cut short");
             }
             rows.truncate(want);
             (rows, total.map(|t| t.saturating_sub(dropped)), start)
@@ -1319,7 +1601,7 @@ impl Core {
             return Err(EngineError::NotFound);
         }
         let ids = match &self.inner.meta {
-            Some(m) => m.collection_members(collection)?,
+            Some(m) => self.one_per_film(s, m.collection_members(collection)?)?,
             None => Vec::new(),
         };
         self.items(
@@ -1342,7 +1624,7 @@ impl Core {
             return Ok(None);
         }
         match &self.inner.meta {
-            Some(m) => Ok(Some(m.collection_members(id)?)),
+            Some(m) => Ok(Some(self.one_per_film(s, m.collection_members(id)?)?)),
             None => Ok(Some(Vec::new())),
         }
     }
@@ -1351,7 +1633,7 @@ impl Core {
     pub fn person(&self, s: &Session, id: Id) -> Result<(engine_domain::PersonRow, Vec<ItemView>)> {
         let m = self.inner.meta.as_ref().ok_or(EngineError::NotFound)?;
         let person = m.person(id)?.ok_or(EngineError::NotFound)?;
-        let ids = m.person_items(id)?;
+        let ids = self.one_per_film(s, m.person_items(id)?)?;
         let page = self.items_unpaged(s, Self::titles_among(ids), false)?;
         Ok((person, page.items))
     }
@@ -1421,6 +1703,7 @@ impl Core {
         if !near.is_empty() {
             let q = ItemQuery {
                 ids: near.iter().map(|n| n.0).collect(),
+                own_ids: true,
                 kinds: vec![ItemKind::Artist],
                 limit: ItemQuery::MAX_LIMIT,
                 ..ItemQuery::default()
@@ -1772,13 +2055,13 @@ impl Core {
                 start: 0,
                 enable_resumable: true,
                 date_cutoff: None,
+                rewatching: false,
             },
         )
     }
 
-    /// `/Shows/NextUp`: per series the first unplayed episode after the episode played last
-    /// (by date). Specials (season 0) are offered only with airs info, in aired order. A series nothing was played in does
-    /// not appear, unless it is the one asked for (`series`): then its first unplayed episode comes,
+    /// `/Shows/NextUp`: per series the episode after the one played last, by the one rule of
+    /// `next.rs`. A series nothing was played in does not appear, unless it is the one asked for (`series`): then its first unplayed episode comes,
     /// as in Jellyfin. Newest watch first.
     pub fn next_up_ex(&self, s: &Session, q: &NextUpQuery) -> Result<Vec<ItemView>> {
         let q = NextUpQuery {
@@ -1809,104 +2092,54 @@ impl Core {
         let series_rows = match q.series {
             Some(id) => vec![self.visible_row(s, id)?],
             // A series in two libraries is one series: it gets one NextUp entry.
-            None => self.one_copy_each(self.visible_rows(
-                s,
-                ItemQuery {
+            None => {
+                // Only what this person has begun and not finished can have a next episode: a
+                // library of a thousand series is not read episode by episode for it.
+                let begun = ItemQuery {
                     library: q.parent.filter(|p| self.r().libraries.get(*p).is_ok()),
                     kinds: vec![ItemKind::Series],
                     recursive: true,
-                    // Only what this person has begun and not finished can have a next episode: a
-                    // library of a thousand series is not read episode by episode for it.
                     is_resumable: Some(true),
                     limit: ItemQuery::MAX_LIMIT,
                     skip_total: true,
                     ..ItemQuery::default()
-                },
-            )?),
+                };
+                let mut rows = self.visible_rows(s, begun.clone())?;
+                if q.rewatching {
+                    let finished = ItemQuery {
+                        is_resumable: None,
+                        is_played: Some(true),
+                        ..begun
+                    };
+                    let known: HashSet<Id> = rows.iter().map(|r| r.id).collect();
+                    let more = self.visible_rows(s, finished)?;
+                    rows.extend(more.into_iter().filter(|r| !known.contains(&r.id)));
+                }
+                self.one_copy_each(rows)
+            }
         };
         let mut picks: Vec<(i64, ItemRow)> = Vec::new();
         for show in series_rows {
-            let mut eps = self.all_visible_rows(
-                s,
-                ItemQuery {
-                    parent: Some(show.id),
-                    recursive: true,
-                    kinds: vec![ItemKind::Episode],
-                    ..ItemQuery::default()
-                },
-            )?;
-            // Specials count only when the library says where they air (Jellyfin NextUp).
-            let mut specials: Vec<ItemRow> = eps
-                .iter()
-                .filter(|e| season_no(e) == 0 && special_airs_in(e).is_some())
-                .cloned()
-                .collect();
-            eps.retain(|e| season_no(e) > 0);
-            eps.sort_by_key(|r| (season_no(r), episode_no(r)));
-            let keys: Vec<String> = eps
-                .iter()
-                .chain(specials.iter())
-                .map(|e| e.content_key.clone())
-                .collect();
-            let data: HashMap<String, UserItemData> = self
-                .r()
-                .data
-                .get_many(s.user.id, &keys)?
-                .into_iter()
-                .map(|d| (d.content_key.clone(), d))
-                .collect();
-            let played = |e: &ItemRow| data.get(&e.content_key).is_some_and(|d| d.played);
-            let last = eps
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| played(e))
-                .max_by_key(|(i, e)| {
-                    (
-                        data.get(&e.content_key)
-                            .and_then(|d| d.last_played_at)
-                            .unwrap_or(0),
-                        *i,
-                    )
-                });
+            let walk = self.walk(s, show.id)?;
             // Asked for ONE series, Jellyfin always answers (`alwaysEnableFirstEpisode`): a series
             // nothing was played in offers its first unplayed episode, and the date cutoff does not
             // apply. Without a series, such a series does not appear.
-            let (when, next) = match last {
-                Some((i, last_ep)) => {
-                    let when = data
-                        .get(&last_ep.content_key)
-                        .and_then(|d| d.last_played_at)
-                        .unwrap_or(0);
+            let (when, next) = match walk.last() {
+                Some((last, when)) => {
                     if q.series.is_none() && q.date_cutoff.is_some_and(|c| when < c) {
                         continue;
                     }
-                    (when, eps.iter().skip(i + 1).find(|e| !played(e)))
+                    // Somebody watches again: simply the one after it, seen or not.
+                    let again = q.rewatching || walk.seen_again(last);
+                    (when, walk.after(last, again))
                 }
-                None if q.series.is_some() => (0, eps.iter().find(|e| !played(e))),
+                None if q.series.is_some() => (0, walk.first_open()),
                 None => continue,
             };
-            // Jellyfin `DetermineNextEpisode`: specials with airs info join the regular candidates
-            // in aired order; the first unplayed one after the episode played last is next.
-            let mut next = next.cloned();
-            if !specials.is_empty() {
-                let mut cands = std::mem::take(&mut specials);
-                cands.extend(last.map(|(_, e)| e.clone()));
-                cands.extend(next.clone());
-                cands.sort_by_key(aired_key);
-                cands.dedup_by_key(|e| e.id);
-                let from = last
-                    .and_then(|(_, l)| cands.iter().position(|e| e.id == l.id))
-                    .map_or(0, |i| i + 1);
-                if let Some(c) = cands.iter().skip(from).find(|e| !played(e)) {
-                    next = Some(c.clone());
-                }
-            }
-            let Some(next) = next.as_ref() else {
+            let Some(next) = next else {
                 continue;
             };
-            let in_progress = data
-                .get(&next.content_key)
-                .is_some_and(|d| d.position_ms > 0);
+            let in_progress = walk.of(next).is_some_and(|d| d.position_ms > 0);
             if in_progress && !q.enable_resumable {
                 continue;
             }
@@ -2298,13 +2531,15 @@ impl Core {
         // One title can live in two folders or libraries (a series in "TV" and in "Test");
         // the row shows it once, with the newest additions first.
         let mut seen = TitleSeen::default();
+        seen.note(self, cands.iter().map(|(_, r)| r))?;
         cands.retain(|(_, r)| seen.first(self, r));
-        let rows = cands
+        let mut rows: Vec<ItemRow> = cands
             .into_iter()
             .take(limit as usize)
             .map(|(_, r)| r)
             .collect();
-        self.enrich(s, rows, false)
+        self.add_versions(s, &mut rows, Some(&seen.versions))?;
+        self.enrich_whole(s, rows, false, Shown::of(&ItemQuery::default()))
     }
 
     /// The stored image of an item (anonymous in Jellyfin; ids are not guessable).
@@ -2437,20 +2672,32 @@ impl Core {
 
     /// Loads the media sources of the playable items in `views` (lists that were built without
     /// them, when the client asked for `Fields=Path`).
-    pub fn load_sources(&self, s: &Session, views: &mut [ItemView]) -> Result<()> {
-        for v in views.iter_mut().filter(|v| v.sources.is_empty()) {
-            if matches!(
-                v.row.kind,
-                ItemKind::Movie
-                    | ItemKind::Episode
-                    | ItemKind::Video
-                    | ItemKind::Track
-                    | ItemKind::Extra
-                    | ItemKind::Book
-                    | ItemKind::AudioBook
-            ) {
-                v.sources = self.sources_of(&v.row)?;
-                self.add_wish(s, &v.row, &mut v.sources)?;
+    pub fn load_sources<'a>(
+        &self,
+        s: &Session,
+        views: impl IntoIterator<Item = &'a mut ItemView>,
+    ) -> Result<()> {
+        let mut views: Vec<&mut ItemView> = (views.into_iter())
+            .filter(|v| {
+                v.sources.is_empty()
+                    && matches!(
+                        v.row.kind,
+                        ItemKind::Movie
+                            | ItemKind::Episode
+                            | ItemKind::Video
+                            | ItemKind::Track
+                            | ItemKind::Extra
+                            | ItemKind::Book
+                            | ItemKind::AudioBook
+                    )
+            })
+            .collect();
+        let mut titles = HashMap::new();
+        for part in views.chunks_mut(ItemQuery::MAX_LIMIT as usize) {
+            let facts = self.source_facts(part.iter().map(|v| &v.row))?;
+            for v in part {
+                v.sources = self.sources_from(&v.row, &facts);
+                self.add_wish_in(s, &v.row, &mut v.sources, &mut titles)?;
             }
         }
         Ok(())
@@ -2557,38 +2804,52 @@ impl Core {
     }
 
     pub(crate) fn sources_of(&self, row: &ItemRow) -> Result<Vec<SourceView>> {
+        Ok(self.sources_from(row, &self.source_facts([row])?))
+    }
+
+    /// Reads for all of `rows` at once what [`Core::sources_from`] needs.
+    pub(crate) fn source_facts<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a ItemRow>,
+    ) -> Result<SourceFacts> {
+        let (mut files, mut tracks) = (Vec::new(), Vec::new());
+        let mut dirs = HashSet::new();
+        for row in rows {
+            if row.kind == ItemKind::Track {
+                tracks.push(row.id);
+            }
+            for f in row.files.iter().filter(|f| is_source(row.kind, f)) {
+                files.push(f.id);
+                dirs.insert(f.dir_id);
+            }
+        }
+        let dirs: Vec<Id> = dirs.into_iter().collect();
+        Ok(SourceFacts {
+            infos: self.r().files.media_infos(&files)?,
+            cues: if tracks.is_empty() {
+                HashMap::new()
+            } else {
+                self.r().items.cue_tracks(&tracks)?
+            },
+            dirs: self.r().dirs.get_many(&dirs)?,
+        })
+    }
+
+    pub(crate) fn sources_from(&self, row: &ItemRow, facts: &SourceFacts) -> Vec<SourceView> {
         let mut out = Vec::new();
-        let cue = if row.kind == ItemKind::Track {
-            self.r().items.cue_track(row.id)?
-        } else {
-            None
-        };
-        for f in &row.files {
-            if f.missing_since.is_some() || f.unreadable_since.is_some() {
-                continue;
-            }
-            // A photo's original is its one source (Download, static stream).
-            let photo = row.kind == ItemKind::Photo && f.kind == FileKind::Image;
-            // An e-book's file is its one source (Download, reading in the browser).
-            let book = row.kind == ItemKind::Book && f.kind == FileKind::Book;
-            if !photo && !book && !matches!(f.kind, FileKind::Video | FileKind::Audio) {
-                continue;
-            }
-            let mut info = self.r().files.media_info(f.id)?;
+        for f in row.files.iter().filter(|f| is_source(row.kind, f)) {
+            let mut info = facts.infos.get(&f.id).cloned();
+            let cue = facts.cues.get(&row.id).copied();
             let cue = cue.filter(|c| c.file_id == f.id);
             if let (Some(c), Some(i)) = (&cue, info.as_mut()) {
                 i.duration_ms = cue_length(c, i.duration_ms);
             }
-            let external = if f.kind == FileKind::Video {
-                self.sidecars_of(row.library_id, f)
-            } else {
-                Vec::new()
+            let dir = facts.dirs.get(&f.dir_id);
+            let external = match dir {
+                Some(d) if f.kind == FileKind::Video => self.sidecars_in(d, row.library_id, f),
+                _ => Vec::new(),
             };
-            let path = self
-                .r()
-                .dirs
-                .get(f.dir_id)?
-                .map(|d| engine_domain::roots::file_path(&d.path, &f.name));
+            let path = dir.map(|d| engine_domain::roots::file_path(&d.path, &f.name));
             out.push(SourceView {
                 file: f.clone(),
                 info,
@@ -2599,8 +2860,9 @@ impl Core {
                 wish: None,
             });
         }
-        out.sort_by_key(|v| (v.file.part_no.unwrap_or(0), v.file.name.clone()));
-        Ok(Self::collapse_disc(out))
+        // Two versions may have the same name in their folders: the id keeps their order.
+        out.sort_by_key(|v| (v.file.part_no.unwrap_or(0), v.file.name.clone(), v.file.id));
+        Self::collapse_disc(out)
     }
 
     /// The VOBs of a DVD folder become ONE source (the first VOB stands for all): summed size
@@ -2648,7 +2910,7 @@ impl Core {
                         || (row.kind == ItemKind::Photo && f.kind == FileKind::Image))
             })
             .collect();
-        files.sort_by_key(|f| (f.part_no.unwrap_or(0), f.name.clone()));
+        files.sort_by_key(|f| (f.part_no.unwrap_or(0), f.name.clone(), f.id));
         files.into_iter().map(|f| f.id).collect()
     }
 
@@ -2696,14 +2958,40 @@ impl Core {
         rows: Vec<ItemRow>,
         with_sources: bool,
     ) -> Result<Vec<ItemView>> {
+        self.enrich_for(s, rows, with_sources, Shown::of(&ItemQuery::default()))
+    }
+
+    /// [`Core::enrich`] without what is not `shown`.
+    pub(crate) fn enrich_for(
+        &self,
+        s: &Session,
+        mut rows: Vec<ItemRow>,
+        with_sources: bool,
+        shown: Shown,
+    ) -> Result<Vec<ItemView>> {
+        self.add_versions(s, &mut rows, None)?;
+        self.enrich_whole(s, rows, with_sources, shown)
+    }
+
+    /// [`Core::enrich_for`] for rows that have the files of their versions already.
+    fn enrich_whole(
+        &self,
+        s: &Session,
+        rows: Vec<ItemRow>,
+        with_sources: bool,
+        shown: Shown,
+    ) -> Result<Vec<ItemView>> {
+        let Shown { pictures, state } = shown;
         let lang = self.genre_language();
         let again = self.now() - WATCHED_AGAIN_MS;
         let ids: Vec<Id> = rows.iter().map(|r| r.id).collect();
         let keys: Vec<String> = rows.iter().map(|r| r.content_key.clone()).collect();
-        let data: HashMap<String, UserItemData> = self
-            .r()
-            .data
-            .get_many(s.user.id, &keys)?
+        let data = if state {
+            self.r().data.get_many(s.user.id, &keys)?
+        } else {
+            Vec::new()
+        };
+        let data: HashMap<String, UserItemData> = data
             .into_iter()
             .map(|d| (d.content_key.clone(), d))
             .collect();
@@ -2759,13 +3047,17 @@ impl Core {
         pic_ids.extend(parents.keys().copied());
         pic_ids.sort();
         pic_ids.dedup();
-        let mut pics: HashMap<Id, Vec<ImageRow>> = self
-            .r()
-            .images
-            .list_many(ImageOwner::Item, &pic_ids)?
-            .into_iter()
-            .map(|(k, v)| (k, only_present(v)))
-            .collect();
+        // Every picture is looked for on the disk: not for a list that shows none.
+        let mut pics: HashMap<Id, Vec<ImageRow>> = if pictures {
+            self.r()
+                .images
+                .list_many(ImageOwner::Item, &pic_ids)?
+                .into_iter()
+                .map(|(k, v)| (k, only_present(v)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         for id in &pic_ids {
             pics.entry(*id).or_default();
         }
@@ -2854,6 +3146,7 @@ impl Core {
         let unplayed_of = {
             let roots: Vec<(Id, ItemKind)> = rows
                 .iter()
+                .filter(|_| state)
                 .filter_map(|r| match r.kind {
                     ItemKind::Series | ItemKind::Season => Some((r.id, ItemKind::Episode)),
                     ItemKind::Album | ItemKind::Artist => Some((r.id, ItemKind::Track)),
@@ -2869,7 +3162,7 @@ impl Core {
             }
         };
         let mut borrowed: HashMap<Id, Option<ImageRow>> = HashMap::new();
-        {
+        if pictures {
             // Containers without a cover of their own borrow one from their children: asked for
             // all of them in one read.
             let has_cover = |id: &Id| {
@@ -2947,6 +3240,12 @@ impl Core {
             self.r().items.gains_of(&gain_ids)?
         };
         let mut out = Vec::with_capacity(rows.len());
+        let facts = if with_sources {
+            self.source_facts(&rows)?
+        } else {
+            SourceFacts::default()
+        };
+        let mut wish_titles = HashMap::new();
         for mut row in rows {
             // The probed duration of the file is the runtime, as in Jellyfin (the probe runs after
             // the metadata providers and wins). A metadata runtime (TMDB's series-wide episode
@@ -2986,7 +3285,11 @@ impl Core {
                                     .unwrap_or_default()
                                     .into_iter()
                                     .find(|i| matches!(i.kind.as_str(), "primary" | "poster"))
-                                    .or(self.borrowed_memo(&al, &mut borrowed)?)
+                                    .or(if pictures {
+                                        self.borrowed_memo(&al, &mut borrowed)?
+                                    } else {
+                                        None
+                                    })
                                     .map(|i| i.tag);
                                 album_tags.insert(al.id, t.clone());
                                 t
@@ -3031,9 +3334,10 @@ impl Core {
                 _ => {}
             }
             let mut images = pics.get(&row.id).cloned().unwrap_or_default();
-            if !images
-                .iter()
-                .any(|i| matches!(i.kind.as_str(), "primary" | "poster"))
+            if pictures
+                && !images
+                    .iter()
+                    .any(|i| matches!(i.kind.as_str(), "primary" | "poster"))
                 && let Some(b) = self.borrowed_memo(&row, &mut borrowed)?
             {
                 images.push(b);
@@ -3082,7 +3386,7 @@ impl Core {
                 if with_sources {
                     trailers = trailers_from(&m.values(row.id, NetTrailer::VALUE_KIND)?);
                     people = m.people(row.id)?;
-                    for p in &people {
+                    for p in people.iter().filter(|_| pictures) {
                         if let Some(i) =
                             only_present(self.r().images.list(ImageOwner::Person, p.person_id)?)
                                 .into_iter()
@@ -3094,8 +3398,8 @@ impl Core {
                 }
             }
             let sources = if with_sources {
-                let mut sources = self.sources_of(&row)?;
-                self.add_wish(s, &row, &mut sources)?;
+                let mut sources = self.sources_from(&row, &facts);
+                self.add_wish_in(s, &row, &mut sources, &mut wish_titles)?;
                 sources
             } else {
                 Vec::new()

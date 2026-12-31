@@ -207,6 +207,53 @@ fn valid_language(l: &str) -> bool {
     matches!(parts.as_slice(), [a] | [a, _] if ok(a)) && parts.get(1).is_none_or(|c| ok(c))
 }
 
+/// The country of a language that is at home in one. Languages of several (English, Spanish, French,
+/// German, Portuguese, Dutch, Arabic, Chinese ...) are not guessed.
+fn home_of(language: &str) -> Option<&'static str> {
+    Some(match language.to_ascii_lowercase().as_str() {
+        "bg" => "BG",
+        "cs" => "CZ",
+        "da" => "DK",
+        "el" => "GR",
+        "et" => "EE",
+        "fi" => "FI",
+        "he" => "IL",
+        "hr" => "HR",
+        "hu" => "HU",
+        "id" => "ID",
+        "is" => "IS",
+        "it" => "IT",
+        "ja" => "JP",
+        "ko" => "KR",
+        "lt" => "LT",
+        "lv" => "LV",
+        "nb" | "nn" | "no" => "NO",
+        "pl" => "PL",
+        "ro" => "RO",
+        "sk" => "SK",
+        "sl" => "SI",
+        "sv" => "SE",
+        "th" => "TH",
+        "tr" => "TR",
+        "uk" => "UA",
+        "vi" => "VN",
+        _ => return None,
+    })
+}
+
+/// The country of the streaming services: the chosen one, else the one in the chosen language
+/// (`de-AT`), else the home of that language, else the one the server started with. Only two letters are a country.
+fn region_of(language: Option<&str>, country: Option<String>, own: &str) -> String {
+    let named = language.and_then(|l| l.split(['-', '_']).nth(1).map(str::to_owned));
+    let home = language.and_then(|l| home_of(l.trim())).map(str::to_owned);
+    [country, named, home, Some(own.to_owned())]
+        .into_iter()
+        .flatten()
+        .map(|c| c.to_ascii_uppercase())
+        .find(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+        .unwrap_or_default()
+}
+
 fn map<T>(r: Result<T, engine_meta::TmdbError>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
@@ -219,6 +266,10 @@ impl<T: HttpTransport + 'static> DiscoverSource for Tmdb<T> {
             .flatten()
             .collect::<Vec<_>>()
             .join("-")
+    }
+    fn region(&self) -> String {
+        let (language, country) = self.chosen();
+        region_of(language.as_deref(), country, self.client.country())
     }
     fn search(&self, query: &str, page: u32) -> DFut<'_, Vec<DiscoverCard>> {
         let q = query.to_owned();
@@ -243,6 +294,7 @@ impl<T: HttpTransport + 'static> DiscoverSource for Tmdb<T> {
             PictureSize::Wide => "w1280",
             PictureSize::Person => "w185",
             PictureSize::Still => "w300",
+            PictureSize::Logo => "w92",
         };
         Box::pin(async move { map(self.client.download_image(size, &path).await) })
     }
@@ -590,6 +642,41 @@ mod tests {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    #[test]
+    fn the_streaming_services_are_those_of_the_chosen_country() {
+        let at = |l: Option<&str>, c: Option<&str>| region_of(l, c.map(str::to_owned), "US");
+        assert_eq!(at(Some("de"), Some("at")), "AT");
+        assert_eq!(at(Some("de-CH"), None), "CH");
+        assert_eq!(at(Some("de"), None), "US");
+        assert_eq!(at(None, None), "US");
+        assert_eq!(
+            at(None, Some("Germany")),
+            "US",
+            "only two letters are a country"
+        );
+        assert_eq!(region_of(None, None, ""), "");
+    }
+
+    #[test]
+    fn a_language_of_one_country_names_it_and_the_others_are_not_guessed() {
+        let at = |l: &str| region_of(Some(l), None, "US");
+        for (l, c) in [
+            ("pl", "PL"),
+            ("DA", "DK"),
+            ("cs", "CZ"),
+            ("ja", "JP"),
+            ("el", "GR"),
+        ] {
+            assert_eq!(at(l), c, "{l}");
+        }
+        for l in ["en", "es", "pt", "fr", "de", "nl", "zh", "ar", "xx"] {
+            assert_eq!(at(l), "US", "{l}");
+        }
+        // What somebody chose counts before.
+        assert_eq!(region_of(Some("pl"), Some("GB".into()), "US"), "GB");
+        assert_eq!(at("pl-GB"), "GB");
     }
 
     #[tokio::test]

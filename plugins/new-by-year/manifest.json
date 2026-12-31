@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "new-by-year",
+  "name": "New by year",
+  "version": "1.0.0",
+  "author": "Swiftly",
+  "about": "Puts every new film into a collection of its year, New in 2027 for example.",
+  "aboutDe": "Legt jeden neuen Film in eine Sammlung für das Jahr, zum Beispiel „New in 2027“.",
+  "events": ["item_added"],
+  "rights": ["collections"],
+  "settings": [
+    { "key": "name", "label": "Collection", "labelDe": "Sammlung", "kind": "text" }
+  ]
+}

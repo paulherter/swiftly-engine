@@ -144,6 +144,15 @@ impl Core {
             .is_some_and(|t| t.heavy_active())
     }
 
+    /// True while ffmpeg converts anything for a player, a mere change of the container or of the
+    /// sound included: it reads ahead as fast as it can.
+    pub fn converts_now(&self) -> bool {
+        self.inner
+            .transcoder
+            .as_ref()
+            .is_some_and(|t| t.running_jobs() > 0)
+    }
+
     /// True while anyone plays: a live entry was updated within 90 s, a stream request was
     /// served within 60 s, or a video re-encode runs. `now` is Unix ms.
     pub fn someone_playing(&self, now: i64) -> bool {

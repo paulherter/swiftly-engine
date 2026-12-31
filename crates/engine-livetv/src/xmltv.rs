@@ -1,6 +1,9 @@
-//! XMLTV reader (channels and programmes). A DOCTYPE is refused, entities other than the five
-//! XML ones and numeric references are dropped, nesting and counts are bounded; a programme
-//! without a channel, a start, or with `stop <= start` is skipped and counted.
+//! XMLTV reader (channels and programmes). A DOCTYPE with entities of its own is refused, entities
+//! other than the five XML ones and numeric references are dropped, nesting and counts are bounded; a
+//! programme without a channel, a start, or with `stop <= start` is skipped and counted. One without
+//! an end lasts until the next one of its channel.
+
+use std::collections::HashMap;
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -11,6 +14,9 @@ pub const MAX_PROGRAMS: usize = 400_000;
 pub const MAX_CHANNELS: usize = 20_000;
 const MAX_TEXT: usize = 4_000;
 const MAX_DEPTH: usize = 16;
+/// A programme without an end: how long it lasts when nothing follows on its channel within `OPEN_MAX_MS`.
+const OPEN_MS: i64 = 3_600_000;
+const OPEN_MAX_MS: i64 = 12 * 3_600_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct XmlChannel {
@@ -174,12 +180,14 @@ pub fn parse_xmltv(bytes: &[u8]) -> Result<Guide, XmlTvError> {
     let text = decode_bytes(bytes);
     let mut reader = Reader::from_str(&text);
     reader.config_mut().trim_text(false);
+    reader.config_mut().allow_dangling_amp = true;
     reader.config_mut().expand_empty_elements = true;
     let mut g = Guide::default();
     let mut path: Vec<String> = Vec::new();
     let mut txt = String::new();
     let mut chan: Option<XmlChannel> = None;
     let mut prog: Option<(XmlProgram, bool, bool)> = None; // (program, valid start, valid stop)
+    let mut open: Vec<usize> = Vec::new(); // programmes without an end
     let mut ns_system: Option<String> = None;
     let mut root = false;
     let mut buf = Vec::new();
@@ -188,7 +196,9 @@ pub fn parse_xmltv(bytes: &[u8]) -> Result<Guide, XmlTvError> {
             .read_event_into(&mut buf)
             .map_err(|_| XmlTvError::Malformed)?;
         match ev {
-            Event::DocType(_) => return Err(XmlTvError::Doctype),
+            // `<!DOCTYPE tv SYSTEM "xmltv.dtd">` is the usual header; nothing is ever loaded for it.
+            // Only one that brings its own entities is refused.
+            Event::DocType(d) if d.as_ref().contains('[') => return Err(XmlTvError::Doctype),
             Event::Start(e) => {
                 let name = e.local_name().as_ref().to_owned();
                 if path.is_empty() {
@@ -312,11 +322,13 @@ pub fn parse_xmltv(bytes: &[u8]) -> Result<Guide, XmlTvError> {
                     (Some("tv"), "programme") => {
                         if let Some((p, ok_start, ok_stop)) = prog.take() {
                             if ok_start
-                                && ok_stop
-                                && p.end > p.start
+                                && (!ok_stop || p.end > p.start)
                                 && !p.channel.is_empty()
                                 && g.programs.len() < MAX_PROGRAMS
                             {
+                                if !ok_stop {
+                                    open.push(g.programs.len());
+                                }
                                 g.programs.push(p);
                             } else {
                                 g.skipped += 1;
@@ -338,10 +350,15 @@ pub fn parse_xmltv(bytes: &[u8]) -> Result<Guide, XmlTvError> {
                 }
             }
             Event::GeneralRef(r) => {
-                if txt.len() < MAX_TEXT
-                    && let Some(c) = decode_ref(r.as_ref())
-                {
+                let name: &str = r.as_ref();
+                if txt.len() >= MAX_TEXT {
+                } else if let Some(c) = decode_ref(name) {
                     txt.push(c);
+                } else if name.contains(char::is_whitespace) {
+                    // "Tom & Jerry; ..." is text, not an entity.
+                    txt.push('&');
+                    txt.push_str(name);
+                    txt.push(';');
                 }
             }
             Event::Eof => break,
@@ -356,7 +373,36 @@ pub fn parse_xmltv(bytes: &[u8]) -> Result<Guide, XmlTvError> {
     if !path.is_empty() {
         return Err(XmlTvError::Malformed);
     }
+    close_open(&mut g.programs, &open);
     Ok(g)
+}
+
+/// The end of a programme is optional in XMLTV: it lasts until the next one of its channel starts.
+fn close_open(programs: &mut [XmlProgram], open: &[usize]) {
+    if open.is_empty() {
+        return;
+    }
+    let mut starts: HashMap<&str, Vec<i64>> = HashMap::new();
+    for p in programs.iter() {
+        starts.entry(&p.channel).or_default().push(p.start);
+    }
+    for all in starts.values_mut() {
+        all.sort_unstable();
+    }
+    let ends: Vec<i64> = open
+        .iter()
+        .map(|&i| {
+            let p = &programs[i];
+            let all = &starts[p.channel.as_str()];
+            all.get(all.partition_point(|s| *s <= p.start))
+                .copied()
+                .filter(|next| next - p.start <= OPEN_MAX_MS)
+                .unwrap_or(p.start + OPEN_MS)
+        })
+        .collect();
+    for (&i, end) in open.iter().zip(ends) {
+        programs[i].end = end;
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +442,76 @@ mod tests {
             assert_eq!(written_escapes(to), to, "twice is the same");
         }
         assert_eq!(desc(r"\n"), None);
+    }
+
+    #[test]
+    fn the_usual_header_of_a_guide_is_accepted() {
+        for head in [
+            r#"<!DOCTYPE tv SYSTEM "xmltv.dtd">"#,
+            r#"<!DOCTYPE tv PUBLIC "-//XMLTV//DTD XMLTV//EN" "http://xmltv.org/xmltv.dtd">"#,
+            "<!DOCTYPE tv>",
+        ] {
+            let xml = format!(
+                "<?xml version=\"1.0\"?>\n{head}\n<tv><programme start=\"20261201100000\" stop=\"20261201110000\" channel=\"a\"><title>t</title></programme></tv>"
+            );
+            let g = parse_xmltv(xml.as_bytes()).unwrap();
+            assert_eq!(g.programs.len(), 1, "{head}");
+        }
+    }
+
+    #[test]
+    fn a_lone_ampersand_does_not_cost_the_guide() {
+        let one = |t: &str| {
+            let xml = format!(
+                "<tv><programme start=\"20261201100000\" stop=\"20261201110000\" channel=\"a\"><title>{t}</title></programme></tv>"
+            );
+            parse_xmltv(xml.as_bytes())
+                .unwrap()
+                .programs
+                .remove(0)
+                .title
+        };
+        assert_eq!(one("Tom & Jerry"), "Tom & Jerry");
+        assert_eq!(one("Tom & Jerry &amp; Co"), "Tom & Jerry & Co");
+        assert_eq!(one("Tom & Jerry; neue Folgen"), "Tom & Jerry; neue Folgen");
+        assert_eq!(one("R&B"), "R&B");
+        assert_eq!(one("a&bogus;b"), "ab");
+    }
+
+    #[test]
+    fn a_programme_without_an_end_lasts_until_the_next_one() {
+        let row = |ch: &str, at: &str, rest: &str| {
+            format!(
+                "<programme start=\"202612{at}00\" {rest} channel=\"{ch}\"><title>{at}</title></programme>"
+            )
+        };
+        let xml = format!(
+            "<tv>{}{}{}{}{}</tv>",
+            // Out of order, and another channel in between.
+            row("a", "011200", ""),
+            row("a", "011000", ""),
+            row("b", "011030", ""),
+            row("a", "011030", "stop=\"20261201113000\""),
+            row("b", "051000", "stop=\"soon\""),
+        );
+        let g = parse_xmltv(xml.as_bytes()).unwrap();
+        assert_eq!((g.programs.len(), g.skipped), (5, 0));
+        let minutes: Vec<_> = g
+            .programs
+            .iter()
+            .map(|p| (p.title.as_str(), (p.end - p.start) / 60_000))
+            .collect();
+        assert_eq!(
+            minutes,
+            [
+                ("011200", 60),
+                ("011000", 30),
+                // Nothing for days after it: not one programme over all of them.
+                ("011030", 60),
+                ("011030", 60),
+                ("051000", 60),
+            ]
+        );
     }
 
     #[test]

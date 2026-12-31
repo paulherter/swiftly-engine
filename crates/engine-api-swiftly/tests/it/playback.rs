@@ -180,6 +180,37 @@ async fn ass_sup_and_font_routes_need_the_signature_of_that_session() {
     }
 }
 
+/// A person may have 50 sessions open. The oldest had to go, also while its film was running.
+#[tokio::test]
+async fn opening_many_titles_never_ends_the_film_that_runs() {
+    let w = world();
+    let tv = w.login_on("alice", "tv").await;
+    let phone = w.login_on("alice", "phone").await;
+    let (film, url) = plan(&w, &tv, w.movie).await;
+    let report = async |ms: i64| {
+        let body = json!({"positionMs": ms, "paused": false});
+        post(&w, &format!("/playback/{film}/progress"), &tv, body)
+            .await
+            .status
+    };
+    assert_eq!(report(1000).await, StatusCode::NO_CONTENT);
+    let mut unseen = String::new();
+    for i in 0..60 {
+        w.clock.fetch_add(10_000, Ordering::SeqCst);
+        let (_, u) = plan(&w, &phone, w.movie).await;
+        if i == 0 {
+            unseen = u;
+        }
+    }
+    assert_eq!(fetch(&w, &url).await.status, StatusCode::OK);
+    assert_eq!(report(601_000).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        fetch(&w, &unseen).await.status,
+        StatusCode::UNAUTHORIZED,
+        "there is still a limit"
+    );
+}
+
 // (o)
 #[tokio::test]
 async fn range_request_gets_206() {
@@ -988,4 +1019,67 @@ async fn a_heart_set_while_the_series_is_marked_watched_stays() {
         done.store(true, Ordering::SeqCst);
         assert_eq!(lost, 0, "marking as watched wrote the old row back");
     });
+}
+
+/// The browser draws an ASS file itself and reads UTF-8 only.
+#[tokio::test]
+async fn a_styled_subtitle_in_an_old_encoding_reaches_the_browser_as_utf8() {
+    let w = world();
+    // "Привет, как дела?" in Windows-1251.
+    let mut ass = b"[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:00:01.00,0:00:02.00,".to_vec();
+    ass.extend_from_slice(
+        b"\xcf\xf0\xe8\xe2\xe5\xf2, \xea\xe0\xea \xe4\xe5\xeb\xe0? \xc2\xf1\xb8 \xf5\xee\xf0\xee\xf8\xee.\n",
+    );
+    std::fs::write(w.root.join("movies/Movie (2020).ru.ass"), ass).unwrap();
+    let t = w.login("alice").await;
+    let (id, url) = plan(&w, &t, w.movie).await;
+    let sig = url.split_once("?sig=").unwrap().1;
+    let r = fetch(&w, &format!("/play/{id}/subs/3.ass?sig={sig}")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let text = String::from_utf8(r.body).expect("UTF-8");
+    assert!(text.contains("Привет, как дела? Всё хорошо."), "{text}");
+}
+
+/// The picture subtitles of a Blu-ray are large: they go out from the disk, piece by piece.
+#[tokio::test]
+async fn a_picture_subtitle_is_sent_as_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = common::world_with_cache(tmp.path().to_owned());
+    let file = ItemRepo::by_id(&w.repos, w.movie).unwrap().unwrap().files[0].id;
+    let mut info = FileRepo::media_info(&w.repos, file).unwrap().unwrap();
+    info.streams[2].codec = Some("hdmv_pgs_subtitle".into());
+    let index = info.streams[2].idx;
+    FileRepo::set_probe(&w.repos, file, info).unwrap();
+    let real = std::fs::metadata(w.root.join("movies/Movie (2020).mkv")).unwrap();
+    let mtime = real.modified().unwrap();
+    let mtime = mtime.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let folder = engine_ffmpeg::subs::cache_folder(
+        tmp.path(),
+        &file.to_string(),
+        real.len(),
+        mtime.as_nanos(),
+    );
+    std::fs::create_dir_all(&folder).unwrap();
+    let track: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(folder.join(format!("{index}.sup")), &track).unwrap();
+
+    let t = w.login("alice").await;
+    let (id, url) = plan(&w, &t, w.movie).await;
+    let sig = url.split_once("?sig=").unwrap().1;
+    let uri = format!("/play/{id}/subs/{index}.sup?sig={sig}");
+    let r = fetch(&w, &uri).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert!(r.body == track);
+    assert_eq!(r.headers["content-type"], "application/octet-stream");
+    assert_eq!(r.headers["cache-control"], "no-store");
+    assert_eq!(r.headers["x-content-type-options"], "nosniff");
+    assert_eq!(r.headers["referrer-policy"], "no-referrer");
+    let r = w.send(get(&uri).header("range", "bytes=1000-1999")).await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert!(r.body == track[1000..2000]);
 }

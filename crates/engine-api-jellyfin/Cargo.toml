@@ -38,6 +38,7 @@ engine-testkit.workspace = true
 engine-requests = { path = "../engine-requests" }
 engine-subtitles = { path = "../engine-subtitles", features = ["testing"] }
 http-body-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std", "alloc"] }
 tempfile = "3"

@@ -92,6 +92,7 @@ engine at all.
 | `engine-subtitles` | Subtitle search and download at OpenSubtitles |
 | `engine-import` | The move from Jellyfin, Emby and Plex |
 | `engine-notify` | Webhooks: targets, events, delivery with retry |
+| `engine-plugins` | Plugins: sandbox, guarded network, install and update ([docs/plugins.md](docs/plugins.md)) |
 | `engine-scrobble` | ListenBrainz and Last.fm |
 | `engine-update` | Signed update manifest, version rules and the launcher |
 | `engine-requests` | Media requests, Radarr and Sonarr clients |

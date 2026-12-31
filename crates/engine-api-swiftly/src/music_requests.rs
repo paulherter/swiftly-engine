@@ -5,7 +5,7 @@
 //! 404 `music_not_set_up` until a service is connected, Soulseek and Usenet without the music switch (`music_switch`). The video routes and the Seerr-compatible API never see these requests.
 
 use axum::Json;
-use axum::extract::{DefaultBodyLimit, Extension};
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use engine_domain::music_requests::MusicCatalog;
 use engine_domain::music_requests::{
     MusicQuotaDefaults, MusicRequest, MusicRequestFilter, MusicRequestKind, MusicRights,
@@ -20,13 +20,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::Entry;
 use crate::error::ApiError;
 use crate::extract::{Authed, V1Json, V1Path, V1Query};
+use crate::{Entry, V1State};
 
-type Svc = Option<Extension<MusicRequests>>;
+pub(crate) type Svc = Option<Extension<MusicRequests>>;
 type Catalog = Option<Extension<Arc<dyn MusicCatalog>>>;
-type Out = Result<Json<Value>, ApiError>;
+pub(crate) type Out = Result<Json<Value>, ApiError>;
 
 pub(crate) fn routes() -> Vec<Entry> {
     use axum::routing::{get, post};
@@ -146,19 +146,19 @@ pub(crate) fn routes() -> Vec<Entry> {
     ]
 }
 
-fn svc(s: Svc) -> Result<MusicRequests, ApiError> {
+pub(crate) fn svc(s: Svc) -> Result<MusicRequests, ApiError> {
     s.map(|Extension(s)| s)
         .ok_or(ApiError(EngineError::NotFound))
 }
 
-fn actor(a: &Authed) -> Actor {
+pub(crate) fn actor(a: &Authed) -> Actor {
     Actor {
         id: a.session.user.id,
         admin: a.session.user.policy.is_administrator && !a.session.device.pin_login,
     }
 }
 
-async fn blk<T: Send + 'static>(
+pub(crate) async fn blk<T: Send + 'static>(
     s: &MusicRequests,
     f: impl FnOnce(&MusicRequests) -> engine_domain::Result<T> + Send + 'static,
 ) -> Result<T, ApiError> {
@@ -457,7 +457,7 @@ async fn search(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<SearchQuery>)
     ok(&blk(&s, move |s| Ok(s.flag_search(&who, found, tracks))).await?)
 }
 
-fn mbid_of(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn mbid_of(raw: &str) -> Result<String, ApiError> {
     let ok = raw.len() == 36
         && raw.chars().enumerate().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',
@@ -471,11 +471,33 @@ fn mbid_of(raw: &str) -> Result<String, ApiError> {
 }
 
 #[derive(Deserialize)]
-struct MbidPath(String);
+pub(crate) struct MbidPath(pub(crate) String);
+
+/// The links into the library lead only where this person may go.
+async fn openable_of(
+    st: &V1State,
+    a: &Authed,
+    ids: Vec<String>,
+) -> Result<std::collections::HashSet<String>, ApiError> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let s = a.session.clone();
+    crate::blocking(&st.core, move |c| {
+        crate::music_world::openable(c, &s, ids.into_iter())
+    })
+    .await
+}
 
 /// `GET /music-requests/albums/{mbid}`: an album (release group) with its track list and the
 /// flags; 404 for an unknown album.
-async fn album_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path<MbidPath>) -> Out {
+async fn album_page(
+    State(st): State<V1State>,
+    a: Authed,
+    s: Svc,
+    c: Catalog,
+    V1Path(MbidPath(id)): V1Path<MbidPath>,
+) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
     blk(&s, move |s| s.may_search(&who)).await?;
     let id = mbid_of(&id)?;
@@ -485,11 +507,21 @@ async fn album_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path<
         .await
         .map_err(ApiError)?
         .ok_or(ApiError(EngineError::NotFound))?;
-    ok(&blk(&s, move |s| Ok(s.flag_album_page(&who, d))).await?)
+    let mut p = blk(&s, move |s| Ok(s.flag_album_page(&who, d))).await?;
+    let here = p.album.library_album_id.iter().cloned().collect();
+    let open = openable_of(&st, &a, here).await?;
+    p.album.library_album_id = p.album.library_album_id.filter(|i| open.contains(i));
+    ok(&p)
 }
 
 /// `GET /music-requests/artists/{mbid}`: an artist with their albums and the flags.
-async fn artist_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path<MbidPath>) -> Out {
+async fn artist_page(
+    State(st): State<V1State>,
+    a: Authed,
+    s: Svc,
+    c: Catalog,
+    V1Path(MbidPath(id)): V1Path<MbidPath>,
+) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
     blk(&s, move |s| s.may_search(&who)).await?;
     let id = mbid_of(&id)?;
@@ -499,7 +531,15 @@ async fn artist_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path
         .await
         .map_err(ApiError)?
         .ok_or(ApiError(EngineError::NotFound))?;
-    ok(&blk(&s, move |s| Ok(s.flag_artist_page(&who, d, partial))).await?)
+    let mut p = blk(&s, move |s| Ok(s.flag_artist_page(&who, d, partial))).await?;
+    let albums = p.albums.iter().filter_map(|f| f.library_album_id.clone());
+    let here = albums.chain(p.artist.library_artist_id.clone()).collect();
+    let open = openable_of(&st, &a, here).await?;
+    p.artist.library_artist_id = p.artist.library_artist_id.filter(|i| open.contains(i));
+    for f in &mut p.albums {
+        f.library_album_id = f.library_album_id.take().filter(|i| open.contains(i));
+    }
+    ok(&p)
 }
 
 async fn lidarr_get(a: Authed, s: Svc) -> Out {

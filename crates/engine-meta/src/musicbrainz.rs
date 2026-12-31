@@ -97,7 +97,7 @@ pub(crate) fn shared_limiter() -> Arc<Limiter> {
 }
 
 /// Letters and digits only, lower case: "AC/DC" and "ac dc" meet.
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -105,7 +105,7 @@ fn norm(s: &str) -> String {
 }
 
 /// A value inside a Lucene phrase.
-fn phrase(s: &str) -> String {
+pub(crate) fn phrase(s: &str) -> String {
     let clean: String = s.chars().filter(|c| !c.is_control()).collect();
     format!("\"{}\"", clean.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -180,7 +180,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
     /// `RETRY_WAIT_MAX`) is tried once more after the wait, since MusicBrainz sends it whenever
     /// the IP's whole traffic is a bit above one per second (another engine or tool on the same
     /// network). Background jobs keep [`Self::get_json`] and pause instead.
-    async fn get_json_patient(
+    pub(crate) async fn get_json_patient(
         &self,
         url: Url,
         max_bytes: usize,
@@ -196,7 +196,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         }
     }
 
-    async fn get_json(
+    pub(crate) async fn get_json(
         &self,
         url: Url,
         max_bytes: usize,
@@ -347,11 +347,11 @@ fn lucene_escape(s: &str) -> String {
     out
 }
 
-fn year_of(date: Option<&str>) -> Option<i32> {
+pub(crate) fn year_of(date: Option<&str>) -> Option<i32> {
     date?.get(..4)?.parse().ok()
 }
 
-fn non_empty(v: &serde_json::Value) -> Option<String> {
+pub(crate) fn non_empty(v: &serde_json::Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 

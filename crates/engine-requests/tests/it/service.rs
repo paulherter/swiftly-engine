@@ -1221,6 +1221,39 @@ async fn a_season_that_left_the_library_is_open_again_and_the_others_stay() {
     assert_eq!(seasons_of(&r.svc.get(&r.admin, old.id).unwrap()), vec![2]);
 }
 
+/// The library has season 1 where this person may not look: nothing of the answer tells it from a season that is not here.
+#[tokio::test]
+async fn a_series_in_a_closed_library_has_every_season_to_ask_for() {
+    let r = rig();
+    series_with(&r, 10, &[1]);
+    // Somebody else's request that is fulfilled would tell it, too.
+    let q = r.svc.create(&r.admin, tv_req(10, &[(1, 1)])).unwrap();
+    assert_eq!(q.state, RequestState::Available);
+    let read = async |closed: bool| {
+        let d = r
+            .svc
+            .detail_for(&user(3), RequestKind::Tv, 10, closed)
+            .await
+            .unwrap();
+        let v = serde_json::to_value(&d).unwrap();
+        let of = |k: &str| v["seasonStatus"][0][k].clone();
+        (
+            v["inLibrary"] == true,
+            d.seasons_have.len(),
+            v["request"].clone(),
+            of("status"),
+            of("have"),
+        )
+    };
+    let json = |v: &str, n: i64| (serde_json::json!(v), serde_json::json!(n));
+    let ((yes, one), (no, zero)) = (json("partial", 1), json("none", 0));
+    // Who may see every request sees this one while the library is open to them.
+    let shown = serde_json::json!({"id": q.id.to_string(), "state": "available"});
+    assert_eq!(read(false).await, (true, 1, shown, yes, one));
+    let none = serde_json::Value::Null;
+    assert_eq!(read(true).await, (false, 0, none, no, zero));
+}
+
 /// Season 1 came and went while season 2 is still on its way: 1 is open at once, and 2 can still finish the request.
 #[tokio::test]
 async fn a_season_that_went_while_another_one_loads_holds_nothing_up() {
@@ -1990,6 +2023,60 @@ async fn a_new_language_of_the_server_shows_at_once_in_the_search() {
     *speaks.0.lock().unwrap() = "en";
     let english = "Home Alone".to_owned();
     assert_eq!(titles().await, (english.clone(), english));
+}
+
+/// Names every title once; after that TMDB does not answer any more.
+#[derive(Clone, Default)]
+struct GoesAway(Arc<Mutex<u32>>);
+impl DiscoverSource for GoesAway {
+    fn search(&self, _: &str, _: u32) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn trending(&self) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn popular(&self, _: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn upcoming(&self, _: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn detail(&self, kind: RequestKind, id: i64) -> DFut<'_, TitleDetail> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() += 1;
+            if *self.0.lock().unwrap() > 1 {
+                return Err("offline".to_owned());
+            }
+            Tmdb.detail(kind, id).await
+        })
+    }
+}
+
+/// Without TMDB the page of a title shows what was known of it, and says nothing new about others.
+#[tokio::test]
+async fn a_title_seen_before_opens_while_tmdb_does_not_answer() {
+    let (store, now) = (Store::new(), Arc::new(Mutex::new(1_000_000_000_i64)));
+    let (clock, away) = (Arc::clone(&now), GoesAway::default());
+    let svc = Requests::new(RequestsConfig {
+        repo: Arc::new(store.clone()),
+        arr: Arc::new(store.clone()),
+        avail: Arc::new(store.clone()),
+        settings: Arc::new(store.clone()),
+        users: Arc::new(store),
+        sink: Arc::new(Sink::default()),
+        clock: Arc::new(move || *clock.lock().unwrap()),
+        seal: Seal::new(b"test-master-key"),
+        connector: Arc::new(Fake::default()),
+        discover: Some(Arc::new(away.clone())),
+    });
+    let u = user(2);
+    svc.detail(&u, RequestKind::Movie, 771).await.unwrap();
+    *now.lock().unwrap() += 600_000;
+    let again = svc.detail(&u, RequestKind::Movie, 771).await.unwrap();
+    assert_eq!(again.detail.card.title, "Title 771");
+    assert_eq!(*away.0.lock().unwrap(), 2, "TMDB was asked first");
+    let other = svc.detail(&u, RequestKind::Movie, 772).await.unwrap_err();
+    assert!(matches!(other, EngineError::External { .. }), "{other:?}");
 }
 
 /// Somebody turns pages with a quick hand (four times the start page of the requests with its rows,

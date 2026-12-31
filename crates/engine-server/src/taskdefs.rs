@@ -119,7 +119,7 @@ pub fn register(p: Parts) {
     );
 
     // Media work follows the night window; "Jetzt starten" opens it for an hour.
-    let window = gate.window().label();
+    board.follow(Arc::clone(&gate));
     let night = |key: &'static str, name: &'static str, text: &'static str| {
         let (g1, g2, g3) = (Arc::clone(&gate), Arc::clone(&gate), Arc::clone(&gate));
         let b = board.clone();
@@ -131,9 +131,8 @@ pub fn register(p: Parts) {
             TaskTrigger::Night {
                 start_minute: gate.start_minute(),
             },
-            format!("Nachts zwischen {window}, neue Titel gleich nach dem Scan"),
+            "Nachts zwischen {window}, neue Titel gleich nach dem Scan",
         )
-        .window(window.clone())
         .runner(Runner::Signal(Arc::new(move || {
             // The hour is one for all of them: only this task's own run says "already".
             if b.is_running(key) {
@@ -187,7 +186,7 @@ pub fn register(p: Parts) {
         "Für-dich-Mixe",
         "Stellt die Tagesmixe und die Wochen-Tipps für jeden zusammen, der Musik hören darf, damit sie morgens gleich da sind.",
     );
-    mixes.trigger_text = format!("Nachts zwischen {window}, sonst beim ersten Öffnen");
+    mixes.trigger_text = "Nachts zwischen {window}, sonst beim ersten Öffnen".to_owned();
     board.register(mixes);
     board.register(night(
         "optimize",

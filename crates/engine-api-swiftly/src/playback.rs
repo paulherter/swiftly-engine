@@ -8,7 +8,8 @@ use axum::response::{IntoResponse, Response};
 use engine_core::subs::RawFormat;
 use engine_core::subtitle_need_for;
 use engine_core::{PlayExtra, ProgressKind};
-use engine_domain::{EngineError, Id, ItemKind, ItemQuery, SortField, SortOrder, StreamKind};
+use engine_domain::search_text::TitleSearch;
+use engine_domain::{EngineError, Id, ItemKind, ItemQuery, StreamKind};
 use serde::Deserialize;
 use swiftly_proto::v1 as w;
 use swiftly_proto::v1::play as p;
@@ -563,6 +564,7 @@ pub async fn play_sub(
     State(st): State<V1State>,
     V1Path((id, SubName(index, ext))): V1Path<(Id, SubName)>,
     V1Query(q): V1Query<SigParams>,
+    h: HeaderMap,
 ) -> Result<Response, ApiError> {
     let sig = q.sig.unwrap_or_default();
     let start = q.start;
@@ -574,12 +576,25 @@ pub async fn play_sub(
             .await?;
             engine_api_jellyfin::subtitle_response(vtt)
         }
-        SubExt::Raw(fmt) => {
+        SubExt::Raw(RawFormat::Ass) => {
             let raw = blocking(&st.core, move |c| {
-                c.subtitle_raw_signed(&id.to_string(), &sig, index, fmt)
+                c.subtitle_ass_signed(&id.to_string(), &sig, index)
             })
             .await?;
             raw_response(raw)
+        }
+        SubExt::Raw(RawFormat::Sup) => {
+            let range = h
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let plan = blocking(&st.core, move |c| {
+                c.subtitle_sup_signed(&id.to_string(), &sig, index, range.as_deref())
+            })
+            .await?;
+            let mut res = engine_api_jellyfin::stream_response(plan).await?;
+            keep_an_hour(res.headers_mut());
+            res
         }
     };
     res.headers_mut().insert(
@@ -612,6 +627,11 @@ fn raw_response(raw: engine_core::subs::RawFile) -> Response {
     let mut res = Response::new(axum::body::Body::from(raw.bytes));
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(raw.mime));
+    keep_an_hour(h);
+    res
+}
+
+fn keep_an_hour(h: &mut HeaderMap) {
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
@@ -620,7 +640,6 @@ fn raw_response(raw: engine_core::subs::RawFile) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    res
 }
 
 // ---- search ----
@@ -634,26 +653,6 @@ pub struct SearchParams {
 }
 
 const SEARCH_MAX: u32 = 50;
-
-/// Exact title first, then a prefix, then a word start, then anywhere; shorter titles first.
-fn rank(query: &str, title: &str) -> (u8, usize) {
-    let (q, t) = (query.to_lowercase(), title.to_lowercase());
-    let tier = if t == q {
-        0
-    } else if t.starts_with(&q) {
-        1
-    } else if t
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| w.starts_with(&q))
-    {
-        2
-    } else {
-        3
-    };
-    (tier, t.chars().count())
-}
-
-const SEARCH_CANDIDATES: u32 = 1000;
 
 pub async fn search(
     State(st): State<V1State>,
@@ -680,55 +679,77 @@ pub async fn search(
     }
     let s = a.session;
     let groups2 = groups.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>();
-    let (found, people) = blocking(&st.core, move |c| {
-        let mut out: Vec<(String, Vec<engine_core::ItemView>)> = Vec::new();
-        let mut people = Vec::new();
-        for g in &groups2 {
-            let kinds = match g.as_str() {
-                "movie" => vec![ItemKind::Movie, ItemKind::Video],
-                "series" => vec![ItemKind::Series],
-                "episode" => vec![ItemKind::Episode],
-                "music" => vec![ItemKind::Artist, ItemKind::Album, ItemKind::Track],
-                // People with a credit on something this user may see, best match first.
-                _ => {
-                    let mut hits = c.persons(&s, &text, 0, SEARCH_CANDIDATES)?.items;
-                    hits.sort_by_key(|h| rank(&text, &h.name));
-                    hits.truncate(limit);
-                    people = hits
-                        .into_iter()
-                        .map(|h| p::PersonHit {
-                            image_tag: c.image(h.id, &["primary"], 0).ok().map(|i| i.tag),
-                            id: h.id,
-                            name: h.name,
-                            tmdb_id: h.tmdb_id,
-                        })
-                        .collect();
-                    continue;
-                }
-            };
-            let q = ItemQuery {
-                kinds,
-                recursive: true,
-                search: Some(text.clone()),
-                sort: vec![(SortField::SortName, SortOrder::Ascending)],
-                // More candidates than the page, so the best match is ranked before the cut.
-                limit: SEARCH_CANDIDATES,
-                ..ItemQuery::default()
-            };
-            let mut items = c.items(&s, q)?.items;
-            items.sort_by_key(|v| rank(&text, &v.row.title));
-            items.truncate(limit);
-            out.push((g.clone(), items));
+    let (found, people, series) = blocking(&st.core, move |c| {
+        let search = TitleSearch::new(&text);
+        let look = |typos: bool| -> Result<_, EngineError> {
+            let mut out: Vec<(String, Vec<engine_core::ItemView>)> = Vec::new();
+            let mut people = Vec::new();
+            for g in &groups2 {
+                let kinds: &[ItemKind] = match g.as_str() {
+                    "movie" => &[ItemKind::Movie, ItemKind::Video],
+                    "series" => &[ItemKind::Series],
+                    "episode" => &[ItemKind::Episode],
+                    "music" => &[ItemKind::Artist, ItemKind::Album, ItemKind::Track],
+                    // People with a credit on something this user may see.
+                    _ => {
+                        people = c.find_persons(&s, &search, typos, limit)?;
+                        continue;
+                    }
+                };
+                let items = c.find_titles(&s, kinds, &search, typos, limit, false)?;
+                out.push((g.clone(), items));
+            }
+            Ok((out, people))
+        };
+        let (mut out, mut people) = look(false)?;
+        // Only when nothing at all is written like this: a guess never stands beside a hit.
+        if people.is_empty() && out.iter().all(|(_, i)| i.is_empty()) && search.may_be_misspelled()
+        {
+            (out, people) = look(true)?;
         }
-        Ok((out, people))
+        let people = people
+            .into_iter()
+            .map(|h| p::PersonHit {
+                image_tag: c.image(h.id, &["primary"], 0).ok().map(|i| i.tag),
+                id: h.id,
+                name: h.name,
+                tmdb_id: h.tmdb_id,
+            })
+            .collect();
+        let mut ids: Vec<Id> = out
+            .iter()
+            .flat_map(|(_, items)| items)
+            .filter(|v| v.row.kind == ItemKind::Episode)
+            .filter_map(|v| v.series.as_ref().map(|of| of.0))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let series = if ids.is_empty() {
+            Vec::new()
+        } else {
+            c.items(
+                &s,
+                ItemQuery {
+                    ids,
+                    kinds: vec![ItemKind::Series],
+                    limit: ItemQuery::MAX_LIMIT,
+                    ..ItemQuery::default()
+                },
+            )?
+            .items
+        };
+        Ok((out, people, series))
     })
     .await?;
+    let episode_series =
+        map::series_of_episodes(found.iter().flat_map(|(_, items)| items), &series);
     let mut res = p::SearchResults {
         movies: vec![],
         series: vec![],
         episodes: vec![],
         music: vec![],
         people,
+        episode_series,
     };
     for (g, items) in found {
         let mapped: Vec<w::Item> = items.iter().map(map::item_view).collect();

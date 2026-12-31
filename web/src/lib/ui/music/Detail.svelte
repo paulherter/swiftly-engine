@@ -7,17 +7,17 @@
   import Cover from './Cover.svelte';
   import Heart from './Heart.svelte';
 
-  // The one frame of every music page with a head (app: WideDetailPage.swift). A page wider than high: picture, name, facts, the white
+  // The one frame of every music page with a head but an artist's (app: WideDetailPage.swift). A page wider than high: picture, name, facts, the white
   // button and the actions in a column as wide as the picture, the list beside it. Else the head stands on top, the words beside the
   // picture, the list below. `wait`: its quiet shape while the page loads.
-  type Props = { title?: string; cover?: MusicCover | null; /** an outside picture */ url?: string; /** in place of the play button: what can be done with music that is not here */ act?: Snippet; moreWord?: string; round?: boolean; heart?: boolean; line?: Snippet; facts?: string; play?: () => void; shuffle?: () => void; keep?: { on: boolean; toggle: () => void }; more?: (b: HTMLElement) => void; wait?: boolean; children?: Snippet };
-  let { title = '', cover, url, act, moreWord, round = false, heart = false, line, facts = '', play, shuffle, keep, more, wait = false, children }: Props = $props();
+  type Props = { title?: string; cover?: MusicCover | null; /** an outside picture */ url?: string; /** below the actions */ also?: Snippet; /** in place of the play button: what can be done with music that is not here */ act?: Snippet; moreWord?: string; heart?: boolean; line?: Snippet; facts?: string; play?: () => void; shuffle?: () => void; keep?: { on: boolean; toggle: () => void }; more?: (b: HTMLElement) => void; wait?: boolean; children?: Snippet };
+  let { title = '', cover, url, also, act, moreWord, heart = false, line, facts = '', play, shuffle, keep, more, wait = false, children }: Props = $props();
 </script>
 
 <div class="content s-page s-detail" aria-busy={wait}>
   <div class="s-fold">
     <header>
-      <span class="s-art s-c" class:s-rnd={round} class:s-sk={wait}>{#if heart}<Heart />{:else if !wait}<Cover {cover} {url} name={title} width={640} person={round} eager />{/if}</span>
+      <span class="s-art s-c" class:s-sk={wait}>{#if heart}<Heart />{:else if !wait}<Cover {cover} {url} name={title} width={640} eager />{/if}</span>
       <div class="s-who">
         {#if wait}<span class="s-sk s-c s-name"></span><span class="s-sk s-c s-fact2"></span><span class="s-sk s-c s-press2"></span>
         {:else}
@@ -34,6 +34,7 @@
             </div>
           {:else if more && moreWord}<div class="s-cols"><button type="button" class="s-col-btn" onclick={(e) => more(e.currentTarget)}><Sign n="music" /><span>{moreWord}</span></button></div>
           {:else if more}<div class="s-cols"><button type="button" class="s-col-btn" aria-haspopup="menu" aria-expanded="false" onclick={(e) => more(e.currentTarget)}><Sign n="dots" /><span>{t('Mehr')}</span></button></div>{/if}
+          {@render also?.()}
         {/if}
       </div>
     </header>

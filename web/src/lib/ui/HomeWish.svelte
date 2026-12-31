@@ -8,6 +8,7 @@
   import Cell from '../parts/Cell.svelte';
   import Sign from '../parts/Sign.svelte';
   import { toast } from '../parts/toast';
+  import { titleKey } from '../request-cards';
   import { homeWish } from '../state/home-wish.svelte';
   import { play } from '../title-menu';
   import OutTile from './OutTile.svelte';
@@ -82,7 +83,7 @@
     {/if}
   </section>
 {:else if part === 'mine' && homeWish.rail.length}
-  <Rail title={t('Meine Anfragen')}>{#each homeWish.rail as r (r.id)}<OutTile title={r} request={r} />{/each}</Rail>
+  <Rail title={t('Meine Anfragen')}>{#each homeWish.rail as r (titleKey(r))}<OutTile title={r} request={r} />{/each}</Rail>
 {/if}
 
 <style>

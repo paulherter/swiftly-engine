@@ -99,6 +99,9 @@ pub struct Config {
     /// `SWIFTLY_LIVETV_PRESETS`: comma list of built-in channel list ids (for example
     /// `oeffentlich-rechtlich`) that are switched on at start. Idempotent, never switches one off.
     pub livetv_presets: String,
+    /// `SWIFTLY_PLUGINS_DEV_DIR`: a folder with `.wasm` files of plugins somebody works on. They stand under "Development"
+    /// where plugins are added. Not for a server other people use.
+    pub plugins_dev_dir: Option<PathBuf>,
     /// `SWIFTLY_UPDATE_CHECK` (default true): look once a day for a newer version. Off = no request
     /// to GitHub at all.
     pub update_check: bool,
@@ -152,6 +155,7 @@ impl Default for Config {
             music: false,
             purge_missing: false,
             livetv_presets: String::new(),
+            plugins_dev_dir: None,
             update_check: true,
             update_source: None,
             first_start: false,

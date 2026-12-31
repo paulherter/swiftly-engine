@@ -97,6 +97,22 @@ pub struct NetTrailer {
     pub language: Option<String>,
 }
 
+/// As in the item detail (`remoteTrailers`): the link instead of the key.
+impl serde::Serialize for NetTrailer {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("url", &self.url())?;
+        if !self.name.is_empty() {
+            m.serialize_entry("name", &self.name)?;
+        }
+        if let Some(l) = &self.language {
+            m.serialize_entry("language", l)?;
+        }
+        m.end()
+    }
+}
+
 impl NetTrailer {
     /// The `kind` of its stored values ([`MetaRepo::values`]).
     pub const VALUE_KIND: &'static str = "trailer";
@@ -287,6 +303,17 @@ pub trait MetaRepo: Send + Sync {
     ) -> Result<std::collections::HashMap<Id, Vec<String>>> {
         Ok(std::collections::HashMap::new())
     }
+    /// Adds or takes back a tag of a plugin. Nothing is locked: what a file or a service says about
+    /// the title still comes in, beside it. Only a tag a plugin added can be taken back. Returns
+    /// whether something changed. Default: the store has no plugins.
+    fn plugin_tag(&self, _item: Id, _tag: &str, _on: bool) -> Result<bool> {
+        Err(EngineError::NotFound)
+    }
+    /// Somebody added these tags by hand: from now on they are not a plugin's. Returns whether one
+    /// was. Default: the store has no plugins.
+    fn claim_tags(&self, _item: Id, _tags: &[String]) -> Result<bool> {
+        Ok(false)
+    }
     fn people(&self, item: Id) -> Result<Vec<PersonView>>;
     /// Items whose metadata was never filled (`metadata_at` is NULL) or is older than `before`,
     /// oldest first. `kinds` as `item.kind` texts (e.g. `movie`).
@@ -338,6 +365,32 @@ pub trait MetaRepo: Send + Sync {
     /// `start`, at most `limit`. Only people with at least one credit.
     fn persons(&self, _term: &str, _start: u32, _limit: u32) -> Result<Vec<PersonRow>> {
         Ok(Vec::new())
+    }
+    /// The names of the people with a credit that a search may mean, unsorted; whether somebody
+    /// may see one of their titles is for the caller to ask.
+    fn names_like(
+        &self,
+        scope: &crate::search_text::TitleScope,
+    ) -> Result<Vec<crate::search_text::PersonName>> {
+        use crate::search_text::{PersonName, TitleScope};
+        let terms = match scope {
+            TitleScope::Words(w) => w.clone(),
+            TitleScope::Start(s) => vec![s.clone()],
+            TitleScope::All => vec![String::new()],
+        };
+        let mut out: Vec<PersonName> = Vec::new();
+        for t in &terms {
+            for p in self.persons(t, 0, 1000)? {
+                if !out.iter().any(|o| o.id == p.id) {
+                    out.push(PersonName {
+                        id: p.id,
+                        name: p.name,
+                        tmdb_id: p.tmdb_id,
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
     /// One person by exact name (case-insensitive), or `None`.
     fn person_by_name(&self, _name: &str) -> Result<Option<PersonRow>> {

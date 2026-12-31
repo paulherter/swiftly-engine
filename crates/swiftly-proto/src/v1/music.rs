@@ -570,6 +570,9 @@ pub struct PlaylistDetail {
     pub tracks: Vec<TrackRow>,
     #[serde(default)]
     pub entry_ids: Vec<Id>,
+    /// There is more: ask again with `after` = this. `playlist` always speaks of the whole list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<Id>,
 }
 
 /// The favourite tracks of the home bundle: the first rows and how many there are in all.
@@ -743,6 +746,9 @@ mod tests {
         round::<PlaylistList>(json!({"playlists": [playlist()]}));
         round::<PlaylistDetail>(
             json!({"playlist": playlist(), "tracks": [track()], "entryIds": [B]}),
+        );
+        round::<PlaylistDetail>(
+            json!({"playlist": playlist(), "tracks": [track()], "entryIds": [B], "nextAfter": B}),
         );
     }
 

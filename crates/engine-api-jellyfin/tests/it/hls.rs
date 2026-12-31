@@ -17,6 +17,11 @@ fn have_ffmpeg() -> bool {
 }
 
 fn real_world() -> (World, TranscodeManager) {
+    real_world_of(6)
+}
+
+/// With a film of `secs` seconds.
+fn real_world_of(secs: u32) -> (World, TranscodeManager) {
     let root = std::env::temp_dir().join(format!("engine-hls-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut l = Limits::auto(false);
@@ -33,12 +38,12 @@ fn real_world() -> (World, TranscodeManager) {
     let file = w.root.join("movies/Movie (2020).mkv");
     let ok = std::process::Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg("testsrc=duration=6:size=320x180:rate=25")
+        .arg(format!("testsrc=duration={secs}:size=320x180:rate=25"))
         .args([
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:sample_rate=48000:duration=6",
+            &format!("sine=frequency=440:sample_rate=48000:duration={secs}"),
         ])
         .args([
             "-c:v",
@@ -60,6 +65,33 @@ fn real_world() -> (World, TranscodeManager) {
         .success();
     assert!(ok);
     (w, m)
+}
+
+/// After a long pause the session is gone. The next part opened it again at the place where the film
+/// had once begun, and only then went to the part: two ffmpegs, one for nothing.
+#[tokio::test]
+async fn a_film_that_goes_on_after_a_long_pause_starts_ffmpeg_once() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let (w, m) = real_world_of(90);
+    let alice = w.login("alice").await;
+    let id = w.movie;
+    let q = "PlaySessionId=nap&VideoCodec=copy&AudioCodec=aac&StartMs=0";
+    let r = w
+        .send(get(&format!("/Videos/{id}/main.m3u8?{q}")).token(&alice))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let part = |n: u32| get(&format!("/Videos/{id}/hls1/main/{n}.mp4?{q}")).token(&alice);
+    assert_eq!(w.send(part(0)).await.status, StatusCode::OK);
+    assert_eq!(m.job_starts(), 1);
+    // The film stands for an hour.
+    m.advance_clock(std::time::Duration::from_secs(3600));
+    m.tick();
+    assert_eq!(m.session_count(), 0, "nothing stays behind");
+    assert_eq!(w.send(part(12)).await.status, StatusCode::OK);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(m.job_starts(), 2, "one more start, where the film goes on");
 }
 
 #[tokio::test]

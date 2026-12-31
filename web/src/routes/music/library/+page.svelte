@@ -10,7 +10,7 @@
   import Sign from '#lib/parts/Sign.svelte';
   import State from '#lib/parts/State.svelte';
   import { stands } from '#lib/state/ground.svelte';
-  import { listens, MusicLibrary } from '#lib/state/music-library.svelte';
+  import { listens, pageLibrary as lib } from '#lib/state/music-library.svelte';
   import { Pager } from '#lib/state/pager.svelte';
   import SelectButton from '#lib/ui/SelectButton.svelte';
   import StateView from '#lib/ui/StateView.svelte';
@@ -21,16 +21,15 @@
   import PagedSongs from '#lib/ui/music/PagedSongs.svelte';
 
   // The whole library as tiles, the songs as rows (app: WideLibraryPage.swift). Its filter and order are its own, not the side bar's.
-  const lib = new MusicLibrary();
   onDestroy(listens(lib));
-  onMount(() => void lib.load());
-  let songs = $state(false);
-  let sort = $state('alpha');
   let tracks = $state(new Pager<TrackRow>(async () => ({ items: [], total: 0, sort: '', sorts: [] })));
   function loadSongs() {
-    tracks = new Pager<TrackRow>((cursor) => v1.musicTracks({ sort, cursor, limit: 100 }));
+    const sort = lib.songSort;
+    tracks = new Pager<TrackRow>((cursor) => v1.musicTracks({ sort, cursor, limit: 100 }), `songs:${sort}`);
     void tracks.load();
   }
+  if (lib.songs) loadSongs();
+  onMount(() => void lib.load());
   const kinds: [LibKind, string][] = [['playlist', t('Playlists')], ['album', t('Alben')], ['artist', t('Künstler')]];
   const order = [{ id: 'newest', label: t('Zuletzt hinzugefügt') }, { id: 'alpha', label: t('Name') }];
   const first = $derived(lib.rows.find((r) => r.cover)?.cover);
@@ -54,15 +53,15 @@
   {#if lib.bare}<MusicEmpty />
   {:else}
     <div class="s-tools">
-      {#each kinds as [k, name] (k)}<Chip on={!songs && lib.filter === k} onclick={() => ((songs = false), lib.pick(k))}>{name}</Chip>{/each}
-      <Chip on={songs} onclick={() => ((songs = !songs), songs && loadSongs())}>{t('Songs')}</Chip>
+      {#each kinds as [k, name] (k)}<Chip on={!lib.songs && lib.filter === k} onclick={() => ((lib.songs = false), lib.pick(k))}>{name}</Chip>{/each}
+      <Chip on={lib.songs} onclick={() => ((lib.songs = !lib.songs), lib.songs && loadSongs())}>{t('Songs')}</Chip>
       <span></span>
-      {#if songs}{#if tracks.sorts.length > 1}<SelectButton label={t('Sortieren')} n="sort" value={tracks.sorts.find((s) => s.id === sort)?.label ?? ''} entries={tracks.sorts} selected={sort} onselect={(id) => ((sort = id), loadSongs())} />{/if}
+      {#if lib.songs}{#if tracks.sorts.length > 1}<SelectButton label={t('Sortieren')} n="sort" value={tracks.sorts.find((s) => s.id === lib.songSort)?.label ?? ''} entries={tracks.sorts} selected={lib.songSort} onselect={(id) => ((lib.songSort = id), loadSongs())} />{/if}
       {:else}<SelectButton label={t('Sortieren')} n="sort" value={lib.order === 'newest' ? t('Zuletzt') : t('Name')} entries={order} selected={lib.order} onselect={(id) => lib.sortBy(id === 'alpha' ? 'alpha' : 'newest')} />{/if}
       <button type="button" class="s-glass s-round s-low" aria-label={t('Neue Playlist')} onclick={newPlaylist}><Sign n="plus" s={18} /></button>
       <button type="button" class="s-glass s-round s-low" aria-label={t('Zufall')} onclick={() => void fetchAndPlay(v1.musicTracks({ sort: 'random', limit: 200 }).then((p) => p.items), '', true)}><Sign n="shuffle" s={18} /></button>
     </div>
-    {#if songs}
+    {#if lib.songs}
       {#if tracks.view.kind === 'ready'}<PagedSongs list={tracks} />{:else}<StateView state={tracks.view} retry={() => void tracks.load()} />{/if}
     {:else if lib.view !== 'ready'}
       <StateView state={lib.view === 'loading' ? { kind: 'loading' } : { kind: 'error', message: '' }} retry={() => void lib.load()}>

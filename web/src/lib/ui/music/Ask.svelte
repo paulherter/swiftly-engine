@@ -14,8 +14,8 @@
 
   // The only place in the browser that asks for music: the button on the page of an album or an artist. Tiles and rows only lead here.
   // A whole artist (`count`: how many albums that would be) is asked about once more first.
-  type Props = { kind: MusicRequestKind; mbid: string; title: string; artist?: string; request?: (RequestRef & Asked) | null; /** the whole request, when it is in the person's list */ row?: MusicRequest; count?: number; /** `count` is only some of them */ partial?: boolean; changed: (r: MusicRequest | null) => void; /** reads again how it stands */ look: () => Promise<void> };
-  let { kind, mbid, title, artist, request, row, count = 0, partial = false, changed, look }: Props = $props();
+  type Props = { kind: MusicRequestKind; mbid: string; title: string; artist?: string; request?: (RequestRef & Asked) | null; /** the whole request, when it is in the person's list */ row?: MusicRequest; count?: number; /** `count` is only some of them */ partial?: boolean; /** what the button says when it is not simply this page */ word?: string; changed: (r: MusicRequest | null) => void; /** reads again how it stands */ look: () => Promise<void>; /** for the foot of a sheet: words only, how it stands is said above */ foot?: boolean };
+  let { kind, mbid, title, artist, request, row, count = 0, partial = false, word, changed, look, foot = false }: Props = $props();
   let busy = $state(false);
   let sure = $state(false);
   const all = $derived(kind === 'artist');
@@ -49,7 +49,17 @@
   const again = (r: MusicRequest) => doing(() => v1.musicRetry(r.id));
 </script>
 
-{#if request && !mayAskAgain(request)}
+{#if foot}
+  {#if request && !mayAskAgain(request)}
+    {#if row && row.id === request.id}
+      {@const r = row}
+      {#if maySearchAgain(r, who)}<button type="button" disabled={busy} onclick={() => again(r)}>{t('Erneut suchen')}</button>{/if}
+      {#if mayTakeBack(r, who)}<button type="button" class="s-quiet" disabled={busy} onclick={() => withdraw(r)}>{t('Zurückziehen')}</button>{/if}
+    {/if}
+  {:else if musicFlag.rights?.request}
+    <button type="button" aria-busy={busy} disabled={busy} onclick={ask}>{request ? t('Nochmal anfragen') : (word ?? t('Anfragen'))}</button>
+  {/if}
+{:else if request && !mayAskAgain(request)}
   <div class="s-side-btn s-wait s-c" role="status">{askedWord(request).text}</div>
   <!-- The own one can be another, declined before somebody else asked: what is offered here is about the one that is shown. -->
   {#if row && row.id === request.id}
@@ -63,7 +73,7 @@
   {#if all}
     <Btn kind="side" full n="plus" onclick={() => (sure = true)}>{t('Alle Alben anfragen')}</Btn>
   {:else}
-    <Btn full n="plus" {busy} onclick={ask}>{request ? t('Nochmal anfragen') : t('Anfragen')}</Btn>
+    <Btn full n="plus" {busy} onclick={ask}>{request ? t('Nochmal anfragen') : (word ?? t('Anfragen'))}</Btn>
   {/if}
 {/if}
 

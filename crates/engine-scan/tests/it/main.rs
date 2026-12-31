@@ -1,11 +1,16 @@
 mod anime;
 mod bench_library;
+mod beside;
 mod books;
+mod catch_up;
 mod common;
 mod cue;
+mod drives;
 mod extras;
+mod forget;
 mod instant;
 mod keep;
+mod large;
 mod nfc;
 mod photos;
 mod pipeline;

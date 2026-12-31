@@ -945,12 +945,29 @@ impl Core {
         self.transcode_open_attrs(s, item, r).map(|(i, _)| i)
     }
 
+    /// Opens a session that is gone (a long pause) again for one of its parts: the place where the
+    /// player once began is no place to start ffmpeg at.
+    pub fn transcode_reopen(&self, s: &Session, item: Id, r: &TranscodeReq) -> Result<SessionInfo> {
+        self.transcode_open_with(s, item, r, false).map(|(i, _)| i)
+    }
+
     /// Like [`Self::transcode_open`], plus the master-line attributes of what the plan makes.
     pub fn transcode_open_attrs(
         &self,
         s: &Session,
         item: Id,
         r: &TranscodeReq,
+    ) -> Result<(SessionInfo, engine_ffmpeg::codecs::MasterAttrs)> {
+        self.transcode_open_with(s, item, r, true)
+    }
+
+    /// `begin`: ffmpeg starts at `start_ms` at once.
+    fn transcode_open_with(
+        &self,
+        s: &Session,
+        item: Id,
+        r: &TranscodeReq,
+        begin: bool,
     ) -> Result<(SessionInfo, engine_ffmpeg::codecs::MasterAttrs)> {
         // A stream is starting: background jobs yield from now on.
         self.note_stream_activity();
@@ -1194,7 +1211,8 @@ impl Core {
             },
         };
         let info = match r.start_ms {
-            Some(ms) => t.open_at(req, f64::from(ms) / 1000.0)?,
+            Some(ms) if begin => t.open_at(req, f64::from(ms) / 1000.0)?,
+            Some(ms) => t.reopen_at(req, f64::from(ms) / 1000.0)?,
             None => t.open(req)?,
         };
         Ok((info, attrs))

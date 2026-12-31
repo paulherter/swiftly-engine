@@ -119,8 +119,10 @@
   "web": {
    "HomeWish.svelte": "A part of one page.",
    "VideoWish.svelte": "A part of one page.",
+   "DiscoverRows.svelte": "A part of one page.",
    "MusicWish.svelte": "A part of one page.",
    "MusicFind.svelte": "A part of one page.",
+   "Outside.svelte": "A part of one page.",
    "PhotoViewer.svelte": "A part of one page.",
    "NoticePic.svelte": "A part of the bell.",
    "EpisodeBatch.svelte": "A part of one page.",
@@ -135,7 +137,9 @@
    "RequestSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "SubtitleSearch.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "DeleteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "PluginSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "InviteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "SongSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "MusicEditSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "ChannelsMenu.svelte": "A menu of the video player.",
    "EpisodesMenu.svelte": "A menu of the video player.",
@@ -350,10 +354,11 @@
     "a list of songs"
    ],
    "purpose": "The rows of songs. A press plays from there on; the menu button and the right click open the same menu.",
-   "note": "`PagedSongs` loads a long list as it is scrolled.",
+   "note": "`PagedSongs` loads a long list as it is scrolled. `More` is the end of any list that comes in parts and asks for the next one.",
    "web": [
     "Songs",
     "PagedSongs",
+    "More",
     "Plus",
     "Waves"
    ]
@@ -446,6 +451,18 @@
    ]
   },
   {
+   "id": "trailer-tile",
+   "name": "Trailer tile",
+   "group": "tiles",
+   "needs": [
+    "a trailer on the net"
+   ],
+   "purpose": "A trailer on YouTube beside the extras. It opens in a tab of its own.",
+   "web": [
+    "TrailerTile"
+   ]
+  },
+  {
    "id": "outside-tile",
    "name": "Tile of a title that is not here",
    "group": "tiles",
@@ -454,7 +471,20 @@
    ],
    "purpose": "A title from outside the library: where its request stands, or a plus.",
    "web": [
-    "OutTile"
+    "OutTile",
+    "AskBadge"
+   ]
+  },
+  {
+   "id": "asked-card",
+   "name": "Asked title",
+   "group": "tiles",
+   "needs": [
+    "who asked for a title, for which seasons and when"
+   ],
+   "purpose": "What was asked for of one title: the seasons and where they stand, who asked and when.",
+   "web": [
+    "AskedCard"
    ]
   },
   {
@@ -505,6 +535,30 @@
     "MusicTile",
     "ArtistTile",
     "ReleaseTile"
+   ]
+  },
+  {
+   "id": "music-names",
+   "name": "Names of artists",
+   "group": "rows",
+   "needs": [
+    "who sings a song or an album"
+   ],
+   "purpose": "The people on a song or an album. Every name leads to its own page, here or outside the library.",
+   "web": [
+    "Names"
+   ]
+  },
+  {
+   "id": "music-charts",
+   "name": "Charts",
+   "group": "rows",
+   "needs": [
+    "the songs the world hears"
+   ],
+   "purpose": "The first five songs of the charts with the way to all of them. Without an answer from outside the row goes.",
+   "web": [
+    "Charts"
    ]
   },
   {
@@ -966,11 +1020,24 @@
     "the page of an album, artist or playlist"
    ],
    "purpose": "The frame of every music page with a head: cover, name, facts, the actions, the list below.",
-   "note": "`Page` holds the states, `Detail` draws the head.",
+   "note": "`Page` holds the states, `Detail` draws the head. An artist has the wide head of `ArtistDetail`.",
    "web": [
     "Page",
     "Detail",
+    "ArtistDetail",
     "About"
+   ]
+  },
+  {
+   "id": "artist-rows",
+   "name": "Rows of an artist",
+   "group": "headers",
+   "needs": [
+    "what an artist put out"
+   ],
+   "purpose": "Everything under the head of an artist, in the library or not: top songs, the newest release, albums, singles, live and similar artists.",
+   "web": [
+    "ArtistRows"
    ]
   },
   {

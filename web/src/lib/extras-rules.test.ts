@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extraKindLabel, fileRows, pictureWord, versionDetail, versionLabel, versionName } from './extras-rules';
+import { extraKindLabel, fileRows, pictureWord, sameVersion, versionDetail, versionLabel, versionName } from './extras-rules';
 import type { ExtraKind, MediaFile } from './api/types';
 
 const f = (over: Partial<MediaFile>): MediaFile => ({ id: 'f', name: 'x.mkv', size: 0, ...over });
@@ -66,4 +66,14 @@ describe('what a file is', () => {
     expect(rows[2]).toBe('E-AC-3 · 5.1');
     expect(fileRows(f({ container: 'mp4' }))).toHaveLength(1);
   });
+});
+
+it('finds the same version in the next episode', () => {
+  const v = (id: string, height: number, versionLabel?: string) => ({ id, name: `${id}.mkv`, size: 1, versionLabel, streams: [{ index: 0, kind: 'video', codec: 'hevc', isDefault: true, height }] }) as unknown as MediaFile;
+  const next = [v('b1', 1080), v('b2', 2160)];
+  expect(sameVersion(v('a2', 2160), next)?.id).toBe('b2');
+  expect(sameVersion(v('a1', 1080), next)?.id).toBe('b1');
+  expect(sameVersion(v('a3', 720), next)).toBeUndefined();
+  expect(sameVersion(v('x', 720, 'Extended'), [v('y', 1080), v('z', 1080, 'Extended')])?.id).toBe('z');
+  expect(sameVersion(v('a1', 1080), [v('c', 1080)])).toBeUndefined();
 });

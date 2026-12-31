@@ -2,7 +2,7 @@
   import { page } from '$app/state';
   import { replaceState } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Btn from '#lib/parts/Btn.svelte';
   import Sign from '#lib/parts/Sign.svelte';
   import State from '#lib/parts/State.svelte';
@@ -12,7 +12,6 @@
   import Tile from '#lib/ui/Tile.svelte';
   import People from '#lib/title/People.svelte';
   import { v1 } from '#lib/api/client';
-  import { seriesOf } from '#lib/api/series';
   import type { DiscoverCard, FoundPerson, Item, PersonFilms } from '#lib/api/types';
   import { count, queryParam } from '#lib/format';
   import { episodeCode, type SeriesRef } from '#lib/home-rules';
@@ -45,8 +44,8 @@
     const outside = requestsFlag.enabled && rights?.request ? v1.discoverSearch(text, signal).catch(() => none) : none;
     const star = r.people.find((p) => nameFits(text, p.name));
     const credits = star ? v1.person(star.id).then((p) => newestFirst(p.credits), () => []) : [];
-    // An episode names its series; a failed lookup only leaves the name out.
-    const series = await seriesOf(r.episodes).catch(() => ({}));
+    // An episode names its series.
+    const series = r.episodeSeries ?? {};
     const own: Hits = { movies: r.movies, shows: r.series, episodes: r.episodes, series, people: r.people, films: { name: '', own: [], also: [] }, cards: [], strangers: [], theirs: { name: '', list: [] } };
     part(own);
     const named = [...r.movies, ...r.series];
@@ -72,6 +71,7 @@
 
   // Typing pauses -> one lookup. The address follows the pause (replaceState: no navigation, no remount, no history entry per word).
   const live = createLiveSearch<Hits>({
+    keep: 'search',
     run: find,
     isEmpty: (d) => !here(d) && !away(d),
     onView: (v) => (view = v),
@@ -79,7 +79,11 @@
       replaceState(`${resolve('/search')}?q=${encodeURIComponent(text)}`, page.state);
     }
   });
-  $effect(() => live.input(q));
+  // Before the page is drawn: on the way back from a title the answer is part of the first picture, and the place on the page is found again.
+  $effect.pre(() => {
+    const word = q;
+    untrack(() => live.input(word));
+  });
   onDestroy(live.dispose);
 
   // StateView draws every state except results; idle shows the last words or the hint through its `empty` slot.

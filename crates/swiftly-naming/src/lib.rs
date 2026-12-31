@@ -20,7 +20,7 @@ mod video;
 
 pub use artists::{artist_key, primary_artist, split_artist_names};
 pub use ext::extension_kind;
-pub use external::{external_file, same_language};
+pub use external::{external_file, language_tag, same_language};
 pub use extras::{classify_extra, dir_is_extras, is_ignored_path};
 pub use format::{format_episode, format_movie};
 pub use ids::provider_ids_in;

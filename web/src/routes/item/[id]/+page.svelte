@@ -17,10 +17,9 @@
   import ExtraTile from '#lib/ui/ExtraTile.svelte';
   import { versionDetail, versionLabel } from '#lib/extras-rules';
   import StateView from '#lib/ui/StateView.svelte';
-  import { v1 } from '#lib/api/client';
-  import { everyPage } from '#lib/api/every-page';
-  import type { Extra, Item, Person } from '#lib/api/types';
-  import { loading, recall, remember, keepShown, type Load } from '#lib/state/load';
+  import { posterUrl, v1 } from '#lib/api/client';
+  import type { DiscoverCard, Extra, Item, Person, RequestRow } from '#lib/api/types';
+  import { forget, loading, recall, remember, keepShown, type Load } from '#lib/state/load';
   import { progress, queryParam } from '#lib/format';
   import { section } from '#lib/state/section.svelte';
   import { episodeCode } from '#lib/home-rules';
@@ -35,9 +34,15 @@
   import SeriesTabs, { type SeriesTab } from '#lib/title/SeriesTabs.svelte';
   import SeasonAway from '#lib/title/SeasonAway.svelte';
   import Asking from '#lib/title/Asking.svelte';
-  import { Elsewhere } from '#lib/title/elsewhere.svelte';
+  import { Elsewhere, type Put } from '#lib/title/elsewhere.svelte';
   import RequestSheet from '#lib/ui/RequestSheet.svelte';
-  import { isOpen, restComes, seasonMark, seasonName as outsideName, seasonPicks, seasonRow } from '#lib/requests';
+  import { hueOf, isOpen, isOpenRequest, isRead, mayAsk, requestWords, restComes, saysItself, seasonMark, seasonName as outsideName, seasonPicks, seasonRow, seasonState, stateLabel, TONES } from '#lib/requests';
+  import { tonesOf } from '#lib/image-tone';
+  import { outsideCast, outsideLine } from '#lib/outside-person';
+  import AskedBy from '#lib/title/AskedBy.svelte';
+  import { atFirst, libraryPage, outsideId, placeOf, type Known } from '#lib/title/outside';
+  import OutTile from '#lib/ui/OutTile.svelte';
+  import TrailerTile from '#lib/ui/TrailerTile.svelte';
   import type { MenuRow } from '#lib/parts/Menu.svelte';
   import { hold } from '#lib/parts/hold';
   import { openMenu } from '#lib/parts/menu';
@@ -48,21 +53,31 @@
   import { features } from '#lib/state/features.svelte';
   import { news } from '#lib/state/library-news.svelte';
   import DeleteSheet from '#lib/title/DeleteSheet.svelte';
+  import { isFor4k, type About } from '#lib/title/delete-rules';
   import { removalOf, type Removal } from '#lib/title/removal.svelte';
   import { marks } from '#lib/state/marks.svelte';
-  import { answer, taken } from '#lib/state/visit.svelte';
-  import { askBelow, below, itemPage, knownBelow, type Detail } from '#lib/title/detail';
-  import { t } from '#lib/i18n';
+  import { answer, drop, taken } from '#lib/state/visit.svelte';
+  import { nextLook } from '#lib/state/request-live';
+  import { allEpisodes, askBelow, below, goneFrom, itemPage, knownBelow, matched, missingPage, pageKey, seasonEpisodes, type Detail } from '#lib/title/detail';
+  import { lang, t } from '#lib/i18n';
 
+  // One page for every title. One that is not here (`out`, by its number in the catalogue) has everything but the files: where "Abspielen"
+  // stands it says "Anfragen", then how far the request is, and once the title has come the page goes on as its page in the library.
   // An address without a page of its own draws nothing: until the change it stays the loading page.
   const shown = (s: Load<Detail> | undefined) => (s?.kind === 'ready' && s.data.to ? undefined : s);
-  let view = $state<Load<Detail>>(recall<Detail>(`item:${page.params.id}`) ?? shown(taken(itemPage, page.params.id ?? '')) ?? loading);
+  /** What a tile or a request said of a title that is not here, until the catalogue answers. */
+  const early = (i: string): Load<Detail> | undefined => ((k) => (k ? { kind: 'ready', data: missingPage(k) } : undefined))(atFirst(i));
+  const named = $derived(queryParam(page.url, 'r'));
+  const key = $derived(pageKey(page.params.id ?? '', named));
+  let view = $state<Load<Detail>>(untrack(() => recall<Detail>(`item:${key}`) ?? shown(taken(itemPage, key)) ?? early(page.params.id ?? '') ?? loading));
   // Until the title is there the colour one comes from stays; then the page of the title says its own.
-  stands(() => (view.kind === 'loading' || view.kind === 'ready' ? undefined : plain));
+  stands(() => (view.kind === 'loading' || (view.kind === 'ready' && !view.data.none) ? undefined : plain));
   // Which user-data change is being saved.
   let saving = $state<'none' | 'favorite' | 'played'>('none');
 
   const id = $derived(page.params.id ?? '');
+  /** the page in the library of the title that has just come: what stands stays until that one is whole */
+  let came = '';
   // Administrators fix a title by hand: match again, edit, choose a picture.
   let fix = $state<'' | 'identify' | 'edit' | 'image' | 'refresh'>('');
   // Several episodes of the open season, changed together.
@@ -90,27 +105,52 @@
   let held = '';
   /** `opened`: the page has just opened and may take what was fetched ahead for it. */
   async function load(opened = false) {
-    const i = id;
-    const before = recall<Detail>(`item:${i}`);
-    view = before ?? shown(taken(itemPage, i)) ?? loading; // seen before: shown at once, refreshed behind it
-    const r = await answer(itemPage, i, !opened || !!before);
-    if (i !== id) return;
-    if (r.kind === 'ready' && r.data.to) return void goto(r.data.to, { replace: true });
+    const [i, k] = [id, key];
+    const before = recall<Detail>(`item:${k}`);
+    // Seen before: shown at once, refreshed behind it.
+    if (opened || view.kind !== 'ready') view = before ?? shown(taken(itemPage, k)) ?? (came === i && view.kind === 'ready' ? view : early(i)) ?? loading;
+    // Of a title that was not here the router has just asked again.
+    const r = await answer(itemPage, k, !opened || (!!before && !placeOf(i)));
+    if (k !== key) return;
+    if (r.kind === 'ready' && r.data.to) return void (r.data.out ? pass(r.data.to) : goto(r.data.to, { replace: true }));
     if (news.has(i)) return;
     // Seasons and episodes that are no longer there leave the other pages, too.
     if (view.kind === 'ready' && r.kind === 'ready') {
-      const there = new Set([...r.data.seasons, ...r.data.episodes].map((x) => x.id));
-      news.drop([...view.data.seasons, ...view.data.episodes].map((x) => x.id).filter((x) => !there.has(x)));
+      news.drop(goneFrom(view.data, r.data));
     }
-    remember(`item:${i}`, r);
-    view = keepShown(view, r);
+    if (r.kind !== 'ready' || !r.data.out?.bare) remember(`item:${k}`, r);
+    // What was only known from a tile is no page that could stay when nothing answers.
+    view = view.kind === 'ready' && view.data.out?.bare === 'loading' ? r : keepShown(view, r);
     if (r.kind === 'ready') fresh = i;
   }
+  let passes = 0;
+  /** The title has come: `to` is its page in the library. That one is fetched first, however long it takes, and until then nothing here changes. */
+  async function pass(to: string) {
+    const next = decodeURIComponent(/\/item\/([^/?]+)/.exec(to)?.[1] ?? '');
+    if (came === next) return;
+    came = next;
+    const [turn, k] = [++passes, key];
+    const left = () => turn !== passes || k !== key;
+    for (let n = 0; ; n++) {
+      const r = await answer(itemPage, next, true);
+      if (left()) return;
+      if (r.kind === 'ready') break;
+      // Gone again: the title goes on as one that is not here.
+      if (r.kind === 'error' && r.missing) return void (came = '');
+      await new Promise((ok) => setTimeout(ok, nextLook(n, false, 'soon') ?? 0));
+      if (left()) return;
+    }
+    forget(`item:${k}`);
+    drop(itemPage, k);
+    void goto(to, { replace: true });
+  }
+  $effect(() => () => void passes++);
   $effect(() => {
-    id;
+    void key;
+    passes++;
     versionId = '';
     fresh = held = '';
-    void load(true);
+    untrack(() => void load(true));
   });
 
   async function toggle(what: 'favorite' | 'played') {
@@ -142,24 +182,24 @@
   });
   // Asked with the page, not with its menu: what comes later waits for the next time the menu opens.
   let deletable = $state('');
-  const mayDelete = $derived(!!session.user?.isAdmin && features.deleteTitle && view.kind === 'ready' && ['movie', 'series'].includes(view.data.item.kind) ? view.data.item.id : '');
+  const mayDelete = $derived(!!session.user?.isAdmin && features.deleteTitle && view.kind === 'ready' && !view.data.out && ['movie', 'series'].includes(view.data.item.kind) ? view.data.item.id : '');
   $effect(() => {
     const of = mayDelete;
     if (of) void v1.deleteOffer(of).catch(() => false).then((yes) => (yes ? (deletable = of) : deletable === of && (deletable = '')));
   });
-  function remove(item: Item) {
-    removal = removalOf(item);
+  function remove(item: Item, about?: About) {
+    removal = removalOf(item, about);
     removing = true;
   }
   $effect(() => {
     id;
     return () => ((removal = null), (removing = false));
   });
-  let asked = 0;
+  let looked = 0;
   $effect(() => {
     const n = removal?.rev ?? 0;
-    if (n !== asked && n > 0 && !untrack(() => news.has(id))) untrack(() => void load());
-    asked = n;
+    if (n !== looked && n > 0 && !untrack(() => news.has(id))) untrack(() => void load());
+    looked = n;
   });
   // Something of this series went on another device.
   let heard = news.rev;
@@ -167,7 +207,7 @@
     if (news.rev === heard) return;
     heard = news.rev;
     untrack(() => {
-      if (view.kind === 'ready' && !news.has(id) && [...view.data.seasons, ...view.data.episodes].some((x) => news.has(x.id))) void load();
+      if (view.kind === 'ready' && !news.has(id) && [...view.data.seasons, ...view.data.episodes, ...(eps.kind === 'ready' ? eps.items : [])].some((x) => news.has(x.id))) void load();
     });
   });
   // The title itself is gone. Whoever deleted it goes back to where they came from, anybody else is told.
@@ -208,15 +248,28 @@
   $effect(() => {
     const i = id;
     void tries;
+    if (placeOf(i)) return;
+    const stays = came === i;
     // Here before: the rows stand at once as they were, and are asked for anew behind it.
     const known = knownBelow('people', i);
     const put = (p: Person[]) => {
       directors = p.filter((x) => x.kind.toLowerCase() === 'director').map((x) => x.name);
       cast = castRail(p);
     };
-    put(known ?? []);
-    castLoading = !known;
+    if (known || !stays) put(known ?? []);
+    castLoading = !known && !stays;
     below('people', i).then((p) => i === id && (put(p), (castLoading = false)), () => i === id && (castLoading = false));
+  });
+
+  // Of a title that is not here they come with it.
+  $effect(() => {
+    if (!out) return;
+    const p = outsideCast(out.d.people);
+    directors = p.filter((x) => x.kind === 'director').map((x) => x.name);
+    cast = castRail(p);
+    castLoading = out.bare === 'loading';
+    extras = [];
+    extrasLoading = false;
   });
 
   // Extras (trailers, featurettes …) of a movie or series, trailers first; a failure just leaves the row out.
@@ -224,25 +277,41 @@
   $effect(() => {
     const i = id;
     void tries;
+    if (placeOf(i)) return;
     const known = knownBelow('extras', i);
     extras = uniqueById(known ?? []);
-    extrasLoading = !known;
+    extrasLoading = !known && came !== i;
     below('extras', i).then(
       (r) => i === id && ((extras = uniqueById(r)), (extrasLoading = false)),
       () => i === id && (extrasLoading = false)
     );
   });
 
+  /** The best trailer on the net, while none lies beside the film. */
+  const trailer = $derived(view.kind === 'ready' && !extras.some((x) => x.kind === 'trailer') ? view.data.item.remoteTrailers?.[0] : undefined);
+
   // Similar titles from the server (shared genres, cast, studio, close year; only what this user may see).
   let similar = $state<Item[]>([]);
+  /** For a title that is not here what people watch who liked it, here or not. */
+  let alikeOut = $state<DiscoverCard[]>([]);
   // The page sets its state twice while it opens: only another title, or a changed one, asks again.
   const stand = $derived(view.kind === 'ready' ? `${view.data.item.id}:${view.data.item.rev}:${tries}` : '');
   $effect(() => {
     if (!stand) return;
     const it = untrack(() => (view.kind === 'ready' ? view.data.item : null));
     if (!it) return;
+    const place = placeOf(it.id);
+    if (place) {
+      const known = knownBelow('recommended', it.id);
+      similar = [];
+      alikeOut = known ?? [];
+      similarLoading = !known;
+      askBelow('recommended', it.id, () => v1.discoverRecommended(place.kind, place.tmdbId).then((l) => [...new Map(l.map((c) => [outsideId(c), c])).values()])).then((l) => it.id === id && ((alikeOut = l), (similarLoading = false)), () => it.id === id && (similarLoading = false));
+      return;
+    }
     const known = knownBelow('similar', it.id);
     similar = uniqueById(known ?? []);
+    alikeOut = [];
     similarLoading = !known;
     if (it.kind !== 'movie' && it.kind !== 'series') {
       similarLoading = false;
@@ -283,6 +352,8 @@
   type Eps = { kind: 'loading' } | { kind: 'ready'; items: Item[] } | { kind: 'failed' };
   let seasonId = $state('');
   let eps = $state<Eps>({ kind: 'loading' });
+  /** The seasons that were open on this page: they stand at once when somebody goes back to them. */
+  const seen = new Map<string, Item[]>();
   // ?ep=<episode id> (a link to an episode): open its season. The page stays at the top (a forward navigation never lands scrolled down).
   const wantEp = $derived(queryParam(page.url, 'ep'));
   let wantSeason = $state('');
@@ -305,7 +376,12 @@
     }
   });
   // The seasons that are not here stand beside them. They come from the catalogue, after the page, and never hold it up.
-  const outside = new Elsewhere(() => void load());
+  const outside = new Elsewhere(() => void load(), (itemId, season, request) => {
+    const series = view.kind === 'ready' && view.data.item.kind === 'series' && season !== undefined;
+    void pass(libraryPage(itemId, series ? season : undefined, series ? request : ''));
+  });
+  /** The title of the page is not here. */
+  const out = $derived(view.kind === 'ready' && view.data.item.id === id && !view.data.none ? view.data.out : undefined);
   /** The missing season that is open, by its number; null while one of the own is. */
   let away = $state<number | null>(null);
   // ?s=<number>: the season a request was about.
@@ -317,10 +393,21 @@
     toOpen = wantNo === '' ? null : Number(wantNo);
   });
   const ownNos = $derived(view.kind === 'ready' ? view.data.seasons.map((s) => s.seasonNumber ?? -1).join() : '');
-  const outsideId = $derived(view.kind === 'ready' && view.data.item.kind === 'series' ? (tmdbOf(view.data.item.providerIds) ?? 0) : 0);
+  // A title without a number is asked for by the request the link is about.
+  let byRequest = $state<{ of: string; tmdbId: number } | null>(null);
   $effect(() => {
-    const [of, own] = [outsideId, ownNos ? ownNos.split(',').map(Number) : []];
-    untrack(() => outside.open(of, own));
+    const [of, r] = [id, named];
+    if (r && !placeOf(of) && view.kind === 'ready' && !tmdbOf(view.data.item.providerIds)) v1.oneRequest(r).then((x) => of === id && (byRequest = { of, tmdbId: x.tmdbId }), () => {});
+  });
+  const outsideKind: 'movie' | 'tv' | '' = $derived(view.kind !== 'ready' || view.data.none || view.data.item.id !== id ? '' : view.data.item.kind === 'series' ? 'tv' : view.data.item.kind === 'movie' ? 'movie' : '');
+  const outsideNo = $derived(view.kind === 'ready' ? (tmdbOf(view.data.item.providerIds) ?? (byRequest?.of === id ? byRequest.tmdbId : 0)) : 0);
+  $effect(() => {
+    const [kind, tmdbId, own, r, known] = [outsideKind, outsideNo, ownNos ? ownNos.split(',').map(Number) : [], named, out];
+    untrack(() => {
+      if (kind && tmdbId) outside.open({ place: { kind, tmdbId }, own: placeOf(id) ? null : own, named: r, known });
+      // Between a title that has come and its page in the library what is known stays.
+      else if (id !== came || (view.kind === 'ready' && view.data.item.id === id)) outside.close();
+    });
   });
   $effect(() => () => outside.close());
   $effect(() => {
@@ -330,26 +417,48 @@
     if (own) openSeason(own.id, null);
     else if (outside.known && away !== null && !outside.missing.some((m) => m.number === away)) away = null;
     else if (toOpen !== null && outside.missing.some((m) => m.number === toOpen)) [away, toOpen] = [toOpen, null];
-    else if (away === null && !view.data.seasons.length && outside.missing.length) away = outside.missing[0].number;
+    else if (away === null && !view.data.seasons.length && outside.missing.length) {
+      // The season somebody asked for, else the first that is not here; the specials only when there is nothing else.
+      const asked = outside.requestOf()?.seasons.map((s) => s.season).filter((n) => outside.missing.some((m) => m.number === n));
+      away = asked?.length ? Math.min(...asked) : (outside.missing.find((m) => m.number > 0 && m.mark !== 'have') ?? outside.missing.find((m) => m.number > 0) ?? outside.missing[0]).number;
+    }
   });
   const openSeason = (own: string, no: number | null) => ([seasonId, away, toOpen, held] = [own || seasonId, no, null, id]);
   const ownNo = $derived(view.kind === 'ready' ? view.data.seasons.find((s) => s.id === seasonId)?.seasonNumber : undefined);
   /** Something of the series can still be asked for: a missing season, or the rest of one. */
-  const canAsk = $derived(!!outside.known && !outside.known.d.waitsForService && seasonPicks(outside.known.d).some(isOpen));
+  const canAsk = $derived(!!outside.known && !outside.known.bare && mayAsk(outside.known.rights, 'tv') && !outside.known.d.waitsForService && seasonPicks(outside.known.d).some(isOpen));
+  /** The film is here in 4K only, and its HD comes from a server of its own. */
+  const canAskHd = $derived(!!outside.known?.d.only4k && !out && mayAsk(outside.known.rights, 'movie') && !outside.known.d.waitsForService && !outside.known.d.request);
+  /** A request of a film that is here: its 4K beside its HD, or one a link is about. */
+  const besides = $derived(outsideKind === 'movie' && !out && outside.known ? ((r) => (r && (isOpenRequest(r) || isRead(r, named)) ? r : null))(outside.requestOf()) : null);
   let asking = $state(false);
+  /** The window offers every season: what was asked for opens, so its state stands where the button was. A request that is gone leaves the address, too. */
+  function asked(x: Put, was: RequestRow | null) {
+    outside.put(x, was);
+    if (!out && x.request === null && was?.id === named) void goto(libraryPage(id, wantNo === '' ? undefined : Number(wantNo)), { replace: true, reset: false });
+    const of = out && x.request && x.request.id !== was?.id ? x.request.seasons.map((s) => s.season) : [];
+    if (of.length && away !== null && !of.includes(away)) openSeason('', Math.min(...of));
+  }
   $effect(() => {
     const s = seasonId;
     if (!s) return;
-    // The series request already carried every episode: a season opens without a request.
-    const have = view.kind === 'ready' ? view.data.episodes : [];
+    // The season the series goes on in came with the page. Another one is asked for when it is opened, and again with the page.
+    const have = view.kind === 'ready' ? view.data.episodes.filter((e) => e.parentId === s) : [];
     if (have.length) {
-      eps = { kind: 'ready', items: have.filter((e) => e.parentId === s) };
+      seen.set(s, have);
+      eps = { kind: 'ready', items: have };
       return;
     }
-    untrack(() => eps.kind === 'ready' && eps.items[0]?.parentId === s) || (eps = { kind: 'loading' });
-    everyPage((cursor) => v1.items({ parentId: s, kind: 'episode', limit: 500, cursor }))
-      .then((items) => s === seasonId && (eps = { kind: 'ready', items }))
-      .catch(() => s === seasonId && (eps = { kind: 'failed' }));
+    const before = seen.get(s);
+    eps = before ? { kind: 'ready', items: before } : { kind: 'loading' };
+    seasonEpisodes(s).then(
+      (items) => {
+        if (before) news.drop(before.map((e) => e.id).filter((e) => !items.some((x) => x.id === e)));
+        seen.set(s, items);
+        if (s === seasonId) eps = { kind: 'ready', items };
+      },
+      () => s === seasonId && !before && (eps = { kind: 'failed' })
+    );
   });
 
   const seasonName = (s: Item) => (s.seasonNumber !== undefined && s.seasonNumber > 0 ? t('Staffel {n}', { n: s.seasonNumber }) : s.title || t('Extras'));
@@ -370,7 +479,7 @@
     const q = [fresh && 'start=0', goal.file && `file=${goal.file}`].filter(Boolean).join('&');
     return playHref(goal.item.id, q && `?${q}`);
   };
-  const canReport = $derived(view.kind === 'ready' && issueRights.access.create && !!tmdbOf(view.data.item.providerIds) && (view.data.item.kind === 'movie' || view.data.item.kind === 'series'));
+  const canReport = $derived(view.kind === 'ready' && !view.data.out && issueRights.access.create && !!tmdbOf(view.data.item.providerIds) && (view.data.item.kind === 'movie' || view.data.item.kind === 'series'));
 
   let playEl: HTMLElement | undefined = $state();
   function versions() {
@@ -382,16 +491,17 @@
   }
   function more(b: HTMLElement) {
     if (view.kind !== 'ready') return;
-    const { item, seasons, episodes } = view.data;
+    const { item, seasons, target } = view.data;
     const series = item.kind === 'series';
     const main = item.kind === 'movie' || series;
     const rows: (MenuRow | false | null | undefined)[] = [
       goal && goal.at > 0 && { n: 'again', label: series ? t('Folge von vorn abspielen') : t('Von vorn abspielen'), href: goalHref(true) },
       !series && item.files.length > 1 && { n: 'queue', label: t('Fassung wählen'), pick: versions },
       goal && remote.targets.length > 0 && { n: 'cast', label: t('Abspielen auf …'), pick: () => deviceMenu(b, () => goal && { id: goal.item.id, startMs: goal.at, file: goal.file }) },
-      (!series || episodes.length > 0) && { n: 'listplus', label: t('Zur Wiedergabeliste'), pick: () => addToPlaylist(series ? episodes.map((e) => e.id) : [item.id]) },
+      (!series || target) && { n: 'listplus', label: t('Zur Wiedergabeliste'), pick: () => (series ? void allEpisodes(item.id).then((l) => addToPlaylist(l.map((e) => e.id)), () => toast(t('Das hat nicht geklappt'), 'warn')) : addToPlaylist([item.id])) },
       series && seasons.length > 0 && { n: 'checkC', label: t('Folgen wählen'), pick: () => ((tab = 'eps'), (away = null), (selecting = true)) },
       series && canAsk && { n: 'plus', label: t('Weitere Staffeln'), pick: () => (asking = true) },
+      !series && canAskHd && { n: 'plus', label: t('In HD anfragen'), pick: () => (asking = true) },
       isAdmin && !series && item.files.length > 0 && { n: 'captions', label: t('Untertitel suchen'), pick: () => (findSubs = item) },
       isAdmin && main && { n: 'mag', label: t('Neu zuordnen'), pick: () => (fix = 'identify') },
       isAdmin && main && { n: 'pencil', label: t('Bearbeiten'), pick: () => (fix = 'edit') },
@@ -418,10 +528,33 @@
     if (view.kind !== 'ready') return;
     const rows = seasonRow(uniqueById(view.data.seasons), outside.missing).map((s): MenuRow => {
       if (!('number' in s)) return { label: seasonName(s), on: away === null && s.id === seasonId, pick: () => openSeason(s.id, null) };
-      const word = seasonMark(outside.known!.d, outside.requestOf(s.number), s.number);
-      return { n: s.mark === 'asked' ? undefined : 'plus', label: outsideName(s.number), dev: word, on: s.number === away, pick: () => (stopSelecting(), openSeason('', s.number)) };
+      const word = s.mark === 'have' ? t('da') : seasonMark(outside.known!.d, outside.requestOf(s.number), s.number);
+      return { n: isOpen(s) && canAsk ? 'plus' : undefined, label: outsideName(s.number), dev: word, on: s.number === away, pick: () => (stopSelecting(), openSeason('', s.number)) };
     });
     openMenu(b, { title: t('Staffel wählen'), rows });
+  }
+  // The wide picture of a title that is not here, else its poster, and the page in its hue; without any it gets a hue of its own.
+  const top = $derived(out ? (out.d.backdrop ?? out.d.card.poster ?? null) : null);
+  let wide = $state<string | null>(null);
+  let tone = $state<number | null>(null);
+  $effect(() => {
+    const p = top;
+    if (!p) return void ([wide, tone] = [null, null]);
+    void posterUrl(p, 'wide').then(async (u) => {
+      const l = u ? await tonesOf(u) : [];
+      if (p === top) [wide, tone] = [u, l[0] ?? (u ? null : hueOf(outsideNo))];
+    });
+  });
+  /** What stands beside the rating of a title that is not here: the day it comes out, and where its request is while the button says something else. */
+  function standing(k: Known, r: RequestRow | null) {
+    const season = k.d.card.kind === 'tv' ? (away ?? undefined) : undefined;
+    const state = season === undefined ? (r?.state ?? k.d.request?.state ?? null) : seasonState(k.d, r, season);
+    const st = state && !['available', 'partially_available'].includes(state) && !saysItself(state, r, !!k.rights?.manage) ? stateLabel({ state, progress: r?.progress, error: r?.error }) : null;
+    const day = k.d.card.kind === 'movie' && k.d.card.releaseDate ? new Date(`${k.d.card.releaseDate}T00:00`) : null;
+    return [
+      day && day.getTime() > Date.now() ? { n: 'cal' as const, text: t('Erscheint am {day}', { day: day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) }) } : null,
+      st ? { dot: TONES[st.tone], text: st.text } : null
+    ].filter((x) => x !== null);
   }
   async function markPicked(played: boolean) {
     const ids = picked;
@@ -449,25 +582,46 @@
   {/each}
 {/snippet}
 
-{#if view.kind === 'ready'}
+{#if view.kind === 'ready' && view.data.none}
+  <div class="mid">
+    {#if view.data.none === 'off'}<State n="requests" title={t('Anfragen sind aus')} text={t('Ein Verwalter kann sie einschalten.')} />
+    {:else}<State n="requests" title={t('Nicht auf deinem Server')} text={t('Du darfst nichts anfragen. Ein Verwalter kann es dir erlauben.')} />{/if}
+  </div>
+{:else if view.kind === 'ready'}
   {@const item = view.data.item}
+  {@const k = out ? (outside.known ?? out) : null}
+  {@const mine = k ? outside.requestOf(item.kind === 'series' ? (away ?? undefined) : undefined) : null}
   {@const ud = marks.of(item)}
   {@const series = item.kind === 'series'}
   {@const file = item.files.find((f) => f.id === versionId) ?? item.files[0]}
   {@const kind = heroPicture(item.images)}
-  {@const facts = [item.communityRating ? { n: 'star' as const, text: ratingText(item.communityRating) } : null, item.officialRating ? { text: ageText(item.officialRating) } : null].filter((x) => x !== null)}
-  <TitlePage name={item.title} meta={infoLine(item, { seasons: view.data.seasons.length })} picture={kind && { id: item.id, kind, of: item }} {facts} text={item.overview} credit={directors.length && !series ? credit : undefined} tight={!series}>
+  {@const facts = [item.communityRating ? { n: 'star' as const, text: ratingText(item.communityRating) } : null, item.officialRating ? { text: ageText(item.officialRating) } : null, ...(k ? standing(k, mine) : [])].filter((x) => x !== null)}
+  {@const said = !!mine && requestWords(mine, session.user).length > 0}
+  {@const crew = directors.length > 0 && !series}
+  {@const waits = castLoading && !series}
+  {@const meta = k ? outsideLine(k.d.card.kind, item.year, k.d, seasonPicks(k.d).filter((s) => s.number > 0).length) : infoLine(item, { seasons: view.data.seasons.length })}
+  {#snippet credit()}{#if crew}{t('Regie')} <b>{directors.join(', ')}</b>{#if said}<br />{/if}{:else if waits}&nbsp;{#if said}<br />{/if}{/if}{#if mine}<AskedBy request={mine} />{/if}{/snippet}
+  {#snippet clips()}{#each extras as x (x.id)}<ExtraTile extra={x} />{/each}{#if trailer}<TrailerTile {trailer} {item} backdrop={k ? top : null} />{/if}{/snippet}
+  {#snippet similars()}{#each uniqueById(alike) as i (i.id)}<Tile item={i} />{/each}{#each alikeOut as c (outsideId(c))}<OutTile title={c} here={c.inLibrary} request={c.request} />{/each}{/snippet}
+  <TitlePage name={item.title} {meta} picture={kind && { id: item.id, kind, of: item }} wide={k ? wide : null} tint={k ? (tone ?? (top ? null : hueOf(outsideNo))) : null} {facts} text={item.overview} credit={crew || waits || said ? credit : undefined} tight={!series}>
     {#snippet act()}
-      {#if goal}
-        <div bind:this={playEl} use:hold={versions}><Btn full n="play" href={goalHref()} done={goal.part}>{[t('Abspielen'), series ? episodeCode(goal.item) : ''].filter(Boolean).join(' ')}</Btn></div>
+      {#if k}
+        <Asking d={k.d} rights={k.rights} request={mine} season={series ? (away ?? undefined) : undefined} head bare={k.bare} rows={canAsk ? [{ n: 'plus', label: t('Weitere Staffeln'), pick: () => (asking = true) }] : []} put={asked} reload={() => (k.bare ? load() : outside.refresh())} />
       {:else}
-        <Btn full n="play" disabled title={t('Dazu gibt es keine Datei.')}>{t('Abspielen')}</Btn>
+        {#if goal}
+          <div bind:this={playEl} use:hold={versions}><Btn full n="play" href={goalHref()} done={goal.part}>{[t('Abspielen'), series ? episodeCode(goal.item) : ''].filter(Boolean).join(' ')}</Btn></div>
+        {:else}
+          <Btn full n="play" disabled title={t('Dazu gibt es keine Datei.')}>{t('Abspielen')}</Btn>
+        {/if}
+        <div class="s-cols">
+          <button type="button" class="s-col-btn s-press" aria-pressed={!!ud?.isFavorite} aria-busy={saving === 'favorite'} onclick={() => toggle('favorite')}><Sign n={ud?.isFavorite ? 'bookmarkF' : 'bookmarkO'} /><span>{ud?.isFavorite ? t('Gemerkt') : t('Merken')}</span></button>
+          <button type="button" class="s-col-btn s-press" aria-pressed={!!ud?.played} aria-busy={saving === 'played'} onclick={() => toggle('played')}><Sign n={ud?.played ? 'checkF' : 'check'} /><span>{t('Gesehen')}</span></button>
+          <button type="button" class="s-col-btn s-press" aria-haspopup="menu" onclick={(e) => more(e.currentTarget)}><Sign n="dots" /><span>{t('Mehr')}</span></button>
+        </div>
+        {#if besides && outside.known}
+          <Asking d={outside.known.d} rights={outside.known.rights} request={besides} wipe={mayDelete && deletable === item.id ? () => remove(item, { is4k: isFor4k(besides) }) : undefined} put={asked} reload={() => outside.refresh()} />
+        {/if}
       {/if}
-      <div class="s-cols">
-        <button type="button" class="s-col-btn s-press" aria-pressed={!!ud?.isFavorite} aria-busy={saving === 'favorite'} onclick={() => toggle('favorite')}><Sign n={ud?.isFavorite ? 'bookmarkF' : 'bookmarkO'} /><span>{ud?.isFavorite ? t('Gemerkt') : t('Merken')}</span></button>
-        <button type="button" class="s-col-btn s-press" aria-pressed={!!ud?.played} aria-busy={saving === 'played'} onclick={() => toggle('played')}><Sign n={ud?.played ? 'checkF' : 'check'} /><span>{t('Gesehen')}</span></button>
-        <button type="button" class="s-col-btn s-press" aria-haspopup="menu" onclick={(e) => more(e.currentTarget)}><Sign n="dots" /><span>{t('Mehr')}</span></button>
-      </div>
     {/snippet}
 
     {#if series}
@@ -476,21 +630,20 @@
       {#snippet act(season: number)}
         {@const k = outside.known}
         {#if k}
-          <Asking d={k.d} rights={k.rights} request={outside.requestOf(season)} {season} put={(x, was) => outside.put(x, was)} reload={() => outside.refresh()} />
+          <Asking d={k.d} rights={k.rights} request={outside.requestOf(season)} {season} wipe={mayDelete && deletable === item.id ? () => remove(item, { season, is4k: isFor4k(outside.requestOf(season)) }) : undefined} put={asked} reload={() => outside.refresh()} />
         {/if}
       {/snippet}
       {#snippet likes()}
         {@render collections()}
-        <div class="pgrid">{#each uniqueById(alike) as i (i.id)}<Tile item={i} />{/each}</div>
+        <div class="pgrid">{@render similars()}</div>
       {/snippet}
-      {#snippet clips()}{#each extras as x (x.id)}<ExtraTile extra={x} />{/each}{/snippet}
       {#snippet episodes()}
         {#if away !== null}
           {@const season = away}
           {#snippet deed()}{@render act(season)}{/snippet}
-          <SeasonAway tmdbId={outsideId} {season} act={deed} />
+          <SeasonAway tmdbId={outsideNo} {season} act={k ? undefined : deed} />
         {:else}
-          {#if outside.known && ownNo !== undefined && restComes(outside.known.d, outside.requestOf(ownNo), ownNo)}<div class="act">{@render act(ownNo)}</div>{/if}
+          {#if outside.known && ownNo !== undefined && restComes(outside.known.d, outside.requestOf(ownNo), ownNo, named)}<div class="act">{@render act(ownNo)}</div>{/if}
           {#if eps.kind === 'loading'}
             <div class="wait" aria-busy="true">{#each [0, 1, 2, 3] as n (n)}<span class="s-sk s-c epsk"></span>{/each}</div>
           {:else if eps.kind === 'failed'}
@@ -516,13 +669,14 @@
           {/if}
         {/if}
       {/snippet}
-      <SeriesTabs label={item.title} season={away !== null ? outsideName(away) : current ? seasonName(current) : seasons.length ? t('Folgen') : ''} seasons={manySeasons ? seasonMenu : undefined} {cast} {castLoading} {tab} change={(v) => ((tab = v), stopSelecting())} eps={episodes} similar={alike.length || sets.length ? likes : undefined} extras={extras.length ? clips : undefined} />
+      <SeriesTabs label={item.title} season={away !== null ? outsideName(away) : current ? seasonName(current) : seasons.length ? t('Folgen') : ''} seasons={manySeasons ? seasonMenu : undefined} {cast} {castLoading} {tab} change={(v) => ((tab = v), stopSelecting())} eps={episodes} similar={alike.length || alikeOut.length || sets.length ? likes : undefined} extras={extras.length || trailer ? clips : undefined} />
     {:else}
       {#if castLoading}{@render railSkeleton('folks')}{:else if cast.length}<Rail title={t('Besetzung')} shape="folks"><People people={cast} /></Rail>{/if}
-      {#if extrasLoading}{@render railSkeleton('extra')}{:else if extras.length}<Rail title={t('Extras')} shape="extra">{#each extras as x (x.id)}<ExtraTile extra={x} />{/each}</Rail>{/if}
+      {#if extrasLoading}{@render railSkeleton('extra')}{:else if extras.length || trailer}<Rail title={t('Extras')} shape="extra">{@render clips()}</Rail>{/if}
       {#if relatedLoading}{@render railSkeleton('poster')}{:else}{@render collections()}{/if}
-      {#if similarLoading}{@render railSkeleton('poster')}{:else if alike.length}<Rail title={t('Ähnliche Titel')}>{#each uniqueById(alike) as i (i.id)}<Tile item={i} />{/each}</Rail>{/if}
-      {#if file}<FileRows {file} />{/if}
+      {#if similarLoading}{@render railSkeleton('poster')}{:else if alike.length || alikeOut.length}<Rail title={t('Ähnliche Titel')}>{@render similars()}</Rail>{/if}
+      <!-- Last, once nothing above can push it down any more. -->
+      {#if file && !castLoading && !extrasLoading && !relatedLoading && !similarLoading}<FileRows {file} />{/if}
     {/if}
   </TitlePage>
 {:else}
@@ -535,14 +689,13 @@
     {/snippet}
   </StateView>
 {/if}
-{#snippet credit()}{t('Regie')} <b>{directors.join(', ')}</b>{/snippet}
 
 {#if batch && view.kind === 'ready'}
   <EpisodeBatch parentId={view.data.item.kind === 'series' ? seasonId : view.data.item.id} ids={picked} close={() => (batch = false)} saved={() => (toast(t('Gesichert')), stopSelecting(), void load())} />
 {/if}
-{#if fix && view.kind === 'ready'}<FixTitle mode={fix} item={view.data.item} close={() => (fix = '')} changed={() => void load()} />{/if}
+{#if fix && view.kind === 'ready'}<FixTitle mode={fix} item={fix === 'identify' ? matched(view.data.item, versionId) : view.data.item} close={() => (fix = '')} changed={() => void load()} />{/if}
 {#if removal && removing}<DeleteSheet {removal} close={() => (removing = false)} />{/if}
-{#if asking && outside.known}<RequestSheet card={outside.known.d.card} detail={outside.known.d} first={[away ?? ownNo ?? 0]} done={(r) => (outside.put({ request: r }, null), toast(t('Angefragt')), void outside.refresh())} late={() => void outside.refresh()} close={() => (asking = false)} />{/if}
+{#if asking && outside.known}<RequestSheet card={outside.known.d.card} detail={outside.known.d} first={[away ?? ownNo ?? 0]} done={(r) => (asked({ request: r }, null), toast(t('Angefragt')), void outside.refresh())} late={() => void outside.refresh()} close={() => (asking = false)} />{/if}
 {#if findSubs}
   {@const it = findSubs}
   <SubtitleSearch itemId={it.id} title={it.title} mediaSourceId={versionId || it.files[0]?.id} close={() => (findSubs = null)} saved={(m) => toast(m)} />
@@ -559,6 +712,12 @@
 {/if}
 
 <style>
+  .mid {
+    display: grid;
+    min-height: 100dvh;
+    place-content: center;
+  }
+
   .act {
     display: grid;
     gap: var(--p-16);

@@ -2,6 +2,7 @@
 import { uiEn } from './ui';
 import { placeEn } from './place';
 import { placeNetEn } from './place-net';
+import { pluginsEn } from './plugins';
 import { adminEn } from './admin';
 import { setupEn } from './setup';
 import { admin2En } from './admin2';
@@ -66,6 +67,7 @@ export const en: Record<string, string> = {
   ...placeEn,
   ...requestsEn,
   ...placeNetEn,
+  ...pluginsEn,
   'Swiftly, Start': 'Swiftly, Home',
   Bereiche: 'Sections',
   Start: 'Home',

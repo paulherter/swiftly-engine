@@ -112,6 +112,13 @@ pub fn set_full_scan_gate(gate: engine_scan::FullScanGate) {
     *FULL_SCAN_GATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(gate);
 }
 
+static USED_SINCE: std::sync::Mutex<Option<engine_scan::UsedSince>> = std::sync::Mutex::new(None);
+
+/// Scanners built from now on leave shares alone by day while `used` says that nobody is there.
+pub fn set_used_since(used: engine_scan::UsedSince) {
+    *USED_SINCE.lock().unwrap_or_else(|p| p.into_inner()) = Some(used);
+}
+
 static HEAVY_GATE: std::sync::Mutex<Option<HeavyFlag>> = std::sync::Mutex::new(None);
 
 /// True while a video re-encode runs.
@@ -217,6 +224,11 @@ pub fn default_scanner() -> ScannerFactory {
             .clone()
         {
             Some(g) => scanner.with_full_scan_gate(g),
+            None => scanner,
+        };
+        let used = USED_SINCE.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let scanner = match used {
+            Some(u) => scanner.with_used_since(u),
             None => scanner,
         };
         Arc::new(RealScanner(Arc::new(scanner)))

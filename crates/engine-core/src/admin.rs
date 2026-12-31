@@ -87,9 +87,14 @@ impl Core {
         self.audit(s, "tmdb key", &what);
     }
 
+    /// A plugin came, went or changed: who did it, and what.
+    pub fn note_plugin(&self, s: &Session, what: &str) {
+        self.audit(s, "plugin", &what);
+    }
+
     /// Writes one log line for a change an administrator made (a setting, a person): who, from
     /// which device, and what. Without it a switch that flipped cannot be traced to anyone.
-    pub(crate) fn audit(&self, s: &Session, area: &str, change: &dyn std::fmt::Debug) {
+    pub fn audit(&self, s: &Session, area: &str, change: &dyn std::fmt::Debug) {
         tracing::info!(
             user = %s.user.name,
             device = %s.device.name,

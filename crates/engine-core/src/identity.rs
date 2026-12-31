@@ -60,8 +60,8 @@ const PERSON_KINDS: [&str; 5] = ["actor", "guest", "director", "writer", "produc
 
 const MAX_TITLE: usize = 300;
 const MAX_OVERVIEW: usize = 20_000;
-const MAX_GENRES: usize = 40;
-const MAX_GENRE: usize = 100;
+pub(crate) const MAX_GENRES: usize = 40;
+pub(crate) const MAX_GENRE: usize = 100;
 
 fn clean_list(field: &str, list: &[String], max: usize, each: usize) -> Result<Vec<String>> {
     if list.len() > max {
@@ -77,7 +77,7 @@ fn clean_list(field: &str, list: &[String], max: usize, each: usize) -> Result<V
     Ok(out)
 }
 
-fn clean(field: &str, v: &str, max: usize, may_be_empty: bool) -> Result<String> {
+pub(crate) fn clean(field: &str, v: &str, max: usize, may_be_empty: bool) -> Result<String> {
     let t = v.trim();
     if t.is_empty() && !may_be_empty {
         return Err(EngineError::invalid(field, "must not be empty"));
@@ -793,7 +793,14 @@ impl Core {
             });
         }
         let ids = seen;
-        let out = meta.edit_music_batch(steps, self.now())?;
+        let mut out = meta.edit_music_batch(steps, self.now())?;
+        // Added by name, also where a plugin had put it already.
+        let added = edit.tags.as_ref().map_or(&[][..], |t| &t.add);
+        for (id, w) in ids.iter().zip(&mut out) {
+            if !added.is_empty() && meta.claim_tags(*id, added)? && !w.iter().any(|f| f == "tags") {
+                w.push("tags".to_owned());
+            }
+        }
         for (id, w) in ids.iter().zip(&out) {
             if !w.is_empty() {
                 self.save_nfo_after_edit(*id);

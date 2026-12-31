@@ -3,13 +3,15 @@
 //! another device of the same person picks it up. Tracks that were deleted, marked missing or
 //! became hidden (parental rules, library access) drop out when the queue is read.
 
+use std::collections::HashSet;
+
 use engine_domain::{EngineError, Id, ItemKind, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{Core, Session};
 
-/// Most tracks one queue holds.
-pub const QUEUE_MAX: usize = 2000;
+/// Most tracks one queue holds: a whole playlist fits.
+pub const QUEUE_MAX: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,10 +43,17 @@ fn key(s: &Session) -> String {
 }
 
 impl Core {
-    /// A visible, present track, or `None`.
-    fn queue_track_ok(&self, s: &Session, id: Id) -> bool {
-        self.visible_row(s, id)
-            .is_ok_and(|r| r.kind == ItemKind::Track && r.missing_since.is_none())
+    /// Which of these are tracks the person can see and that are there: a few reads, however long the queue is.
+    fn queue_tracks(&self, s: &Session, ids: &[Id]) -> Result<HashSet<Id>> {
+        let mut out = HashSet::with_capacity(ids.len());
+        for some in ids.chunks(1000) {
+            let rows = self.r().items.by_ids(some)?;
+            let ok = rows
+                .iter()
+                .filter(|(_, r)| r.kind == ItemKind::Track && self.visible(s, r));
+            out.extend(ok.map(|(id, _)| *id));
+        }
+        Ok(out)
     }
 
     /// The person's queue; tracks they can no longer see are dropped and the index follows.
@@ -53,11 +62,8 @@ impl Core {
             return Ok(MusicQueue::default());
         };
         let mut q: MusicQueue = serde_json::from_value(v).unwrap_or_default();
-        let ok: Vec<bool> = q
-            .track_ids
-            .iter()
-            .map(|id| self.queue_track_ok(s, *id))
-            .collect();
+        let there = self.queue_tracks(s, &q.track_ids)?;
+        let ok: Vec<bool> = q.track_ids.iter().map(|id| there.contains(id)).collect();
         if ok.iter().all(|k| *k) {
             q.index = q.index.min(q.track_ids.len().saturating_sub(1));
             return Ok(q);
@@ -89,7 +95,7 @@ impl Core {
     /// hidden item); at most [`QUEUE_MAX`] tracks. The index is clamped into the list.
     pub fn set_music_queue(&self, s: &Session, q: MusicQueue) -> Result<MusicQueue> {
         let _g = self.queue_lock();
-        self.store_music_queue(s, q)
+        self.store_music_queue(s, q, &HashSet::new())
     }
 
     /// Reads the queue, changes it and writes it back in one turn, so changes from two devices at
@@ -101,8 +107,10 @@ impl Core {
     ) -> Result<MusicQueue> {
         let _g = self.queue_lock();
         let mut q = self.music_queue(s)?;
+        // The read has looked at these already.
+        let seen: HashSet<Id> = q.track_ids.iter().copied().collect();
         edit(&mut q)?;
-        self.store_music_queue(s, q)
+        self.store_music_queue(s, q, &seen)
     }
 
     fn queue_lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -112,8 +120,13 @@ impl Core {
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Under `queue_lock`.
-    fn store_music_queue(&self, s: &Session, mut q: MusicQueue) -> Result<MusicQueue> {
+    /// Under `queue_lock`. `seen`: tracks known to be there for this person.
+    fn store_music_queue(
+        &self,
+        s: &Session,
+        mut q: MusicQueue,
+        seen: &HashSet<Id>,
+    ) -> Result<MusicQueue> {
         self.require_playback(s)?;
         if q.track_ids.len() > QUEUE_MAX {
             return Err(EngineError::invalid("trackIds", "too many tracks"));
@@ -121,10 +134,15 @@ impl Core {
         if q.position_ms < 0 {
             return Err(EngineError::invalid("positionMs", "must not be negative"));
         }
-        for id in &q.track_ids {
-            if !self.queue_track_ok(s, *id) {
-                return Err(EngineError::NotFound);
-            }
+        let new: Vec<Id> = q
+            .track_ids
+            .iter()
+            .filter(|id| !seen.contains(id))
+            .copied()
+            .collect();
+        let there = self.queue_tracks(s, &new)?;
+        if new.iter().any(|id| !there.contains(id)) {
+            return Err(EngineError::NotFound);
         }
         q.index = if q.track_ids.is_empty() {
             0

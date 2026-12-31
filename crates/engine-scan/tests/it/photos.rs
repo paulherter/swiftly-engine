@@ -205,3 +205,20 @@ fn a_rotated_photo_reports_its_upright_size() {
     let imgs = ImageRepo::list(&r.repos, ImageOwner::Item, p.id).unwrap();
     assert_eq!((imgs[0].width, imgs[0].height), (Some(300), Some(400)));
 }
+
+#[test]
+fn a_renamed_photo_keeps_a_picture_that_is_there() {
+    let r = rig();
+    let t = Tmp::new("photo-rename");
+    let old = t.file("Urlaub/a.jpg", &jpeg(400, 300, "2021:06:05 14:30:00"));
+    let lib = library(&r, LibraryKind::Photos, &[&t.0]);
+    r.scanner.scan_library(lib.id).unwrap();
+    let id = items(&r, ItemKind::Photo)[0].id;
+    let new = t.0.join("Urlaub/b.jpg");
+    std::fs::rename(&old, &new).unwrap();
+    r.scanner.scan_library(lib.id).unwrap();
+    assert_eq!(items(&r, ItemKind::Photo)[0].id, id);
+    let imgs = ImageRepo::list(&r.repos, ImageOwner::Item, id).unwrap();
+    assert_eq!(imgs.len(), 1);
+    assert_eq!(imgs[0].path, new.to_string_lossy());
+}

@@ -251,6 +251,9 @@ pub async fn setup(
     let (ip, local) = (peer.key, peer.local);
     let ok = blocking(&st.core, move |c| {
         let user = c.create_first_admin(&name, pass.expose())?;
+        // The wizard stays open for this admin until `POST /setup/complete` (a reload resumes), also when the sign-in below
+        // fails or its answer gets lost.
+        let _ = c.set_setup_pending(true);
         c.login(LoginRequest {
             username: user.name,
             password: Some(pass),
@@ -260,8 +263,6 @@ pub async fn setup(
         })
     })
     .await?;
-    // The wizard stays open for this admin until `POST /setup/complete` (a reload resumes).
-    let _ = blocking(&st.core, |c| c.set_setup_pending(true)).await;
     // The token file has done its job.
     if let Some(f) = &st.setup_token_file {
         let _ = tokio::fs::remove_file(f.as_ref()).await;
@@ -353,7 +354,8 @@ fn wanted_order(p: &ItemsParams) -> Result<Vec<(SortField, SortOrder)>, ApiError
         }
         // On the watchlist the newest is what was put there last.
         Some("latest") if p.favorite == Some(true) => SortField::DateFavorited,
-        Some("latest") => SortField::DateCreated,
+        // A series stands where its newest episode puts it.
+        Some("latest") => SortField::DateLastContentAdded,
         Some("rating") => SortField::CommunityRating,
         Some("year") => SortField::Year,
         Some(_) => return Err(invalid("sort must be name, latest, rating or year")),
@@ -642,6 +644,39 @@ pub async fn item_similar(
     }))
 }
 
+/// Where a series goes on for this person, or what follows the episode that is playing. One rule for
+/// every page and app (`engine-core/src/next.rs`).
+pub async fn item_next(
+    State(st): State<V1State>,
+    a: Authed,
+    V1Path(id): V1Path<Id>,
+) -> Result<Json<w::NextEpisode>, ApiError> {
+    let s = a.session;
+    let next = blocking(&st.core, move |c| {
+        if c.item_row(&s, id)?.kind != ItemKind::Series {
+            return Ok(w::NextEpisode {
+                episode: c.episode_next(&s, id)?.as_ref().map(map::item_view),
+                mode: None,
+                season: Vec::new(),
+            });
+        }
+        let next = c.series_next(&s, id)?;
+        Ok(w::NextEpisode {
+            episode: next.as_ref().map(|n| map::item_view(&n.episode)),
+            mode: next.as_ref().map(|n| match n.mode {
+                engine_core::NextMode::Start => w::NextMode::Start,
+                engine_core::NextMode::Resume => w::NextMode::Resume,
+                engine_core::NextMode::Next => w::NextMode::Next,
+            }),
+            season: next
+                .map(|n| n.season.iter().map(map::item_view).collect())
+                .unwrap_or_default(),
+        })
+    })
+    .await?;
+    Ok(Json(next))
+}
+
 /// Trailers, featurettes and other extras of a movie or series, trailers first.
 pub async fn item_extras(
     State(st): State<V1State>,
@@ -829,24 +864,7 @@ pub async fn home(
         blocking(&st.core, move |c| c.home(&s, limit))
     );
     let h = h?;
-    let known: std::collections::HashMap<Id, &engine_core::ItemView> =
-        h.series.iter().map(|v| (v.row.id, v)).collect();
-    let series = h
-        .continue_watching
-        .iter()
-        .chain(&h.next_up)
-        .filter(|v| v.row.kind == ItemKind::Episode)
-        .filter_map(|v| {
-            let of = known.get(&v.series.as_ref()?.0)?;
-            let of = w::HomeSeries {
-                id: of.row.id,
-                title: of.row.title.clone(),
-                rev: of.row.rev,
-                images: map::image_refs(&of.images),
-            };
-            Some((v.row.id.to_string(), of))
-        })
-        .collect();
+    let series = map::series_of_episodes(h.continue_watching.iter().chain(&h.next_up), &h.series);
     let items = |v: &[engine_core::ItemView]| v.iter().map(map::item_view).collect::<Vec<_>>();
     Ok(Json(w::Home {
         continue_watching: items(&h.continue_watching),

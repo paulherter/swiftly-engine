@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { admin, type NoticeRelay } from '#lib/api/admin';
   import { v1 } from '#lib/api/client';
+  import { pluginsApi } from '#lib/api/plugins';
   import { t } from '#lib/i18n';
   import { ask } from '#lib/parts/ask';
   import Cell from '#lib/parts/Cell.svelte';
@@ -12,21 +13,22 @@
   import { features } from '#lib/state/features.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
 
-  type Data = { proxy: boolean; relay: NoticeRelay | null; hooks: number; keys: number; inbound: number; apps: boolean | null };
+  type Data = { proxy: boolean; relay: NoticeRelay | null; hooks: number; plugins: number | null; keys: number; inbound: number; apps: boolean | null };
   let view = $state<Load<Data>>(loading);
   async function load() {
     view = loading;
     view = await settle(async () => {
-      const [server, relay, hooks, keys, inbound, apps] = await Promise.all([
+      const [server, relay, hooks, plugins, keys, inbound, apps] = await Promise.all([
         admin.server(),
         // Without the notices the way to the phones is not there either.
         admin.noticeRelay().then((r) => (typeof r.enabled === 'boolean' ? r : null), () => null),
         admin.notifications().then((r) => r.targets.length),
+        pluginsApi.list().then((l) => l.length, () => null),
         admin.apiKeys().then((k) => k.length),
         features.on('hooks') ? admin.inboundHooks().then((h) => h.length, () => 0) : 0,
         v1.appsPassword().then((r) => r.enabled, () => null)
       ]);
-      return { proxy: server.proxy.seen, relay, hooks, keys, inbound, apps };
+      return { proxy: server.proxy.seen, relay, hooks, plugins, keys, inbound, apps };
     });
   }
   onMount(() => void load());
@@ -68,6 +70,7 @@
     <Cells title={t('Andere Programme')}>
       <Cell n="link" title={t('Webhooks')} value={many(d.hooks)} end="go" href={href('connections/webhooks')} />
       {#if features.on('hooks')}<Cell n="playlist" title={t('Eingehende Webhooks')} value={many(d.inbound)} end="go" href={href('connections/inbound')} />{/if}
+      {#if d.plugins !== null}<Cell n="box" title={t('Plugins')} value={many(d.plugins)} end="go" href={href('connections/plugins')} />{/if}
       <Cell n="key" title={t('Schlüssel')} value={many(d.keys)} end="go" href={href('connections/keys')} />
     </Cells>
     {#if d.apps !== null}{@const on = d.apps}

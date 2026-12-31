@@ -47,6 +47,20 @@ pub enum ArrError {
 }
 
 impl ArrError {
+    /// The service may have done what it was asked for: only its answer is missing or unusable.
+    pub fn may_be_done(&self) -> bool {
+        match self {
+            ArrError::Network(_) | ArrError::Parse | ArrError::Unfinished(_) => true,
+            ArrError::Http(code, _) => *code >= 500 || *code == 408,
+            ArrError::Unauthorized
+            | ArrError::NotFound
+            | ArrError::Redirected
+            | ArrError::Invalid(_)
+            | ArrError::Unsupported
+            | ArrError::Gone => false,
+        }
+    }
+
     /// The sentence an admin sees in the settings (German, no transport details).
     pub fn user_text(&self) -> String {
         match self {
@@ -501,6 +515,25 @@ impl<T: HttpTransport> ArrHttp<T> {
             }
         }
         u
+    }
+
+    /// The bytes of a file below the API. `None`: there is no such file.
+    pub(crate) async fn file(&self, path: &str) -> Result<Option<Vec<u8>>, ArrError> {
+        let mut req = HttpRequest::new(Method::Get, self.url(path, &[]));
+        req.set_header("X-Api-Key", &self.key);
+        req.set_header("Accept", "image/*");
+        let resp = self
+            .t
+            .send(req)
+            .await
+            .map_err(|e| ArrError::Network(format!("{e:?}").chars().take(120).collect()))?;
+        match resp.status {
+            200 => Ok(Some(resp.body)),
+            404 => Ok(None),
+            300..=399 => Err(ArrError::Redirected),
+            401 | 403 => Err(ArrError::Unauthorized),
+            s => Err(ArrError::Http(s, String::new())),
+        }
     }
 
     pub(crate) async fn call(

@@ -54,12 +54,12 @@ pub(crate) fn is_read(c: &Connection, l: &Library) -> Result<bool> {
 }
 
 /// A scan that found nothing to parse says 0 of 0 until its files are probed, which is after those
-/// of all other libraries. That is "read" only when an earlier scan came to its end, no folder is
-/// new, gone or to be read again (fingerprint 0), and the tags of every song were read. In doubt no.
+/// of all other libraries. That is "read" when every folder is noted: a scan notes one only after all
+/// titles are stored. None may be new, gone or to be read again (fingerprint 0). Where no scan came to
+/// its end yet, each folder must also have as many below it as the scan counted. In doubt no.
+/// A song whose tags could not be read is no reason to wait: they were tried before its title was
+/// stored, and probing never changes a title.
 fn was_read(c: &Connection, l: &Library) -> Result<bool> {
-    if l.last_scan_at.is_none() {
-        return Ok(false);
-    }
     for r in &l.roots {
         if !root_seen(c, l, r)? {
             return Ok(false);
@@ -69,10 +69,11 @@ fn was_read(c: &Connection, l: &Library) -> Result<bool> {
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM dir WHERE library_id = ?1 AND fingerprint = 0 \
              AND missing_since IS NULL) \
-             OR EXISTS(SELECT 1 FROM dir d JOIN file f ON f.dir_id = d.id WHERE d.library_id = ?1 \
-             AND f.kind = 'audio' AND f.item_id IS NOT NULL AND f.probe_tier = 0 \
-             AND f.missing_since IS NULL AND f.unreadable_since IS NULL)",
-            [engine_db::sql::idb(&l.id)],
+             OR (?2 AND EXISTS(SELECT 1 FROM dir d LEFT JOIN \
+             (SELECT parent_id, COUNT(*) AS n FROM dir WHERE library_id = ?1 GROUP BY parent_id) s \
+             ON s.parent_id = d.id WHERE d.library_id = ?1 AND d.missing_since IS NULL \
+             AND d.num_subdirs > COALESCE(s.n, 0)))",
+            rusqlite::params![engine_db::sql::idb(&l.id), l.last_scan_at.is_none()],
             |r| r.get(0),
         )
         .map_err(map_sql)?;

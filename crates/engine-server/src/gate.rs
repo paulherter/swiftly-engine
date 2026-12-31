@@ -1,8 +1,14 @@
 //! When heavy background work may run. Trickplay and segment jobs start only inside the night
-//! window (default 23:00-07:00 local time, `SWIFTLY_JOBS_WINDOW="HH:MM-HH:MM"` changes it).
+//! window (default 23:00-07:00 local time; Settings > System > Tasks changes it, and
+//! `SWIFTLY_JOBS_WINDOW="HH:MM-HH:MM"` goes before that).
 //! Outside it only a NEW title (first seen after the first full scan finished) is processed,
-//! one at a time. While anyone plays, everything pauses, a running ffmpeg included; it carries
-//! on once playback has been quiet for two minutes. A machine that other programs keep busy (a media
+//! one at a time. While anyone plays, everything pauses, a running ffmpeg included (only the intros
+//! of the season that plays are searched on, slowly, see [`Gate::beside_playback`]); it carries
+//! on once playback has been quiet for two minutes. Intros and credits of new episodes have a worker
+//! of their own that does not wait for the night, for a small number of titles a day; it takes turns with
+//! the other work, so that neither waits for days. New
+//! titles have one too: a night job that the end of the window stopped halfway stays as it is until
+//! the evening and is in nobody's way. A machine that other programs keep busy (a media
 //! server next to this one) is left alone the same way until its load falls, except for "run now".
 
 use std::collections::VecDeque;
@@ -27,11 +33,19 @@ const DUTY_CYCLE_MS: i64 = 20_000;
 pub const RUN_NOW_MS: i64 = 60 * 60 * 1000;
 /// The list of new titles that wait for a free moment never grows beyond this.
 const NEW_MAX: usize = 10_000;
+/// So many films and episodes are searched for intros by day, outside the window: two seasons and
+/// more. A library of which more than that came on one day is a new one and waits for the night.
+pub const DAY_MAX: usize = 60;
+/// While the intro worker and another one both have work, they take turns of this length.
+const TURN_MS: i64 = 10 * 60_000;
 /// German status lines of the health page (the English code never shows them).
 pub const LINE_WAITING: &str = "Hintergrundarbeit wartet auf das Nachtfenster";
 pub const LINE_PAUSED: &str = "pausiert, weil gerade abgespielt wird";
 pub const LINE_BUSY: &str = "wartet, weil der Rechner gerade viel zu tun hat";
 pub const LINE_RUNNING: &str = "Hintergrundarbeit läuft im Nachtfenster";
+
+/// The setting that holds the window, as `HH:MM-HH:MM`.
+pub const WINDOW_KEY: &str = "tasks.window";
 
 /// A daily window in minutes since local midnight; it may cross midnight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +72,25 @@ impl Window {
             let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
             (h < 24 && m < 60).then_some(h * 60 + m)
         };
-        let (start, end) = (t(a)?, t(b)?);
+        Window::new(t(a)?, t(b)?)
+    }
+
+    /// Minutes since midnight. 24:00 is 00:00; start and end must differ.
+    pub fn new(start: u32, end: u32) -> Option<Window> {
+        let day = |m: u32| (m <= 1440).then_some(m % 1440);
+        let (start, end) = (day(start)?, day(end)?);
         (start != end).then_some(Window { start, end })
+    }
+
+    /// Start and end in minutes since midnight.
+    pub fn minutes(&self) -> (u32, u32) {
+        (self.start, self.end)
+    }
+
+    /// `HH:MM-HH:MM`, what [`Window::parse`] reads.
+    pub fn text(&self) -> String {
+        let f = |m: u32| format!("{:02}:{:02}", m / 60, m % 60);
+        format!("{}-{}", f(self.start), f(self.end))
     }
 
     /// The window from the environment value; an invalid one falls back with a warning.
@@ -191,6 +222,42 @@ const OWN_LOAD: f64 = 1.0;
 /// disk count too): the work goes on until the load has been low once.
 const BUSY_MAX_MS: i64 = 2 * 3600 * 1000;
 
+/// Beside somebody who plays a file as it is, the intros of that season may be searched, while no
+/// more cores than this wait for a disk and the load per core stays below that: `(load, wait)` to
+/// begin with and to go on. The second pair is where [`share_for`] sees other work on the machine.
+/// A server that waits for a full disk shows in the wait, one without a free core in the load.
+const BESIDE_FROM: (f64, f64) = (0.5, 0.3);
+const BESIDE_UNTIL: (f64, f64) = (0.75, 0.6);
+/// It has to be like that for this long: a play start and a new conversion have the machine alone.
+const BESIDE_AFTER_MS: i64 = 60_000;
+/// Share of the usual reading speed for it, in percent: 7.7 MB/s, which is one more person who
+/// watches a 4K film. The full speed takes a third of an N100
+/// ([`engine_ffmpeg::proc::BACKGROUND_READ_RATE`]), so this is about a twenty-fifth of it.
+const BESIDE_SHARE: u32 = 12;
+
+/// What one of the worker threads is there for. Each follows a pause flag of its own, so none
+/// waits for a job that another one has to leave lying halfway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The queue of the whole library, in the night window.
+    Night,
+    /// New titles, by day.
+    Day,
+    /// The intros and credits of what just came.
+    Intros,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::Night, Role::Day, Role::Intros];
+}
+
+/// Whose turn it is while the intro worker and another one both have work.
+#[derive(Default)]
+struct Turn {
+    intros: bool,
+    since: i64,
+}
+
 /// What the worker may start right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permit {
@@ -239,7 +306,9 @@ struct Asked {
 }
 
 pub struct Gate {
-    window: Window,
+    window: Mutex<Window>,
+    /// The window comes from the environment: the setting does not change it.
+    window_fixed: AtomicBool,
     clock: Arc<dyn Clock>,
     offset: Offset,
     playing: OnceLock<Box<dyn Fn(i64) -> bool + Send + Sync>>,
@@ -249,6 +318,12 @@ pub struct Gate {
     disk_wait: Mutex<f64>,
     /// Share of the usual reading speed for background work, in percent.
     read_share: AtomicU32,
+    /// A film is converted right now.
+    converting: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// Unix ms since when there is room beside the person who plays (0 = there is none).
+    beside_since: AtomicI64,
+    /// There was room for long enough.
+    beside: AtomicBool,
     /// Other programs keep the machine busy.
     busy: AtomicBool,
     /// Unix ms since when it waits for that (0 = it does not); `BUSY_MAX_MS` ends the wait.
@@ -270,7 +345,28 @@ pub struct Gate {
     asked: Mutex<Asked>,
     scan_done: Arc<AtomicBool>,
     new_items: Mutex<VecDeque<Id>>,
+    /// Titles that came or changed and may lack their intro.
+    intro_wanted: Mutex<VecDeque<Id>>,
+    /// The worker for the intros of new episodes has a job: the other work stands still.
+    intro_job: AtomicBool,
+    /// What the ffmpeg runs of that worker follow.
+    intro_pause: Arc<AtomicBool>,
+    /// The worker for new titles has a job: the queue of the night stands still.
+    day_job: AtomicBool,
+    /// What the ffmpeg runs of that worker follow.
+    day_pause: Arc<AtomicBool>,
+    turn: Mutex<Turn>,
+    /// By [`Role`]: the worker stands still for longer than a rest of the duty cycle.
+    held: [AtomicBool; 3],
+    /// By [`Role`]: its job does not come back (a disk that hangs). Nobody waits for it.
+    hung: [AtomicBool; 3],
+    /// The local day, and how many titles were searched for intros on it outside the window.
+    searched: Mutex<(i64, usize)>,
+    /// Keeps the films and episodes of some titles.
+    watchable: OnceLock<Watchable>,
 }
+
+type Watchable = Box<dyn Fn(&[Id]) -> Vec<Id> + Send + Sync>;
 
 impl Gate {
     pub fn new(
@@ -280,7 +376,8 @@ impl Gate {
         scan_done: Arc<AtomicBool>,
     ) -> Arc<Gate> {
         Arc::new(Gate {
-            window,
+            window: Mutex::new(window),
+            window_fixed: AtomicBool::new(false),
             clock,
             offset,
             playing: OnceLock::new(),
@@ -288,6 +385,9 @@ impl Gate {
             disk: OnceLock::new(),
             disk_wait: Mutex::new(0.0),
             read_share: AtomicU32::new(100),
+            converting: OnceLock::new(),
+            beside_since: AtomicI64::new(0),
+            beside: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             busy_since: AtomicI64::new(0),
             last_active_ms: AtomicI64::new(0),
@@ -301,11 +401,26 @@ impl Gate {
             asked: Mutex::default(),
             scan_done,
             new_items: Mutex::default(),
+            intro_wanted: Mutex::default(),
+            intro_job: AtomicBool::new(false),
+            intro_pause: Arc::default(),
+            day_job: AtomicBool::new(false),
+            day_pause: Arc::default(),
+            turn: Mutex::default(),
+            held: Default::default(),
+            hung: Default::default(),
+            searched: Mutex::default(),
+            watchable: OnceLock::new(),
         })
     }
 
-    /// The production gate: window from `SWIFTLY_JOBS_WINDOW`, zone from the system.
-    pub fn from_env(clock: Arc<dyn Clock>, scan_done: Arc<AtomicBool>) -> Arc<Gate> {
+    /// The production gate: window from `SWIFTLY_JOBS_WINDOW`, else `saved` (the setting), zone
+    /// from the system.
+    pub fn from_env(
+        clock: Arc<dyn Clock>,
+        scan_done: Arc<AtomicBool>,
+        saved: Option<&str>,
+    ) -> Arc<Gate> {
         let raw = std::env::var("SWIFTLY_JOBS_WINDOW").ok();
         let g = Gate::new(
             Window::from_env(raw.as_deref()),
@@ -313,6 +428,7 @@ impl Gate {
             system_offset(),
             scan_done,
         );
+        g.choose_window(raw.as_deref(), saved);
         if let Some(p) = std::env::var("SWIFTLY_JOBS_DUTY")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
@@ -333,6 +449,36 @@ impl Gate {
     /// Where the number of cores that wait for a disk comes from; set once.
     pub fn set_disk_source(&self, f: impl Fn() -> Option<f64> + Send + Sync + 'static) {
         let _ = self.disk.set(Box::new(f));
+    }
+
+    /// Where "is a film converted right now" comes from; set once. Without it nothing is done
+    /// beside somebody who plays.
+    pub fn set_converting_source(&self, f: impl Fn() -> bool + Send + Sync + 'static) {
+        let _ = self.converting.set(Box::new(f));
+    }
+
+    /// Somebody plays a file as it is, and the machine has hardly anything to do: the intros of
+    /// that season may be searched, slowly.
+    pub fn beside_playback(&self) -> bool {
+        self.beside.load(Ordering::SeqCst)
+    }
+
+    /// Is there room beside the person who plays? What the system does not tell counts as no.
+    fn look_beside(&self, now: i64, load: Option<f64>, wait: Option<f64>) {
+        let since = self.beside_since.load(Ordering::SeqCst);
+        let limit = if since > 0 { BESIDE_UNTIL } else { BESIDE_FROM };
+        let room = self.is_paused()
+            && self.converting.get().is_some_and(|f| !f())
+            && load.is_some_and(|l| l <= limit.0)
+            && wait.is_some_and(|w| w <= limit.1);
+        let since = match (room, since) {
+            (false, _) => 0,
+            (true, 0) => now,
+            (true, s) => s,
+        };
+        self.beside_since.store(since, Ordering::SeqCst);
+        self.beside
+            .store(room && now - since >= BESIDE_AFTER_MS, Ordering::SeqCst);
     }
 
     /// Share of the usual reading speed for background work, in percent; "run now" changes
@@ -358,20 +504,82 @@ impl Gate {
         let _ = self.playing.set(Box::new(f));
     }
 
+    /// Did somebody signed in ask for something at or after `since` (Unix ms), or does somebody play
+    /// right now? An API key is a program, not a person. When the database can not say: no.
+    pub fn used_since(&self, devices: &dyn engine_domain::DeviceRepo, since: i64) -> bool {
+        let now = self.clock.now_ms();
+        self.playing.get().is_some_and(|f| f(now))
+            || devices.list_seen_since(since).is_ok_and(|d| !d.is_empty())
+    }
+
     pub fn window(&self) -> Window {
-        self.window
+        *self.window.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The environment goes before the setting; one that can not be read counts as not set.
+    fn choose_window(&self, env: Option<&str>, saved: Option<&str>) {
+        if env.and_then(Window::parse).is_some() {
+            self.window_fixed.store(true, Ordering::SeqCst);
+        } else if let Some(w) = saved.and_then(Window::parse) {
+            self.set_window(w);
+        }
+    }
+
+    /// The window comes from the environment and can not be changed here.
+    pub fn window_fixed(&self) -> bool {
+        self.window_fixed.load(Ordering::SeqCst)
+    }
+
+    /// Applies at once, also to a job that runs: it stops when it is outside now. `false`: the
+    /// environment has set the window.
+    pub fn set_window(&self, w: Window) -> bool {
+        if self.window_fixed() {
+            return false;
+        }
+        *self.window.lock().unwrap_or_else(|p| p.into_inner()) = w;
+        true
+    }
+
+    /// Seconds since 1970 by the clock on the wall.
+    fn local_secs(&self) -> i64 {
+        let secs = i64::try_from(self.clock.now_secs()).unwrap_or(0);
+        secs + i64::from((self.offset)(secs))
+    }
+
+    /// The day by the clock on the wall.
+    pub fn local_day(&self) -> i64 {
+        self.local_secs().div_euclid(86_400)
+    }
+
+    /// May one more title be searched for intros now? By day there are [`DAY_MAX`] of them.
+    pub fn take_day_place(&self) -> bool {
+        if self.in_window() || self.run_now_active() {
+            return true;
+        }
+        let today = self.local_day();
+        let mut s = self.searched.lock().unwrap_or_else(|p| p.into_inner());
+        if s.0 != today {
+            *s = (today, 0);
+        }
+        s.1 += 1;
+        s.1 <= DAY_MAX
+    }
+
+    /// The title could not be searched, its drive is away.
+    pub fn give_day_place_back(&self) {
+        let mut s = self.searched.lock().unwrap_or_else(|p| p.into_inner());
+        s.1 = s.1.saturating_sub(1);
     }
 
     pub fn in_window(&self) -> bool {
-        let secs = i64::try_from(self.clock.now_secs()).unwrap_or(0);
-        let local = secs + i64::from((self.offset)(secs));
+        let local = self.local_secs();
         let minute = u32::try_from(local.rem_euclid(86_400) / 60).unwrap_or(0);
-        self.window.contains(minute)
+        self.window().contains(minute)
     }
 
     /// Minute of the local day at which the window opens.
     pub fn start_minute(&self) -> u32 {
-        self.window.start
+        self.window().start
     }
 
     /// Unix ms at which the window opens next (now while it is open).
@@ -383,7 +591,7 @@ impl Gate {
         let secs = now.div_euclid(1000);
         let local = secs + i64::from((self.offset)(secs));
         let minute = local.rem_euclid(86_400) / 60;
-        let wait_min = (i64::from(self.window.start) - minute).rem_euclid(1440);
+        let wait_min = (i64::from(self.window().start) - minute).rem_euclid(1440);
         let into_minute = local.rem_euclid(60);
         (secs - into_minute + wait_min * 60) * 1000
     }
@@ -446,6 +654,70 @@ impl Gate {
         Arc::clone(&self.run_pause)
     }
 
+    /// The flag the ffmpeg runs of the intro worker follow: like [`Gate::run_flag`], but the end of
+    /// the night window does not set it.
+    pub fn intro_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.intro_pause)
+    }
+
+    /// The flag the ffmpeg runs of the worker for new titles follow: it stands still for the same
+    /// reasons as [`Gate::run_flag`], but not at the end of the night window.
+    pub fn day_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.day_pause)
+    }
+
+    /// The worker for new titles tells whether it has a job: a night job that is not done waits
+    /// for it, so that never two of them work at the same time.
+    pub fn set_day_job(&self, on: bool) {
+        self.day_job.store(on, Ordering::SeqCst);
+    }
+
+    pub fn has_day_job(&self) -> bool {
+        self.day_job.load(Ordering::SeqCst) && !self.hangs(Role::Day)
+    }
+
+    /// The watchdog tells whose job does not come back: the others go on without it.
+    pub fn set_hung(&self, role: Role, on: bool) {
+        self.hung[role as usize].store(on, Ordering::SeqCst);
+    }
+
+    fn hangs(&self, role: Role) -> bool {
+        self.hung[role as usize].load(Ordering::SeqCst)
+    }
+
+    /// The worker stands still, and not only for the rest of the duty cycle: its silence says
+    /// nothing.
+    pub fn is_held(&self, role: Role) -> bool {
+        self.held[role as usize].load(Ordering::SeqCst)
+    }
+
+    /// Is it the turn of the intro worker? Alone it always is. The one that comes second begins at
+    /// once when it is the intro worker, else after a whole turn.
+    fn intros_turn(&self, intros: bool, others: bool) -> bool {
+        let now = self.clock.now_ms();
+        let mut t = self.turn.lock().unwrap_or_else(|p| p.into_inner());
+        if !intros {
+            *t = Turn::default();
+        } else if !others {
+            *t = Turn {
+                intros: true,
+                since: now,
+            };
+        } else if now - t.since >= TURN_MS {
+            *t = Turn {
+                intros: !t.intros,
+                since: now,
+            };
+        }
+        t.intros
+    }
+
+    /// The intro worker tells whether it has work. It takes turns with the other work, so together
+    /// they never take more than the duty share.
+    pub fn set_intro_job(&self, on: bool) {
+        self.intro_job.store(on, Ordering::SeqCst);
+    }
+
     /// Sets the duty share (clamped to 10-100 %).
     pub fn set_duty_pct(&self, pct: u32) {
         self.duty_pct.store(pct.clamp(10, 100), Ordering::SeqCst);
@@ -463,21 +735,52 @@ impl Gate {
     }
 
     /// One look per second: re-reads playback and sets the run flag (playback pause, a night job
-    /// after the window ended, a busy machine, or the off part of the duty cycle). Returns the long
-    /// pauses only (playback, window over, busy), not the duty cycle.
+    /// after the window ended, a busy machine, a job of another worker, or the off part of the duty
+    /// cycle). Returns the long pauses only, not the duty cycle.
     pub fn tick(&self) -> bool {
         let paused = self.refresh();
         self.look_at_load();
         // A night job still running when the window ends (a 4K trickplay ran on at
         // half a core all morning) stops until the next window; its lease keeps it claimed.
-        let held = self.is_busy()
-            || self.night_job.load(Ordering::SeqCst) && !self.in_window() && !self.run_now_active();
+        let busy = self.is_busy();
+        let night = self.in_window() || self.run_now_active();
+        let night_job = self.night_job.load(Ordering::SeqCst);
+        let intros = self.intro_job.load(Ordering::SeqCst) && !self.hangs(Role::Intros);
+        let others = self.has_day_job()
+            || night_job && night && !self.hangs(Role::Night)
+            || !night && !self.hangs(Role::Day) && self.new_waits();
+        let turn = if paused || busy {
+            // Nobody works, so no turn passes.
+            self.turn.lock().unwrap_or_else(|p| p.into_inner()).intros
+        } else {
+            self.intros_turn(intros, others)
+        };
+        let day_held = busy || intros && turn;
+        let held = day_held || self.has_day_job() || night_job && !night;
         let pct = i64::from(self.duty_pct.load(Ordering::SeqCst));
-        let off = self.cpu_bound.load(Ordering::SeqCst)
-            && pct < 100
-            && self.clock.now_ms().rem_euclid(DUTY_CYCLE_MS) >= DUTY_CYCLE_MS * pct / 100;
+        let rest =
+            pct < 100 && self.clock.now_ms().rem_euclid(DUTY_CYCLE_MS) >= DUTY_CYCLE_MS * pct / 100;
+        let off = self.cpu_bound.load(Ordering::SeqCst) && rest;
         self.run_pause
             .store(paused || held || off, Ordering::SeqCst);
+        self.day_pause
+            .store(paused || day_held || rest, Ordering::SeqCst);
+        // Beside somebody who plays the slow reading keeps it below the duty share by far.
+        let intro_held = busy
+            || if paused {
+                !self.beside_playback()
+            } else {
+                intros && !turn
+            };
+        self.intro_pause
+            .store(intro_held || !paused && rest, Ordering::SeqCst);
+        for (role, on) in [
+            (Role::Night, paused || held),
+            (Role::Day, paused || day_held),
+            (Role::Intros, intro_held),
+        ] {
+            self.held[role as usize].store(on, Ordering::SeqCst);
+        }
         paused || held
     }
 
@@ -486,21 +789,29 @@ impl Gate {
         let since = self.busy_since.load(Ordering::SeqCst);
         let limit = if since > 0 {
             BUSY_UNTIL
-        } else if self.cpu_bound.load(Ordering::SeqCst) {
+        } else if self.cpu_bound.load(Ordering::SeqCst)
+            || self.intro_job.load(Ordering::SeqCst)
+            || self.has_day_job()
+        {
             BUSY_ABOVE + OWN_LOAD
         } else {
             BUSY_ABOVE
         };
-        let load = self.load.get().and_then(|f| f()).unwrap_or(0.0);
+        let known_load = self.load.get().and_then(|f| f());
+        let newest = self.disk.get().and_then(|f| f());
+        let load = known_load.unwrap_or(0.0);
         let wait = {
             let mut w = self.disk_wait.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(newest) = self.disk.get().and_then(|f| f()) {
+            if let Some(newest) = newest {
                 *w += (newest - *w) * DISK_NEWEST;
             }
             *w
         };
+        self.look_beside(now, known_load, newest.map(|_| wait));
+        // Slow from the first second somebody plays: what was started before goes on slowly.
+        let most = if self.is_paused() { BESIDE_SHARE } else { 100 };
         self.read_share
-            .store(share_for(load, wait), Ordering::SeqCst);
+            .store(share_for(load, wait).min(most), Ordering::SeqCst);
         let disk_limit = if since > 0 {
             DISK_BUSY_UNTIL
         } else {
@@ -556,6 +867,44 @@ impl Gate {
         }
     }
 
+    /// Titles that came or changed: the intro worker looks which of them lack a result.
+    pub fn note_for_intros(&self, ids: &[Id]) {
+        let mut q = self.intro_wanted.lock().unwrap_or_else(|p| p.into_inner());
+        let room = NEW_MAX.saturating_sub(q.len());
+        q.extend(ids.iter().take(room));
+    }
+
+    /// Everything noted since the last call.
+    pub fn take_for_intros(&self) -> Vec<Id> {
+        self.intro_wanted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+            .collect()
+    }
+
+    /// What keeps the films and episodes of some titles; set once. Without it all of them count.
+    pub fn set_watchable_source(&self, f: impl Fn(&[Id]) -> Vec<Id> + Send + Sync + 'static) {
+        let _ = self.watchable.set(Box::new(f));
+    }
+
+    /// Titles the scanner added or changed. Songs take no places in the lists.
+    pub fn note(&self, added: &[Id], updated: &[Id]) {
+        let watchable = |ids: &[Id]| match self.watchable.get() {
+            Some(f) if !ids.is_empty() => f(ids),
+            _ => ids.to_vec(),
+        };
+        let (added, updated) = (watchable(added), watchable(updated));
+        self.note_added(&added);
+        self.note_for_intros(&added);
+        self.note_for_intros(&updated);
+    }
+
+    fn new_waits(&self) -> bool {
+        let q = self.new_items.lock().unwrap_or_else(|p| p.into_inner());
+        !q.is_empty()
+    }
+
     /// The oldest new title that waits, if any.
     pub fn take_new(&self) -> Option<Id> {
         self.new_items
@@ -587,7 +936,7 @@ impl Gate {
 
     /// The health line (German) for the current state.
     pub fn status_line(&self) -> String {
-        let w = self.window.label();
+        let w = self.window().label();
         if self.is_paused() {
             LINE_PAUSED.to_owned()
         } else if self.is_busy() {
@@ -610,8 +959,8 @@ pub struct NewTitleTap {
 
 impl EventSink for NewTitleTap {
     fn emit(&self, event: Event) {
-        if let Event::LibraryChanged { added, .. } = &event {
-            self.gate.note_added(added);
+        if let Event::LibraryChanged { added, updated, .. } = &event {
+            self.gate.note(added, updated);
             if let Some(w) = &self.warm {
                 let _ = w.send(());
             }
@@ -674,6 +1023,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_window_holds_at_once_and_the_environment_goes_before_it() {
+        let (g, clock) = gate_at(22, 30);
+        assert_eq!(g.permit(), Permit::NewOnly);
+        let cheap = Window::new(22 * 60, 6 * 60).unwrap();
+        assert!(g.set_window(cheap));
+        assert_eq!(g.permit(), Permit::Any);
+        assert_eq!(
+            (g.start_minute(), cheap.text().as_str()),
+            (1320, "22:00-06:00")
+        );
+        assert!(g.status_line().contains("22–06 Uhr"));
+        // A night job that runs is outside of a window that was moved away from it.
+        g.set_night_job(true);
+        assert!(!g.tick());
+        g.set_window(Window::new(60, 300).unwrap());
+        assert!(g.tick());
+        clock.advance(3 * 3600);
+        assert!(!g.tick(), "01:30");
+        let (env, _) = gate_at(12, 0);
+        env.choose_window(Some("nonsense"), Some("22:00-06:00"));
+        assert_eq!((env.window(), env.window_fixed()), (cheap, false));
+        let (env, _) = gate_at(12, 0);
+        env.choose_window(Some("23:00-07:00"), Some("22:00-06:00"));
+        assert!(env.window_fixed() && !env.set_window(cheap));
+        assert_eq!(env.window(), Window::DEFAULT);
+        assert_eq!(Window::new(0, 1440), None);
+        assert_eq!(Window::new(1320, 1440), Window::new(1320, 0));
+        assert_eq!(Window::new(1320, 1441), None);
+    }
+
+    #[test]
     fn a_window_may_cross_midnight() {
         let w = Window::DEFAULT;
         let m = |h: u32, mi: u32| h * 60 + mi;
@@ -729,6 +1109,48 @@ mod tests {
         clock.advance(2);
         assert_eq!(g.permit(), Permit::Any);
         assert!(!g.pause_flag().load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_server_is_in_use_by_a_request_or_a_film() {
+        use engine_domain::{Device, DeviceRepo, NewUser, Policy, UserRepo};
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            engine_db::Store::open(&dir.path().join("e.db"), engine_db::DbOptions::default())
+                .unwrap();
+        let user = UserRepo::create(
+            &store,
+            NewUser {
+                name: "ann".into(),
+                password_hash: None,
+                policy: Policy::default(),
+                now: 1,
+            },
+        )
+        .unwrap();
+        let (g, _clock) = gate_at(12, 0);
+        assert!(!g.used_since(&store, 0), "nobody ever signed in");
+        DeviceRepo::replace_on_login(
+            &store,
+            Device {
+                id: Id::from_bytes([3; 16]),
+                user_id: user.id,
+                device_id: "phone".into(),
+                name: "phone".into(),
+                app: "Swiftly".into(),
+                app_version: "1".into(),
+                token_hash: "h".into(),
+                created_at: 1,
+                last_seen_at: 5_000,
+                last_ip: None,
+                pin_login: false,
+            },
+        )
+        .unwrap();
+        assert!(g.used_since(&store, 5_000));
+        assert!(!g.used_since(&store, 5_001), "nothing since then");
+        g.set_playing_source(|_| true);
+        assert!(g.used_since(&store, 5_001), "a film runs");
     }
 
     #[test]
@@ -914,6 +1336,218 @@ mod tests {
         assert_eq!(g.order(&USUAL), ["segments", "trickplay"]);
         g.ask_now("keyframes");
         assert_eq!(g.order(&USUAL), ["segments", "keyframes", "trickplay"]);
+    }
+
+    /// A night job that the end of the window stopped sits there all day: the intros of what comes
+    /// in the meantime do not wait for it.
+    #[test]
+    fn the_intro_worker_runs_by_day_and_the_other_work_waits_for_it() {
+        let (g, clock) = gate_at(6, 59);
+        g.set_duty_pct(100);
+        let on = Arc::new(AtomicBool::new(false));
+        let o = Arc::clone(&on);
+        g.set_playing_source(move |_| o.load(Ordering::SeqCst));
+        let (other, intro) = (g.run_flag(), g.intro_flag());
+        g.set_night_job(true);
+        g.tick();
+        assert!(!other.load(Ordering::SeqCst) && !intro.load(Ordering::SeqCst));
+        // Inside the window too only one of them reads the disk.
+        g.set_intro_job(true);
+        assert!(g.tick(), "the watchdog does not count this silence");
+        assert!(other.load(Ordering::SeqCst) && !intro.load(Ordering::SeqCst));
+        g.set_intro_job(false);
+        clock.advance(120);
+        g.tick();
+        assert!(other.load(Ordering::SeqCst), "the window is over");
+        assert!(!intro.load(Ordering::SeqCst));
+        on.store(true, Ordering::SeqCst);
+        g.tick();
+        assert!(intro.load(Ordering::SeqCst), "somebody watches");
+        on.store(false, Ordering::SeqCst);
+        clock.advance(121);
+        g.tick();
+        assert!(!intro.load(Ordering::SeqCst));
+        // The duty share holds for it as well.
+        g.set_duty_pct(50);
+        let mut runs = 0;
+        for _ in 0..20 {
+            g.tick();
+            runs += i32::from(!intro.load(Ordering::SeqCst));
+            clock.advance(1);
+        }
+        assert_eq!(runs, 10);
+    }
+
+    /// Whoever watches a new season in one go has its buttons too, unless the film needs the machine.
+    #[test]
+    fn beside_a_direct_play_with_room_the_intro_worker_goes_on() {
+        use std::sync::atomic::AtomicU64;
+        let (g, clock) = gate_at(20, 0);
+        let (load, disk) = (Arc::new(AtomicU64::new(20)), Arc::new(AtomicU64::new(0)));
+        let converts = Arc::new(AtomicBool::new(false));
+        let of = |a: &Arc<AtomicU64>| {
+            let a = Arc::clone(a);
+            move || Some(a.load(Ordering::SeqCst) as f64 / 100.0)
+        };
+        let c = Arc::clone(&converts);
+        g.set_playing_source(|_| true);
+        g.set_load_source(of(&load));
+        g.set_disk_source(of(&disk));
+        let (other, day, intro) = (g.run_flag(), g.day_flag(), g.intro_flag());
+        let pass = |secs: u64| {
+            for _ in 0..secs {
+                clock.advance(1);
+                g.tick();
+            }
+            assert!(other.load(Ordering::SeqCst) && day.load(Ordering::SeqCst));
+            !intro.load(Ordering::SeqCst)
+        };
+        assert!(!pass(120), "nobody says whether a film is converted");
+        g.set_converting_source(move || c.load(Ordering::SeqCst));
+        assert!(!pass(50), "a play start has the machine alone");
+        assert!(pass(15) && g.beside_playback());
+        assert_eq!(g.read_share(), BESIDE_SHARE);
+        // A conversion stops it with the next look, and it does not come back in a hurry.
+        converts.store(true, Ordering::SeqCst);
+        assert!(!pass(1));
+        converts.store(false, Ordering::SeqCst);
+        assert!(!pass(50));
+        assert!(pass(15));
+        // A disk that others keep busy, then a load without a free core.
+        disk.store(100, Ordering::SeqCst);
+        assert!(!pass(15));
+        disk.store(40, Ordering::SeqCst);
+        assert!(!pass(120), "still more than there may be to begin with");
+        disk.store(0, Ordering::SeqCst);
+        assert!(pass(90));
+        load.store(80, Ordering::SeqCst);
+        assert!(!pass(1));
+    }
+
+    #[test]
+    fn where_the_system_tells_nothing_playback_stops_everything() {
+        let (g, clock) = gate_at(20, 0);
+        g.set_playing_source(|_| true);
+        g.set_converting_source(|| false);
+        for _ in 0..120 {
+            clock.advance(1);
+            g.tick();
+        }
+        assert!(g.intro_flag().load(Ordering::SeqCst) && !g.beside_playback());
+    }
+
+    /// Never two workers at the same time: the night job waits for the last new title of the day.
+    #[test]
+    fn new_titles_and_the_night_job_take_turns() {
+        let (g, clock) = gate_at(12, 0);
+        g.set_duty_pct(100);
+        let (night, day) = (g.run_flag(), g.day_flag());
+        let state = || {
+            g.tick();
+            (night.load(Ordering::SeqCst), day.load(Ordering::SeqCst))
+        };
+        g.set_night_job(true);
+        g.set_day_job(true);
+        assert_eq!(state(), (true, false), "by day");
+        clock.advance(12 * 3600);
+        assert_eq!(state(), (true, false), "the window is open");
+        g.set_day_job(false);
+        assert_eq!(state(), (false, false));
+        g.set_day_job(true);
+        g.set_intro_job(true);
+        assert_eq!(state(), (true, true), "intros go first");
+        g.set_intro_job(false);
+        g.set_playing_source(|_| true);
+        assert_eq!(state(), (true, true), "somebody watches");
+    }
+
+    /// A large collection of music that is read after a start filled the list, and the new episodes
+    /// of the evening had no place in it.
+    #[test]
+    fn songs_take_no_place_from_new_episodes() {
+        let (g, _clock) = gate_at(12, 0);
+        let episode = engine_auth::fresh_id();
+        g.set_watchable_source(move |ids| ids.iter().copied().filter(|i| *i == episode).collect());
+        let mut ids: Vec<Id> = (0..NEW_MAX).map(|_| engine_auth::fresh_id()).collect();
+        ids.push(episode);
+        g.note(&ids, &ids);
+        assert_eq!(g.take_for_intros(), [episode, episode]);
+        assert_eq!(g.take_new(), Some(episode));
+        assert_eq!(g.take_new(), None);
+    }
+
+    #[test]
+    fn by_day_a_small_number_of_titles_is_searched() {
+        let (g, clock) = gate_at(12, 0);
+        let places = |n: usize| (0..n).filter(|_| g.take_day_place()).count();
+        assert_eq!(places(500), DAY_MAX);
+        clock.advance(11 * 3600);
+        assert_eq!(places(500), 500, "the window is open");
+        clock.advance(13 * 3600);
+        assert_eq!(places(500), DAY_MAX, "the next day");
+    }
+
+    /// The intros of one new title after the other kept the previews of all of them waiting.
+    #[test]
+    fn the_intro_worker_and_the_others_take_turns() {
+        for night in [false, true] {
+            let (g, clock) = gate_at(if night { 0 } else { 12 }, 0);
+            g.set_duty_pct(100);
+            let (day, intro) = (g.day_flag(), g.intro_flag());
+            let other = if night { g.run_flag() } else { day };
+            if night {
+                g.set_night_job(true);
+            } else {
+                g.note_added(&[engine_auth::fresh_id()]);
+            }
+            g.set_intro_job(true);
+            let (mut intros, mut others) = (0, 0);
+            for minute in 0..120 {
+                g.tick();
+                let runs = |f: &Arc<AtomicBool>| !f.load(Ordering::SeqCst);
+                assert!(runs(&intro) != runs(&other), "one of them at a time");
+                assert!(minute > 0 || runs(&intro), "intros go first");
+                assert_eq!(g.is_held(Role::Intros), !runs(&intro));
+                intros += i32::from(runs(&intro));
+                others += i32::from(runs(&other));
+                clock.advance(60);
+            }
+            assert_eq!((intros, others), (60, 60));
+        }
+    }
+
+    #[test]
+    fn nobody_waits_for_a_job_that_hangs() {
+        let (g, clock) = gate_at(0, 0);
+        g.set_duty_pct(100);
+        let (night, intro) = (g.run_flag(), g.intro_flag());
+        g.set_night_job(true);
+        for (hung, set) in [
+            (
+                Role::Intros,
+                (|g, on| g.set_intro_job(on)) as fn(&Gate, bool),
+            ),
+            (Role::Day, |g, on| g.set_day_job(on)),
+        ] {
+            set(&g, true);
+            g.tick();
+            assert!(night.load(Ordering::SeqCst));
+            g.set_hung(hung, true);
+            for _ in 0..60 {
+                g.tick();
+                assert!(!night.load(Ordering::SeqCst), "{hung:?} hangs");
+                clock.advance(60);
+            }
+            set(&g, false);
+            g.set_hung(hung, false);
+        }
+        g.set_hung(Role::Night, true);
+        g.set_intro_job(true);
+        for _ in 0..60 {
+            g.tick();
+            assert!(!intro.load(Ordering::SeqCst));
+            clock.advance(60);
+        }
     }
 
     #[test]

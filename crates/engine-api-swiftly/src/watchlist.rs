@@ -89,7 +89,7 @@ async fn list(State(st): State<V1State>, a: Authed, svc: Svc, seerr: Seerr) -> O
                     Ok(()) | Err(EngineError::NotFound) => {}
                     Err(e) => return Err(e),
                 },
-                Err(EngineError::NotFound | EngineError::Forbidden) => w.item_id = None,
+                Err(EngineError::NotFound | EngineError::Forbidden) => w.not_here(),
                 Err(e) => return Err(e),
             }
         }
@@ -139,6 +139,7 @@ async fn add(
     if allowed != [true] {
         return Err(ApiError(EngineError::NotFound));
     }
+    crate::requests::not_closed(&st, &a, &svc.0, (k.kind, k.id)).await?;
     let r = svc.0.watchlist_add(&actor(&a), k.kind, k.id).await?;
     Ok(Json(json!({
         "kind": r.title.kind,

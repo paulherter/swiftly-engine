@@ -284,3 +284,36 @@ fn a_media_task_that_rests_starts_while_another_one_runs() {
     // Nothing of it runs any more: it can be asked for again in the same hour.
     assert_eq!(w.board.run("trickplay"), RunOutcome::Started);
 }
+
+/// Somebody whose power is cheap from 22 to 6 moves the nightly work there: every night task says
+/// so at once, and a restart keeps it.
+#[test]
+fn the_night_window_is_a_setting() {
+    use engine_api_swiftly::TaskTrigger;
+    let w = world();
+    let gate = real_board(&w);
+    let night = |w: &W| w.board.night_window().unwrap();
+    assert_eq!((night(&w).start_minute, night(&w).end_minute), (1380, 420));
+    w.board.set_night_window(1320, 360).unwrap();
+    assert_eq!(gate.window().text(), "22:00-06:00");
+    for t in w.board.tasks() {
+        if let TaskTrigger::Night { start_minute } = t.trigger {
+            assert_eq!(start_minute, 1320, "{}", t.key);
+            assert!(t.trigger_text.contains("22–06 Uhr"), "{}", t.trigger_text);
+            assert_eq!(t.trigger_window.as_deref(), Some("22–06 Uhr"), "{}", t.key);
+            // It is noon.
+            if let Some(next) = t.next_ms {
+                assert_eq!(next, w.clock.now_ms() + 10 * 3_600_000, "{}", t.key);
+            }
+        } else {
+            assert_eq!(t.trigger_window, None, "{}", t.key);
+        }
+    }
+    let saved = engine_domain::SettingRepo::get(&w.store, engine_server::gate::WINDOW_KEY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, "22:00-06:00");
+    assert!(w.board.set_night_window(600, 600).is_err());
+    assert!(w.board.set_night_window(600, 1441).is_err());
+    assert_eq!(gate.window().text(), "22:00-06:00");
+}

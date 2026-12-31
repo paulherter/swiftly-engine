@@ -168,6 +168,8 @@ fn page_of(kind: RequestKind, v: &Value) -> TitlePage {
             .unwrap_or_default(),
         certification: engine_requests::certification_of(v, kind == RequestKind::Movie),
         people,
+        // They go by the server's language, which only the client knows.
+        remote_trailers: Vec::new(),
     }
 }
 
@@ -343,13 +345,19 @@ impl<T: HttpTransport> TmdbClient<T> {
             RequestKind::Movie => "release_dates",
             RequestKind::Tv => "content_ratings",
         };
-        let parts = ["credits", "external_ids", "keywords", rating];
-        let (v, missing) = self.with_parts(&path, &parts, &[]).await?;
+        let parts = ["credits", "external_ids", "keywords", rating, "videos"];
+        let languages = self.image_languages();
+        let (v, missing) = self
+            .with_parts(&path, &parts, &[("include_video_language", &languages)])
+            .await?;
         // Sonarr and the blocklist go by the TVDB id: without it the show would be asked for as another one.
         if kind == RequestKind::Tv && missing.contains(&"external_ids") {
             return Err(TmdbError::Parse);
         }
-        parse_detail(kind, &v).ok_or(TmdbError::Parse)
+        let mut d = parse_detail(kind, &v).ok_or(TmdbError::Parse)?;
+        d.page.remote_trailers =
+            crate::trailers::pick(&v["videos"], &self.short_language()).unwrap_or_default();
+        Ok(d)
     }
 }
 

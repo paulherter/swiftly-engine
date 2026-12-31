@@ -132,6 +132,41 @@ fn poll_interval_drops_only_while_expecting_on_a_share() {
 }
 
 #[test]
+fn by_day_nobody_looks_at_a_share_that_nobody_uses() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let cfg = ScanConfig::new("/x");
+    let (t0, ms0) = (Instant::now(), 1_798_700_000_000_i64);
+    let at = |secs: u64| t0 + Duration::from_secs(secs);
+    let ms = |secs: i64| ms0 + secs * 1000;
+    // When somebody was last there.
+    let last = Arc::new(AtomicI64::new(0));
+    let seen = Arc::clone(&last);
+    let used: engine_scan::UsedSince = Arc::new(move |since| seen.load(Ordering::SeqCst) >= since);
+    let mut look = engine_scan::DayLook::new(t0, ms(0));
+    // Hours without anybody: the share is left alone.
+    for secs in (0..36_000).step_by(100) {
+        assert!(!look.due(at(secs), &cfg, Some(&used)), "{secs}");
+    }
+    // Somebody comes: soon after, once.
+    last.store(ms(36_010), Ordering::SeqCst);
+    assert!(look.due(at(36_040), &cfg, Some(&used)));
+    look.mark(at(36_040), ms(36_040), at(36_041));
+    last.store(ms(36_200), Ordering::SeqCst);
+    assert!(
+        !look.due(at(36_900), &cfg, Some(&used)),
+        "a quarter of an hour apart"
+    );
+    assert!(look.due(at(36_941), &cfg, Some(&used)));
+    look.mark(at(36_941), ms(36_941), at(36_942));
+    // Gone again since.
+    for secs in (37_000..70_000).step_by(100) {
+        assert!(!look.due(at(secs), &cfg, Some(&used)), "{secs}");
+    }
+    // Where nobody can say it, it is looked at as often as that.
+    assert!(look.due(at(70_000), &cfg, None));
+}
+
+#[test]
 fn network_mounts_are_found_by_the_longest_mount_point() {
     let mi = "\
 22 1 8:1 / / rw - ext4 /dev/sda1 rw

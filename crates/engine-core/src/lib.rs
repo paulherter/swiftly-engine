@@ -15,6 +15,7 @@ pub use vault::PasswordVault;
 mod browse;
 mod collections;
 pub mod conditions;
+mod find;
 mod follow;
 pub mod identity;
 mod invite;
@@ -29,6 +30,7 @@ mod missing;
 pub mod music_affinity;
 pub mod music_mix;
 pub mod music_queue;
+mod next;
 mod nfo_write;
 mod notice_relay;
 pub mod optimized;
@@ -37,6 +39,7 @@ mod plan;
 mod play;
 mod play_order;
 pub mod playlists;
+mod plugin_actions;
 pub mod radio;
 pub mod range;
 mod reach;
@@ -75,6 +78,7 @@ pub use library::{
 pub use library::{EpisodeQuery, LatestQuery, TitleSight, neighbours};
 pub use live::{DeviceCaps, NowPlaying, SessionView};
 pub use live_feed::{LIVE_FORMAT_CODE, LIVE_FORMAT_TEXT, LiveRules, LiveWatch};
+pub use next::{NextMode, SEASON_AT_ONCE, SeriesNext};
 pub use place::Place;
 pub use plan::{
     Decision, DirectPlayDecider, LadderDecider, PlanInput, PlayGrant, PlaySession, PlaybackDecider,

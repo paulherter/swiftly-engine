@@ -558,8 +558,13 @@ impl<T: HttpTransport> TmdbClient<T> {
     }
 
     /// The two-letter language of the library (`de` for `de-DE`).
-    fn short_language(&self) -> String {
+    pub(crate) fn short_language(&self) -> String {
         self.lang().split('-').next().unwrap_or("en").to_owned()
+    }
+
+    /// The country of the server itself, as long as nobody chose one.
+    pub fn country(&self) -> &str {
+        &self.country
     }
 
     /// The language of this call: the library's when the call runs inside [`with_library_lang`],
@@ -585,7 +590,7 @@ impl<T: HttpTransport> TmdbClient<T> {
     }
 
     /// Which image languages TMDB should list: the library's, English and the ones without text.
-    fn image_languages(&self) -> String {
+    pub(crate) fn image_languages(&self) -> String {
         format!("{},en,null", self.short_language())
     }
 

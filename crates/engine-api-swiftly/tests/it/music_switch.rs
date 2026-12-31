@@ -45,6 +45,9 @@ fn behind_a_service() -> Vec<(Method, String)> {
         (Method::GET, "/music/requests"),
         (Method::POST, "/music/requests"),
         (Method::GET, "/music-requests/search?q=radiohead"),
+        (Method::GET, "/music-requests/charts"),
+        (Method::GET, "/music-requests/suggestions"),
+        (Method::GET, "/music-requests/songs?q=radiohead"),
         (Method::GET, "/music/discover/new-releases"),
     ]
     .map(|(m, p)| (m, p.to_owned()))
@@ -56,6 +59,10 @@ fn behind_a_service() -> Vec<(Method, String)> {
         (Method::POST, format!("/music/requests/{ID}/decline")),
         (Method::GET, format!("/music-requests/albums/{MB}")),
         (Method::GET, format!("/music-requests/artists/{MB}")),
+        (Method::GET, format!("/music-requests/artists/{MB}/songs")),
+        (Method::GET, format!("/music-requests/artists/{MB}/similar")),
+        (Method::GET, format!("/music-requests/songs/{MB}")),
+        (Method::GET, format!("/music-requests/people/{ID}")),
         (Method::GET, format!("/music/cover/release-group/{MB}")),
         (
             Method::GET,

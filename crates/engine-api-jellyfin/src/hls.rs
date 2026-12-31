@@ -267,7 +267,12 @@ pub async fn serve_transcode_segment(
         match c.transcode_begin(&s, item, &play, n) {
             // The session may be gone (idle expiry, restart): open it again from the query.
             Err(EngineError::NotFound) if n < 1_000_000 => {
-                c.transcode_open(&s, item, &req)?;
+                // The init part is the same everywhere: only for it the player's first place is good enough.
+                if n < 0 {
+                    c.transcode_open(&s, item, &req)?;
+                } else {
+                    c.transcode_reopen(&s, item, &req)?;
+                }
                 c.transcode_begin(&s, item, &play, n)
             }
             other => other,

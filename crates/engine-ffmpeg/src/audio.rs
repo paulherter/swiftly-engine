@@ -59,25 +59,25 @@ pub fn build_copy_argv(input: &Path, index: u32, out: &Path) -> Vec<OsString> {
 /// Writes track `index` of `input` to its cache file in `dir` (once; later calls find it).
 /// `None` when ffmpeg failed, the copy is empty or hit the size cap.
 pub fn extract_audio(ffmpeg: &Path, input: &Path, dir: &Path, index: u32) -> Option<PathBuf> {
-    let out = audio_path(dir, index);
-    if std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
-        return Some(out);
-    }
-    std::fs::create_dir_all(dir).ok()?;
-    // Written under a temporary name, then renamed: a half file is never served.
-    let tmp = dir.join(format!("audio-{index}.mka.part"));
-    let _ = std::fs::remove_file(&tmp);
-    let mut cmd = low_priority_command(ffmpeg, have_tool);
-    crate::proc::clean_env(&mut cmd);
-    cmd.current_dir(dir);
-    cmd.args(build_copy_argv(input, index, &tmp));
-    let ok = crate::keyframes::run_capped(&mut cmd, RUN_LIMIT, 1 << 16).is_some();
-    let size = std::fs::metadata(&tmp).map_or(0, |m| m.len());
-    if ok && size > 0 && size < MAX_AUDIO_BYTES && std::fs::rename(&tmp, &out).is_ok() {
-        return Some(out);
-    }
-    let _ = std::fs::remove_file(&tmp);
-    None
+    crate::subs::made_once(audio_path(dir, index), |out| {
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        // Written under a temporary name, then renamed: a half file is never served.
+        let tmp = dir.join(format!("audio-{index}.mka.part"));
+        let _ = std::fs::remove_file(&tmp);
+        let mut cmd = low_priority_command(ffmpeg, have_tool);
+        crate::proc::clean_env(&mut cmd);
+        cmd.current_dir(dir);
+        cmd.args(build_copy_argv(input, index, &tmp));
+        let ok = crate::keyframes::run_capped(&mut cmd, RUN_LIMIT, 1 << 16).is_some();
+        let size = std::fs::metadata(&tmp).map_or(0, |m| m.len());
+        if ok && size > 0 && size < MAX_AUDIO_BYTES && std::fs::rename(&tmp, out).is_ok() {
+            return true;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        false
+    })
 }
 
 /// Largest re-encoded copy kept (a lossless FLAC copy of a long audiobook).

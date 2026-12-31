@@ -31,6 +31,7 @@ mod ops1;
 mod optimize;
 mod play_start;
 mod playlists;
+mod plugins;
 mod request_rounds;
 mod selfupdate_check;
 mod server_id;

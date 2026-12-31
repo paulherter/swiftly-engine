@@ -2,6 +2,8 @@ mod act_as_user;
 mod activity_log;
 mod admin_walk;
 mod anon_stream;
+mod app_calls;
+mod app_search;
 mod arr_routes;
 mod async_io;
 mod avatars;

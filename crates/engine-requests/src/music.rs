@@ -26,6 +26,7 @@ mod looks;
 mod outside;
 mod shelf;
 mod slskd;
+mod songs;
 mod stuck;
 mod usenet;
 mod verify;
@@ -35,6 +36,7 @@ pub use slskd::{
     ImportTrigger, QuarantineView, SlskdInput, SlskdProbe, SlskdProbeInput, SlskdRun, SlskdView,
     WantedView,
 };
+pub use songs::{SongAsk, SongFlags};
 pub use usenet::{UsenetInput, UsenetProbe, UsenetProbeInput, UsenetRun, UsenetView};
 
 const QUOTA_KEY: &str = "music_requests.quota";
@@ -713,6 +715,7 @@ impl MusicRequests {
         if r.user_id == a.id && !free {
             self.log_deleted(&r)?;
         }
+        self.emit(id);
         Ok(())
     }
 

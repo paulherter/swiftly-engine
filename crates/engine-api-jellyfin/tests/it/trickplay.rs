@@ -322,3 +322,54 @@ async fn a_list_row_without_a_set_has_no_trickplay_key() {
     assert_eq!(j["Items"].as_array().unwrap().len(), 1);
     assert!(j["Items"][0].get("Trickplay").is_none(), "{j}");
 }
+
+/// Going on to the next episode from the start of the credits: the finished one is seen, however
+/// long its credits are. The fixtures are 100 seconds long, so this one gets 40 minutes.
+#[tokio::test]
+async fn who_leaves_in_the_credits_has_seen_the_title() {
+    use engine_domain::FileRepo;
+    const MIN: i64 = 60_000;
+    let t = setup();
+    let id = t.w.movie;
+    let file = file_of(&t.w, id);
+    let mut info = FileRepo::media_info(&t.w.repos, file).unwrap().unwrap();
+    info.duration_ms = Some(40 * MIN);
+    FileRepo::set_probe(&t.w.repos, file, info).unwrap();
+    let tok = t.w.login("alice").await;
+    let report =
+        async |path: &str, at: i64| {
+            let r =
+                t.w.send(get(path).method(axum::http::Method::POST).token(&tok).json(
+                    serde_json::json!({"ItemId": id.to_string(), "PositionTicks": at * 10_000}),
+                ))
+                .await;
+            assert_eq!(r.status, StatusCode::NO_CONTENT);
+            let r = t.w.send(get(&format!("/Items/{id}")).token(&tok)).await;
+            let d = &r.json()["UserData"];
+            (
+                d["Played"].as_bool().unwrap(),
+                d["PlaybackPositionTicks"].as_i64().unwrap() / 10_000,
+            )
+        };
+    let mark = |from: i64, to: i64| {
+        let v = vec![seg(id, SegmentKind::Outro, from, to)];
+        t.segs.replace(id, SegmentSource::Chapter, 1, v).unwrap();
+    };
+    let stop = "/Sessions/Playing/Stopped";
+    let at = 35 * MIN;
+    for (from, to, why) in [
+        (15 * MIN, 40 * MIN, "a wrong mark far from the end"),
+        (34 * MIN, 37 * MIN, "a scene follows"),
+        (34 * MIN, 45 * MIN, "the mark of a longer version"),
+    ] {
+        mark(from, to);
+        assert_eq!(report(stop, at).await, (false, at), "{why}");
+    }
+    mark(35 * MIN, 40 * MIN);
+    assert_eq!(
+        report(stop, 34 * MIN).await,
+        (false, 34 * MIN),
+        "before them"
+    );
+    assert_eq!(report(stop, at - 400).await, (true, 0));
+}

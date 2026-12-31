@@ -182,27 +182,18 @@ impl Requests {
             all.filter(|s| next.is_none() || !kept.contains(s))
                 .collect()
         };
+        // Written down first: when the server ends right after the delete, the service still hears of it. While the request
+        // is there, nothing is called off (`still_unwanted`), and no round comes in between (`sending`).
         let call = self.call_for(&r, going)?;
-        {
-            let rt = self.rt();
-            if rt.busy.contains(&id) {
-                return Err(EngineError::invalid(
-                    "request",
-                    "Die Dateien dieser Anfrage werden gerade gelöscht. Versuch es gleich noch mal.",
-                ));
+        if let Some(c) = call.clone() {
+            self.calls(|l| l.push(c))?;
+        }
+        let kept: Vec<u32> = kept.iter().copied().collect();
+        if let Err(e) = self.leave_or_go(&r, next, &kept) {
+            if let Some(c) = &call {
+                self.calls(|l| l.retain(|x| x != c))?;
             }
-            let kept: Vec<u32> = kept.iter().copied().collect();
-            let done = match next {
-                Some(user) => self
-                    .c
-                    .repo
-                    .hand_over(id, user, &kept, r.state, self.now())?,
-                None => self.c.repo.delete_if_state(id, r.state)?,
-            };
-            if !done {
-                // It came in the same moment.
-                return Err(EngineError::Forbidden);
-            }
+            return Err(e);
         }
         if next.is_some() {
             self.save_also(id, also.get(1..).unwrap_or_default())?;
@@ -212,12 +203,32 @@ impl Requests {
         }
         // The quota still counts it: taking back and asking again must not get round the limit.
         self.log_deleted(&r)?;
-        let tell = call.is_some();
-        if let Some(c) = call {
-            self.calls(|l| l.push(c))?;
-        }
         self.emit(id);
-        Ok(tell)
+        Ok(call.is_some())
+    }
+
+    /// The request goes, or belongs to `next` from now on, with the seasons that are `kept`.
+    fn leave_or_go(&self, r: &Request, next: Option<Id>, kept: &[u32]) -> Result<()> {
+        let rt = self.rt();
+        if rt.busy.contains(&r.id) {
+            return Err(EngineError::invalid(
+                "request",
+                "Die Dateien dieser Anfrage werden gerade gelöscht. Versuch es gleich noch mal.",
+            ));
+        }
+        let done = match next {
+            Some(user) => self
+                .c
+                .repo
+                .hand_over(r.id, user, kept, r.state, self.now())?,
+            None => self.c.repo.delete_if_state(r.id, r.state)?,
+        };
+        if done {
+            Ok(())
+        } else {
+            // It came in the same moment.
+            Err(EngineError::Forbidden)
+        }
     }
 
     fn call_for(&self, r: &Request, seasons: BTreeSet<u32>) -> Result<Option<CallOff>> {

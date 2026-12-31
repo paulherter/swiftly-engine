@@ -3,6 +3,7 @@
 use engine_domain::{EngineError, Id, Provider, ProviderRef, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::repo::versions;
 use crate::sql::{DbResult, get_enum, get_id, idb, to_json};
 use crate::sync::Tx;
 
@@ -60,7 +61,7 @@ pub fn provider_set(tx: &mut Tx<'_>, r: &ProviderRef) -> Result<()> {
         )
         .db()?;
     tx.touch_item(r.item_id);
-    Ok(())
+    versions::settle(tx, r.item_id)
 }
 
 /// Like [`provider_set`], but only over a row that is unsure (confidence below 1). A tag id has no
@@ -78,6 +79,7 @@ pub fn provider_set_if_unsure(tx: &mut Tx<'_>, r: &ProviderRef) -> Result<bool> 
         .db()?;
     if n > 0 {
         tx.touch_item(r.item_id);
+        versions::settle(tx, r.item_id)?;
     }
     Ok(n > 0)
 }

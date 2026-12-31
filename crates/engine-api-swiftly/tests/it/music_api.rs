@@ -952,6 +952,45 @@ async fn search_finds_artists_albums_and_tracks_and_genres_answer() {
     assert_eq!(r.json()["genres"].as_array().unwrap().len(), 0);
 }
 
+// The song that is called like that comes before the twelve that only contain it, a small slip is forgiven, and nobody
+// without the library hears of it.
+#[tokio::test]
+async fn music_search_ranks_before_it_cuts_and_knows_the_artist_of_a_song() {
+    let w = world();
+    let m = add_music(&w);
+    let (alice, bob) = (w.login("alice").await, w.login("bob").await);
+    let lib = ItemRepo::by_id(&w.repos, m.t1).unwrap().unwrap().library_id;
+    let mut songs: Vec<String> = (0..20).map(|n| format!("A Gem {n:02}")).collect();
+    songs.push("Gem".into());
+    ItemRepo::upsert_batch(
+        &w.repos,
+        songs
+            .iter()
+            .map(|t| {
+                let album = Some(ParentRef::Existing(m.first));
+                node(lib, ItemKind::Track, t, album, None, None, vec![], vec![])
+            })
+            .collect(),
+    )
+    .unwrap();
+    let ask = async |q: &str, token: &str| {
+        w.send(get(&format!("/music/search?q={q}&limit=5")).token(token))
+            .await
+            .json()
+    };
+    let v = ask("gem", &alice).await;
+    assert_eq!(titles(&v, "tracks").len(), 5);
+    assert_eq!(titles(&v, "tracks")[0], "Gem");
+    let v = ask("alpha%20band%20opener", &alice).await;
+    assert_eq!(titles(&v, "tracks"), ["Opener"]);
+    let v = ask("openar", &alice).await;
+    assert_eq!(titles(&v, "tracks"), ["Opener"]);
+    for q in ["gem", "openar", "alpha%20band%20opener"] {
+        let v = ask(q, &bob).await;
+        assert!(titles(&v, "tracks").is_empty(), "{q}");
+    }
+}
+
 fn tag_artist(w: &World, track: Id, artist: &str) {
     let row = ItemRepo::by_id(&w.repos, track).unwrap().unwrap();
     let mut info = audio_info("mp3", "mp3", 320_000, 200_000);

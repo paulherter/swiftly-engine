@@ -8,9 +8,11 @@ use std::sync::Arc;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, extract::DefaultBodyLimit};
-use engine_api_jellyfin::tasks::{CancelOutcome, RunOutcome, TaskHost, TaskInfo, TaskTrigger};
+use engine_api_jellyfin::tasks::{
+    CancelOutcome, NightWindow, RunOutcome, TaskHost, TaskInfo, TaskTrigger,
+};
 use engine_core::Session;
 use engine_domain::EngineError;
 use serde::Deserialize;
@@ -103,6 +105,11 @@ type Backups = Option<Extension<Arc<dyn BackupHost>>>;
 pub(crate) fn routes() -> Vec<Entry> {
     vec![
         ("/admin/tasks", &["GET"], get(list)),
+        (
+            "/admin/tasks/night-window",
+            &["PUT"],
+            put(set_window).layer(DefaultBodyLimit::max(1024)),
+        ),
         (
             "/admin/tasks/{name}/run",
             &["POST"],
@@ -204,15 +211,48 @@ fn task_json(t: &TaskInfo) -> Value {
 /// `GET /admin/tasks`: the server's background jobs with trigger, last run and next run.
 async fn list(State(st): State<V1State>, tasks: Tasks, a: Authed) -> Result<Json<Value>, ApiError> {
     admin(&st, a).await?;
-    let list = match tasks {
-        Some(Extension(h)) => tokio::task::spawn_blocking(move || h.tasks())
+    let (list, night) = match tasks {
+        Some(Extension(h)) => tokio::task::spawn_blocking(move || (h.tasks(), h.night_window()))
             .await
             .map_err(|_| ApiError(EngineError::Io("task failed".into())))?,
-        None => Vec::new(),
+        None => (Vec::new(), None),
     };
-    Ok(Json(
-        json!({ "tasks": list.iter().map(task_json).collect::<Vec<_>>() }),
-    ))
+    Ok(Json(json!({
+        "tasks": list.iter().map(task_json).collect::<Vec<_>>(),
+        "nightWindow": night.map(window_json),
+    })))
+}
+
+fn window_json(w: NightWindow) -> Value {
+    json!({"startMinute": w.start_minute, "endMinute": w.end_minute, "fixed": w.fixed})
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowBody {
+    start_minute: u32,
+    end_minute: u32,
+}
+
+/// `PUT /admin/tasks/night-window`: when the night tasks run. Applies at once and is kept.
+async fn set_window(
+    State(st): State<V1State>,
+    tasks: Tasks,
+    a: Authed,
+    V1Json(b): V1Json<WindowBody>,
+) -> Result<Json<Value>, ApiError> {
+    let s = a.session;
+    let w = blocking(&st.core, move |c| {
+        c.require_admin(&s)?;
+        let Some(Extension(h)) = tasks else {
+            return Err(EngineError::NotFound);
+        };
+        h.set_night_window(b.start_minute, b.end_minute)?;
+        c.audit(&s, "night-window", &(b.start_minute, b.end_minute));
+        h.night_window().ok_or(EngineError::NotFound)
+    })
+    .await?;
+    Ok(Json(window_json(w)))
 }
 
 /// `POST /admin/tasks/{name}/run`: starts the job once. 202 `{started: true}`; a job that runs

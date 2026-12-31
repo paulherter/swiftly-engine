@@ -24,6 +24,7 @@ describe('notice text', () => {
   it('names who needs an invitation link after the update, and opens the people', () => {
     expect(noticeText({ event: 'password_needed', args: { count: 2, names: 'Anna, Ben' } }, tr)).toEqual({ title: '2 Personen brauchen einen Einladungslink', sub: 'Anna, Ben' });
     expect(noticeText({ event: 'password_needed', args: { count: 1, names: 'Anna' } }, tr)).toEqual({ title: 'Eine Person braucht einen Einladungslink', sub: 'Anna' });
+    expect(noticeText({ event: 'plugin_message', args: { plugin: 'Watched films', text: 'Done' } }, tr)).toEqual({ title: 'Watched films', sub: 'Done' });
     expect(noticeHref({ event: 'password_needed', itemId: null, requestId: null, issueId: null })).toBe('/settings/people');
   });
   it('every notice the server can send has words of its own', () => {

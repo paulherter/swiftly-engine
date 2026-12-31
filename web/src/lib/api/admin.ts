@@ -184,6 +184,8 @@ export interface LivePreset {
 export interface LiveOverview { tuners: LiveTuner[]; guides: LiveGuide[]; openStreams: number; presets: LivePreset[] }
 export interface LiveSourceInput { name: string; source: string; allowPrivateStreams?: boolean; fallbackOf?: string }
 
+/** When the night jobs run; `fixed`: an environment variable of the server says so. */
+export interface NightWindow { startMinute: number; endMinute: number; fixed: boolean }
 /** `GET /admin/tasks` (crates/engine-api-swiftly/src/tasks.rs): the server's real background jobs. */
 export interface TaskRun { startedAt: number; durationMs: number; ok: boolean; error: string | null; errorText: string | null }
 export interface AdminTask {
@@ -245,7 +247,8 @@ export const admin = {
   notifyPatch: (id: string, b: NotifyPatch) => call<NotifyTarget>('PATCH', `/admin/notifications/${id}`, b),
   notifyDelete: (id: string) => call<unknown>('DELETE', `/admin/notifications/${id}`),
   notifyTest: (id: string) => call<{ ok: boolean; message: string }>('POST', `/admin/notifications/${id}/test`),
-  tasks: () => call<{ tasks: AdminTask[] }>('GET', '/admin/tasks'),
+  tasks: () => call<{ tasks: AdminTask[]; nightWindow?: NightWindow | null }>('GET', '/admin/tasks'),
+  setNightWindow: (w: Pick<NightWindow, 'startMinute' | 'endMinute'>) => call<NightWindow>('PUT', '/admin/tasks/night-window', w),
   runTask: (key: string) => call<{ started: boolean; reason?: string }>('POST', `/admin/tasks/${encodeURIComponent(key)}/run`),
   cancelTask: (key: string) => call<{ cancelled: boolean; reason?: string }>('POST', `/admin/tasks/${encodeURIComponent(key)}/cancel`),
   backups: () => call<BackupList>('GET', '/admin/backups'),

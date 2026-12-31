@@ -14,10 +14,10 @@ export function put(list: MusicRequest[], got: MusicRequest, who: { id?: string;
 }
 
 /** Keeps the requests for music on an open page as they are on the server, as `follow` does it for films. */
-export function followMusic(o: { look: () => Promise<void>; now: () => (Pick<RequestRef, 'state'> & Pick<MusicRequest, 'progress'>)[]; told: (r: MusicRequest) => void }, link?: Pick<typeof events, 'up' | 'hold' | 'on' | 'onLink'>): { stop: () => void } {
+export function followMusic(o: { look: () => Promise<void>; now: () => (Pick<RequestRef, 'state'> & Pick<MusicRequest, 'progress'>)[]; told: (r: MusicRequest) => void; gone?: (id: string) => void }, link?: Pick<typeof events, 'up' | 'hold' | 'on' | 'onLink'>): { stop: () => void } {
   const needs = () => {
     const l = o.now().map(needsOfMusic);
     return l.includes('soon') ? 'soon' : l.includes('news') ? 'news' : 'off';
   };
-  return follow<MusicRequest>({ type: 'music_request', look: o.look, needs, told: (r) => o.told(withProgress(r)) }, link);
+  return follow<MusicRequest>({ type: 'music_request', look: o.look, needs, told: (r) => o.told(withProgress(r)), gone: o.gone }, link);
 }

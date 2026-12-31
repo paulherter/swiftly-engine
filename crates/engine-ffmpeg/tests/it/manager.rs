@@ -442,19 +442,53 @@ fn is_busy(e: &EngineError) -> bool {
 }
 
 #[test]
-fn quick_seek_restarts_are_refused() {
+fn quick_seek_restarts_wait_and_only_the_newest_gets_the_job() {
     let Some((d, c)) = setup(120) else { return };
     let ff = fake_ffmpeg(d.path(), SLEEPER);
     let mut l = limits();
-    l.wait_timeout = Duration::from_millis(1);
+    l.restart_gap = Duration::from_millis(400);
     let m = manager(d.path(), &ff, l);
     m.open(req("r1", "u", &c, false)).expect("open");
-    let _ = m.segment("r1", "u", 0);
-    let _ = m.segment("r1", "u", 12); // first restart: allowed
-    assert_eq!(m.job_starts(), 2);
-    let e = m.segment("r1", "u", 2).expect_err("restart within 1 s");
-    assert!(is_busy(&e), "{e:?}");
-    assert_eq!(m.job_starts(), 2, "the refused restart starts nothing");
+    let mut first = m.begin("r1", "u", 0).unwrap();
+    assert!(m.poll(&mut first).unwrap().is_none());
+    let mut jump = m.begin("r1", "u", 12).unwrap();
+    assert!(m.poll(&mut jump).unwrap().is_none());
+    assert_eq!(m.job_starts(), 2, "the first jump restarts at once");
+    // Two more jumps right away: neither is refused, none starts anything yet.
+    let mut older = m.begin("r1", "u", 2).unwrap();
+    assert!(m.poll(&mut older).expect("not Busy").is_none());
+    let mut newest = m.begin("r1", "u", 18).unwrap();
+    assert!(m.poll(&mut newest).expect("not Busy").is_none());
+    assert_eq!(m.job_starts(), 2, "still inside the gap");
+    std::thread::sleep(Duration::from_millis(450));
+    // The place the player left again must not take the job away from where it is now.
+    assert!(is_busy(&m.poll(&mut older).expect_err("given up")));
+    assert!(m.poll(&mut newest).expect("not Busy").is_none());
+    assert_eq!(m.job_starts(), 3, "one restart, for the newest jump");
+}
+
+/// A player that jumped asks for two parts at once, and the later one may come first.
+#[test]
+fn after_quick_seeks_the_neighbour_before_the_newest_is_not_refused() {
+    let Some((d, c)) = setup(120) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let mut l = limits();
+    l.restart_gap = Duration::from_millis(400);
+    let m = manager(d.path(), &ff, l);
+    m.open(req("n1", "u", &c, false)).expect("open");
+    let mut first = m.begin("n1", "u", 0).unwrap();
+    assert!(m.poll(&mut first).unwrap().is_none());
+    let mut jump = m.begin("n1", "u", 18).unwrap();
+    assert!(m.poll(&mut jump).unwrap().is_none());
+    let mut later = m.begin("n1", "u", 13).unwrap();
+    assert!(m.poll(&mut later).expect("not Busy").is_none());
+    let mut newest = m.begin("n1", "u", 12).unwrap();
+    assert!(m.poll(&mut newest).expect("not Busy").is_none());
+    assert_eq!(m.job_starts(), 2, "still inside the gap");
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(m.poll(&mut later).expect("13 is next to 12").is_none());
+    assert!(m.poll(&mut newest).expect("not Busy").is_none());
+    assert_eq!(m.job_starts(), 3, "one start for both");
 }
 
 #[test]
@@ -516,6 +550,21 @@ fn without_a_place_the_init_part_starts_ffmpeg_at_zero_for_nothing() {
     let info = m.open_at(req("n2", "u", &c, false), 72.5).expect("open");
     let _ = m.segment("n2", "u", -1);
     let _ = m.segment("n2", "u", i64::from(info.plan.index_at(72.5)));
+    assert_eq!(m.job_starts(), 1);
+}
+
+/// A film from its beginning, on a disk so slow that nothing is written when part 0 is asked for.
+#[test]
+fn part_zero_does_not_restart_the_job_that_is_about_to_write_it() {
+    let Some((d, c)) = setup(60) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let m = manager(d.path(), &ff, limits());
+    m.open_at(req("z1", "u", &c, false), 0.0).expect("open");
+    let from = Instant::now();
+    while m.job_starts() == 0 && from.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = m.segment("z1", "u", 0);
     assert_eq!(m.job_starts(), 1);
 }
 
@@ -1646,6 +1695,30 @@ fn a_jump_back_drops_what_an_earlier_job_left_ahead() {
     // Nothing between 2 and 10 is written: waiting for the running job would take minutes.
     let _ = m.segment("back", "u", 10);
     assert_eq!(m.job_starts(), 3, "a jump to a place nobody wrote restarts");
+}
+
+/// Ten minutes of a converted film are kept. A jump further back asked for a part that was deleted, and
+/// the running ffmpeg, long past it, was waited for until the request timed out.
+#[test]
+fn a_jump_back_to_a_deleted_part_makes_it_again() {
+    let Some((d, c)) = setup(120) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let mut l = limits();
+    l.restart_gap = Duration::ZERO;
+    let m = manager(d.path(), &ff, l);
+    m.open(req("gone", "u", &c, false)).expect("open");
+    let _ = m.segment("gone", "u", 0);
+    assert_eq!(m.job_starts(), 1);
+    let dir = m.session_path("gone", "u");
+    for i in 0..15 {
+        std::fs::write(dir.join(format!("{i}.m4s")), b"x").expect("write");
+    }
+    cleanup_behind(&dir, 14, 6);
+    assert!(!dir.join("2.m4s").exists() && dir.join("9.m4s").exists());
+    let _ = m.segment("gone", "u", 9);
+    assert_eq!(m.job_starts(), 1, "what is still there needs no new start");
+    let _ = m.segment("gone", "u", 2);
+    assert_eq!(m.job_starts(), 2, "nobody else would write part 2 again");
 }
 
 #[test]

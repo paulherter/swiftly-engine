@@ -10,6 +10,8 @@ New fields, filled by the detail call only (lists leave them out, absent when em
 - `genres`: names (already there; now also taken from the item view, same values as Jellyfin `Genres`).
 - `studios`: `[{id, name}]`. The id equals Jellyfin's `Studios[].Id`.
 - `files[]` gets `bitrate` (bits/s), `versionLabel` and `streams[]` (one list per file/version).
+- `files[].itemId`: the entry a version belongs to when it lies in a folder of its own and is not the title asked for. To match
+  that version again, name this id.
 - `files[].optimized`: `{levels: [1080, 720], readyAt}` when a pre-made mobile copy of that file is finished (made at night, no live conversion, independent of the transcoding switch); absent otherwise (the original plays as it is). One database read, no disk access.
 - `streams[]`: `index` (global per file, what playback takes), `kind` (`video|audio|subtitle`), `codec`, `language`,
   `title`, `displayTitle`, `isDefault`, `isForced`, `isExternal` (subtitle file next to the video),

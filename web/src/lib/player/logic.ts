@@ -180,22 +180,6 @@ export function ordered(eps: Item[]): Item[] {
   return [...eps].sort((a, b) => (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0) || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0));
 }
 
-export type SeriesTarget = { episode: Item; mode: 'start' | 'resume' | 'next' };
-/**
- * What Play does on a series: continue the episode in progress, else the first unwatched one after the last watched,
- * else the first episode. `null` when there are no episodes.
- */
-export function seriesTarget(eps: Item[]): SeriesTarget | null {
-  const list = ordered(eps).filter((e) => e.files.length > 0);
-  if (list.length === 0) return null;
-  const partial = list.find((e) => !e.userData?.played && (e.userData?.positionMs ?? 0) > 0);
-  if (partial) return { episode: partial, mode: 'resume' };
-  const lastSeen = list.map((e) => !!e.userData?.played).lastIndexOf(true);
-  if (lastSeen < 0) return { episode: list[0], mode: 'start' };
-  const next = list.slice(lastSeen + 1).find((e) => !e.userData?.played);
-  return next ? { episode: next, mode: 'next' } : { episode: list[0], mode: 'start' };
-}
-
 /** How long a watched title that was started again can be resumed (the engine's WATCHED_AGAIN_MS). */
 const WATCHED_AGAIN_MS = 60 * 24 * 3600 * 1000;
 
@@ -242,18 +226,33 @@ export function hlsCodecs(method: string | undefined): { video?: 'copy'; audio?:
   return {};
 }
 
+/** The limit a plan converts for, in kbit/s: the measured line, or less where the server allows less. The address of a converted film names it. */
+export function planLimit(url: string): number | undefined {
+  return Number(new URL(url, 'http://x').searchParams.get('maxKbps')) || undefined;
+}
+
+/** What the engine gives a converted picture when nobody names a limit (its DEFAULT_VIDEO_BITRATE). */
+const PICTURE_BPS = 8_000_000;
+/** The picture's part of a line, in bit/s: a fifth stays free for the peaks, and the sound has its own. */
+const pictureBps = (kbps: number): number => Math.min(PICTURE_BPS, Math.max(500_000, Math.round(kbps * 800) - 192_000));
+
 /**
  * The HLS address for a plan. With the plan's method the streams the browser takes are copied; without it the
  * engine picks copy or convert per stream.
  * Segments cannot send a header; the session cookie (same origin, GET only) authorizes them, so no token is in the address.
  * `startMs`: where the film begins; the engine starts reading there at once.
+ * `maxKbps`: what the line carries (`planLimit`). A converted film keeps to it; the engine would copy an H.264 picture as it is.
  */
-export function hlsPath(itemId: string, playSessionId: string, fileId: string, audioIndex?: number, method?: string, startMs?: number): string {
+export function hlsPath(itemId: string, playSessionId: string, fileId: string, audioIndex?: number, method?: string, startMs?: number, maxKbps?: number): string {
   const q = new URLSearchParams({ MediaSourceId: fileId, PlaySessionId: playSessionId });
   if (audioIndex !== undefined) q.set('AudioStreamIndex', String(audioIndex));
   const c = hlsCodecs(method);
   if (c.video) q.set('VideoCodec', c.video);
   if (c.audio) q.set('AudioCodec', c.audio);
+  if (method === 'transcode' && maxKbps) {
+    q.set('VideoCodec', 'h264');
+    q.set('VideoBitrate', String(pictureBps(maxKbps)));
+  }
   if (startMs !== undefined) q.set('StartMs', String(Math.max(0, Math.round(startMs))));
   return `videos/${itemId}/master.m3u8?${q}`;
 }
@@ -330,3 +329,10 @@ export function stallNudge(t: number, ranges: Array<[number, number]>, st: Stall
 /** A running film that ran out of data (the `waiting` event); a jump, the start and the last seconds are none. */
 export const ranDry = (v: Pick<HTMLVideoElement, 'seeking' | 'paused' | 'currentTime' | 'duration'>, started: boolean): boolean =>
   started && !v.seeking && !v.paused && !(v.duration - v.currentTime < 2);
+
+/** How long a running film asks for a server that does not answer before the page gives up: a restarted router, a tunnel, an update. */
+const AWAY_MS = 10 * 60_000;
+/** The wait before it is asked again, `sinceMs` after the film lost it; null: enough. */
+export const awayWaitMs = (sinceMs: number): number | null => (sinceMs >= AWAY_MS ? null : sinceMs < 60_000 ? 2000 : 5000);
+/** May the film get another new session? A moment after the last one only when it has played on since: at the same place the file itself is the trouble. */
+export const mayRenew = (o: { sinceMs: number; playedMs: number }): boolean => o.sinceMs >= 60_000 || o.playedMs >= 5000;

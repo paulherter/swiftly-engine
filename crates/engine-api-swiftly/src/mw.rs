@@ -84,6 +84,8 @@ pub fn takes_long(path: &str) -> bool {
         || p.contains("/admin/libraries/")
         || p.ends_with("/setup/libraries")
         || p.contains("/upload")
+        // Loads a plugin from its address first.
+        || p.ends_with("/plugins/check")
 }
 
 /// A path for the log: a long part or one with a digit may be the secret of a link and is left out.

@@ -2,14 +2,17 @@
 //! never leaves the library roots through a symlink (SECURITY.md 2.5), survives unreadable
 //! folders and symlink loops.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use engine_domain::{DirRow, UnreadClass, UnreadReason};
 use swiftly_naming::FileKind;
+
+use crate::pipeline;
+use crate::reach::Reach;
 
 /// A media file found in a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +31,8 @@ pub struct WalkFile {
 pub struct DirListing {
     pub path: PathBuf,
     pub mtime_ns: i64,
+    /// The file system the folder lies on (0 where there is no such number).
+    pub dev: u64,
     pub subdirs: u32,
     pub files: Vec<WalkFile>,
     /// Over sorted (name, size, mtime) of the media files, the subfolder count and the rule
@@ -214,6 +219,15 @@ fn created_ms(meta: &std::fs::Metadata) -> i64 {
 }
 
 #[cfg(unix)]
+fn device(meta: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::dev(meta)
+}
+#[cfg(not(unix))]
+fn device(_: &std::fs::Metadata) -> u64 {
+    0
+}
+
+#[cfg(unix)]
 fn inode(meta: &std::fs::Metadata) -> u64 {
     std::os::unix::fs::MetadataExt::ino(meta)
 }
@@ -338,18 +352,81 @@ fn glob(pattern: &str, name: &str) -> bool {
     pi == p.len()
 }
 
-struct Shared<'a> {
-    queue: Mutex<VecDeque<(PathBuf, bool)>>,
+/// What a walk goes through.
+#[derive(Debug, Clone, Default)]
+pub struct Walk {
+    pub starts: Vec<Start>,
+    /// `(canonical, configured)` pairs of the library roots: a symlink is followed only when its
+    /// canonical target lies inside one of them, and is then walked under its configured-root path.
+    pub roots: Vec<(PathBuf, PathBuf)>,
+    /// These folders are left out.
+    pub without: Vec<PathBuf>,
+    /// Also a start that does not descend enters the subfolders that are not in it.
+    pub known: Option<HashSet<PathBuf>>,
+    pub threads: usize,
+    pub images: bool,
+    pub books: bool,
+    pub music: bool,
+    /// Only the first folders, in the order of their paths, until they hold this many audio files.
+    pub first: Option<usize>,
+}
+
+/// One entry of a folder that is entered next.
+struct Sub {
+    path: PathBuf,
+    /// Found through a link: `path` is the real one, and counts only where it was found first.
+    linked: bool,
+}
+
+/// What a look into one folder found. Nothing of it counts before the walk takes it: a look that
+/// was given up may still end, much later.
+#[derive(Default)]
+struct Listed {
+    warnings: Vec<String>,
+    /// Not everything could be read.
+    failed: bool,
+    /// The folder counts as listed (an ignored one does not, nor one that could not be opened).
+    listed: bool,
+    files: Vec<WalkFile>,
+    subs: Vec<Sub>,
+    skipped_symlinks: u64,
+    unread: Vec<(String, UnreadReason)>,
+    mtime_ns: i64,
+    dev: u64,
+}
+
+/// A folder that is being listed.
+struct Busy {
+    path: PathBuf,
+    recursive: bool,
+    drive: PathBuf,
+    /// Moves with every entry: a folder with many files on a slow disk takes long and is no
+    /// drive that hangs.
+    beat: Arc<AtomicU64>,
+    seen: u64,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct Inside {
+    queue: VecDeque<(PathBuf, bool)>,
+    busy: HashMap<u64, Busy>,
+    next: u64,
+    out: WalkResult,
+    visited: HashSet<PathBuf>,
+    audio: usize,
+    over: bool,
+}
+
+type List = fn(&Walk, &Path, &AtomicU64) -> Listed;
+
+struct Shared {
+    walk: Walk,
+    starts: HashSet<PathBuf>,
+    reach: Arc<Reach>,
+    list: List,
+    inside: Mutex<Inside>,
     cv: Condvar,
-    pending: AtomicUsize,
-    out: Mutex<WalkResult>,
-    visited: Mutex<HashSet<PathBuf>>,
-    skipped: AtomicU64,
-    roots: &'a [(PathBuf, PathBuf)],
-    cancel: &'a AtomicBool,
-    images: bool,
-    books: bool,
-    music: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -359,70 +436,82 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// Walks `starts` with `threads` workers. `roots` are `(canonical, configured)` pairs of the
-/// library roots: a symlink is followed only when its canonical target lies inside one of
-/// them, and is then walked under its configured-root path. The folders in `without` are left out.
-#[allow(clippy::too_many_arguments)]
-pub fn walk(
-    starts: &[Start],
-    roots: &[(PathBuf, PathBuf)],
-    without: &[PathBuf],
-    threads: usize,
-    cancel: &AtomicBool,
-    images: bool,
-    books: bool,
-    music: bool,
-) -> WalkResult {
-    walk_with(
-        starts,
-        roots,
-        without,
-        threads,
-        cancel,
-        [images, books, music],
-        list_dir,
-    )
+/// Walks with [`Walk::threads`] workers. A drive that gives no answer for a while is given up: the
+/// folder counts as failed, like every other one waiting on that drive, and the rest goes on.
+pub(crate) fn walk(walk: Walk, cancel: &AtomicBool, reach: &Arc<Reach>) -> WalkResult {
+    walk_with(walk, cancel, reach, list_dir)
 }
 
-fn walk_with(
-    starts: &[Start],
-    roots: &[(PathBuf, PathBuf)],
-    without: &[PathBuf],
-    threads: usize,
-    cancel: &AtomicBool,
-    [images, books, music]: [bool; 3],
-    list: fn(&Shared<'_>, &Path, bool),
-) -> WalkResult {
-    let shared = Shared {
-        queue: Mutex::new(VecDeque::new()),
-        cv: Condvar::new(),
-        pending: AtomicUsize::new(0),
-        out: Mutex::new(WalkResult::default()),
-        visited: Mutex::new(without.iter().cloned().collect()),
-        skipped: AtomicU64::new(0),
-        roots,
-        cancel,
-        images,
-        books,
-        music,
+fn walk_with(walk: Walk, cancel: &AtomicBool, reach: &Arc<Reach>, list: List) -> WalkResult {
+    let mut inside = Inside {
+        visited: walk.without.iter().cloned().collect(),
+        ..Inside::default()
     };
-    {
-        let mut q = lock(&shared.queue);
-        let mut seen = lock(&shared.visited);
-        for s in starts {
-            if seen.insert(s.path.clone()) {
-                shared.pending.fetch_add(1, Ordering::SeqCst);
-                q.push_back((s.path.clone(), s.recursive));
+    let mut starts: Vec<&Start> = walk.starts.iter().collect();
+    if walk.first.is_some() {
+        starts.sort_by(|a, b| b.path.cmp(&a.path));
+    }
+    for s in starts {
+        if inside.visited.insert(s.path.clone()) {
+            inside.queue.push_back((s.path.clone(), s.recursive));
+        }
+    }
+    let threads = if walk.first.is_some() {
+        1
+    } else {
+        walk.threads.max(1)
+    };
+    let shared = Arc::new(Shared {
+        starts: walk.starts.iter().map(|s| s.path.clone()).collect(),
+        walk,
+        reach: Arc::clone(reach),
+        list,
+        inside: Mutex::new(inside),
+        cv: Condvar::new(),
+    });
+    let mut workers = (0..threads).filter(|_| spawn(&shared)).count();
+    let within = reach.within();
+    let tick = (within / 4).clamp(Duration::from_millis(5), Duration::from_millis(100));
+    let mut inside = lock(&shared.inside);
+    while !(inside.queue.is_empty() && inside.busy.is_empty()) {
+        if workers == 0 {
+            // No thread to be had: nothing is known about what is left.
+            let left: Vec<PathBuf> = inside.queue.drain(..).map(|(p, _)| p).collect();
+            inside.out.failed.extend(left);
+            break;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        inside = match shared.cv.wait_timeout(inside, tick) {
+            Ok((g, _)) => g,
+            Err(p) => p.into_inner().0,
+        };
+        let mut hung: Vec<u64> = Vec::new();
+        for (id, b) in &mut inside.busy {
+            let beat = b.beat.load(Ordering::Relaxed);
+            if beat != b.seen {
+                (b.seen, b.since) = (beat, Instant::now());
+            } else if b.since.elapsed() > within {
+                hung.push(*id);
+            }
+        }
+        for id in hung {
+            let Some(b) = inside.busy.remove(&id) else {
+                continue;
+            };
+            reach.give_up(&b.drive);
+            inside.out.failed.push(b.path);
+            // Its thread hangs with the drive: another one takes its place.
+            if !spawn(&shared) {
+                workers -= 1;
             }
         }
     }
-    std::thread::scope(|scope| {
-        for _ in 0..threads.max(1) {
-            scope.spawn(|| worker(&shared, list));
-        }
-    });
-    let mut out = std::mem::take(&mut *lock(&shared.out));
-    out.skipped_symlinks = shared.skipped.load(Ordering::SeqCst);
+    inside.over = true;
+    shared.cv.notify_all();
+    let mut out = std::mem::take(&mut inside.out);
+    drop(inside);
     out.cancelled = cancel.load(Ordering::SeqCst);
     out.listings.sort_by(|a, b| a.path.cmp(&b.path));
     out.unread
@@ -430,45 +519,155 @@ fn walk_with(
     out
 }
 
-fn worker(sh: &Shared<'_>, list: fn(&Shared<'_>, &Path, bool)) {
+fn spawn(shared: &Arc<Shared>) -> bool {
+    let sh = Arc::clone(shared);
+    std::thread::Builder::new()
+        .name("scan-walk".into())
+        .spawn(move || worker(&sh))
+        .inspect_err(|e| tracing::warn!(error = %e, "no thread to read folders"))
+        .is_ok()
+}
+
+fn worker(sh: &Shared) {
+    let mut inside = lock(&sh.inside);
     loop {
-        let job = {
-            let mut q = lock(&sh.queue);
-            loop {
-                if let Some(job) = q.pop_front() {
-                    break Some(job);
-                }
-                if sh.pending.load(Ordering::SeqCst) == 0 {
-                    break None;
-                }
-                q = match sh.cv.wait(q) {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-            }
+        if inside.over {
+            return;
+        }
+        let next = if sh.walk.first.is_some() {
+            inside.queue.pop_back()
+        } else {
+            inside.queue.pop_front()
         };
-        let Some((path, recursive)) = job else {
+        let Some((path, recursive)) = next else {
+            inside = match sh.cv.wait(inside) {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            continue;
+        };
+        let root = pipeline::root_of(&path, &sh.walk.roots);
+        let drive = sh.reach.drive(&path, root);
+        if sh.reach.is_silent(&drive) {
+            inside.out.failed.push(path);
             sh.cv.notify_all();
+            continue;
+        }
+        let id = inside.next;
+        inside.next += 1;
+        let beat = Arc::new(AtomicU64::new(0));
+        inside.busy.insert(
+            id,
+            Busy {
+                path: path.clone(),
+                recursive,
+                drive: drive.clone(),
+                beat: Arc::clone(&beat),
+                seen: 0,
+                since: Instant::now(),
+            },
+        );
+        drop(inside);
+        // A panic must still end the look, else the walk waits until it counts as a dead drive.
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sh.reach.look_first(&path);
+            (sh.list)(&sh.walk, &path, &beat)
+        }));
+        let found = found.unwrap_or_else(|_| {
+            tracing::warn!(dir = %path.display(), "listing a folder panicked, it counts as failed");
+            Listed {
+                failed: true,
+                ..Listed::default()
+            }
+        });
+        inside = lock(&sh.inside);
+        let Some(b) = inside.busy.remove(&id) else {
+            // Given up long ago, and another thread took this one's place.
+            sh.reach.answers(&drive);
             return;
         };
-        // A panic must still reach the pending count below, else every other worker waits forever.
-        if !sh.cancel.load(Ordering::SeqCst)
-            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list(sh, &path, recursive)))
-                .is_err()
-        {
-            tracing::warn!(dir = %path.display(), "listing a folder panicked, it counts as failed");
-            lock(&sh.out).failed.push(path);
-        }
-        let _q = lock(&sh.queue);
-        if sh.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-            sh.cv.notify_all();
-        }
+        take(sh, &mut inside, b, found);
+        sh.cv.notify_all();
     }
 }
 
+/// Adds what was found in a folder to the walk and queues the folders below it.
+fn take(sh: &Shared, inside: &mut Inside, at: Busy, found: Listed) {
+    let Listed {
+        warnings,
+        failed,
+        listed,
+        files,
+        subs,
+        skipped_symlinks,
+        unread,
+        mtime_ns,
+        dev,
+    } = found;
+    let out = &mut inside.out;
+    out.warnings.extend(warnings);
+    out.skipped_symlinks += skipped_symlinks;
+    for (ext, reason) in unread {
+        match out
+            .unread
+            .iter_mut()
+            .find(|c| c.ext == ext && c.reason == reason)
+        {
+            Some(c) => c.count += 1,
+            None => out.unread.push(UnreadClass {
+                ext,
+                reason,
+                count: 1,
+            }),
+        }
+    }
+    if failed {
+        // A partial listing is still a listing, but never trusted for "vanished" decisions.
+        out.failed.push(at.path.clone());
+    }
+    if !listed {
+        return;
+    }
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    // Subfolders that are starts of their own: they count like the others, or the fingerprint of
+    // this folder would depend on where the walk began.
+    let mut own_starts = 0usize;
+    for s in subs {
+        if inside.visited.insert(s.path.clone()) {
+            subdirs.push(s.path);
+        } else if !s.linked && sh.starts.contains(&s.path) {
+            own_starts += 1;
+        }
+    }
+    let n_sub = u32::try_from(subdirs.len() + own_starts).unwrap_or(u32::MAX);
+    inside.audio += files.iter().filter(|f| f.kind == FileKind::Audio).count();
+    out.listings.push(DirListing {
+        path: at.path,
+        mtime_ns,
+        dev,
+        subdirs: n_sub,
+        fingerprint: fingerprint(&files, n_sub),
+        files,
+    });
+    if !at.recursive {
+        match &sh.walk.known {
+            Some(known) => subdirs.retain(|s| !known.contains(s)),
+            None => subdirs.clear(),
+        }
+    }
+    if let Some(most) = sh.walk.first {
+        subdirs.sort_by(|a, b| b.cmp(a));
+        if inside.audio >= most {
+            inside.queue.clear();
+            return;
+        }
+    }
+    inside.queue.extend(subdirs.into_iter().map(|s| (s, true)));
+}
+
 /// The configured-root path of a canonical path, `None` when it lies outside every root.
-fn inside_roots(sh: &Shared<'_>, canonical: &Path) -> Option<PathBuf> {
-    sh.roots.iter().find_map(|(canon, configured)| {
+fn inside_roots(walk: &Walk, canonical: &Path) -> Option<PathBuf> {
+    walk.roots.iter().find_map(|(canon, configured)| {
         canonical
             .strip_prefix(canon)
             .ok()
@@ -485,39 +684,37 @@ fn no_answer(e: &std::io::Error) -> bool {
         && !matches!(e.raw_os_error(), Some(40 | 62))
 }
 
-fn list_dir(sh: &Shared<'_>, dir: &Path, recursive: bool) {
+fn list_dir(walk: &Walk, dir: &Path, beat: &AtomicU64) -> Listed {
+    let mut out = Listed::default();
     let Ok(read) = std::fs::read_dir(dir) else {
-        lock(&sh.out).failed.push(dir.to_path_buf());
-        return;
+        out.failed = true;
+        return out;
     };
     let ignore = match IgnoreRules::read(dir) {
         Ok(i) => i,
         Err(msg) => {
             // Unusable .ignore: keep the folder's items (it is "failed"), tell the admin.
-            let mut out = lock(&sh.out);
             out.warnings.push(msg);
-            out.failed.push(dir.to_path_buf());
-            return;
+            out.failed = true;
+            return out;
         }
     };
     if let Some(i) = ignore.as_ref().filter(|i| i.skipped > 0) {
-        lock(&sh.out).warnings.push(format!(
+        out.warnings.push(format!(
             "{}: {} .ignore patterns skipped (limits: {MAX_PATTERNS} patterns, {MAX_STARS} stars, {MAX_PATTERN_LEN} chars)",
             dir.display(),
             i.skipped
         ));
     }
     if ignore.as_ref().is_some_and(|i| i.all) {
-        return; // the whole folder is ignored: it is simply not listed
+        return out; // the whole folder is ignored: it is simply not listed
     }
     let in_video_ts = is_video_ts(dir);
-    let mut files: Vec<WalkFile> = Vec::new();
-    let mut subdirs: Vec<PathBuf> = Vec::new();
     let mut entries = 0u32;
-    let mut read_failed = false;
     for entry in read {
+        beat.fetch_add(1, Ordering::Relaxed);
         let Ok(entry) = entry else {
-            read_failed = true;
+            out.failed = true;
             continue;
         };
         entries += 1;
@@ -531,7 +728,7 @@ fn list_dir(sh: &Shared<'_>, dir: &Path, recursive: bool) {
         let ft = match entry.file_type() {
             Ok(ft) => ft,
             Err(e) => {
-                read_failed |= no_answer(&e);
+                out.failed |= no_answer(&e);
                 continue;
             }
         };
@@ -540,27 +737,29 @@ fn list_dir(sh: &Shared<'_>, dir: &Path, recursive: bool) {
             let canonical = match std::fs::canonicalize(&path) {
                 Ok(c) => c,
                 Err(e) => {
-                    read_failed |= no_answer(&e); // else a dangling link
+                    out.failed |= no_answer(&e); // else a dangling link
                     continue;
                 }
             };
-            let Some(display) = inside_roots(sh, &canonical) else {
-                sh.skipped.fetch_add(1, Ordering::SeqCst);
+            let Some(display) = inside_roots(walk, &canonical) else {
+                out.skipped_symlinks += 1;
                 continue;
             };
             let meta = match std::fs::metadata(&canonical) {
                 Ok(m) => m,
                 Err(e) => {
-                    read_failed |= no_answer(&e);
+                    out.failed |= no_answer(&e);
                     continue;
                 }
             };
             if meta.is_dir() {
                 // A linked folder is walked under its real path, once.
-                if junk_dir(name) || !lock(&sh.visited).insert(display.clone()) {
-                    continue;
+                if !junk_dir(name) {
+                    out.subs.push(Sub {
+                        path: display,
+                        linked: true,
+                    });
                 }
-                subdirs.push(display);
                 continue;
             }
             (false, meta.is_file(), Some(meta))
@@ -568,23 +767,26 @@ fn list_dir(sh: &Shared<'_>, dir: &Path, recursive: bool) {
             (ft.is_dir(), ft.is_file(), None)
         };
         if is_dir {
-            if !junk_dir(name) && lock(&sh.visited).insert(path.clone()) {
-                subdirs.push(path);
+            if !junk_dir(name) {
+                out.subs.push(Sub {
+                    path,
+                    linked: false,
+                });
             }
         } else if is_file
-            && let Some(kind) = relevant(name, in_video_ts, sh.images, sh.books, sh.music)
+            && let Some(kind) = relevant(name, in_video_ts, walk.images, walk.books, walk.music)
         {
             let meta = match meta {
                 Some(m) => m,
                 None => match entry.metadata() {
                     Ok(m) => m,
                     Err(e) => {
-                        read_failed |= no_answer(&e);
+                        out.failed |= no_answer(&e);
                         continue;
                     }
                 },
             };
-            files.push(WalkFile {
+            out.files.push(WalkFile {
                 name: name.to_owned(),
                 size: meta.len(),
                 mtime_ns: mtime_ns(&meta),
@@ -592,77 +794,170 @@ fn list_dir(sh: &Shared<'_>, dir: &Path, recursive: bool) {
                 inode: inode(&meta),
                 kind,
             });
-        } else if is_file && let Some((ext, reason)) = unread_reason(name) {
-            let mut out = lock(&sh.out);
-            match out
-                .unread
-                .iter_mut()
-                .find(|c| c.ext == ext && c.reason == reason)
-            {
-                Some(c) => c.count += 1,
-                None => out.unread.push(UnreadClass {
-                    ext,
-                    reason,
-                    count: 1,
-                }),
-            }
+        } else if is_file && let Some(unread) = unread_reason(name) {
+            out.unread.push(unread);
         }
     }
-    if read_failed && entries == 0 {
-        lock(&sh.out).failed.push(dir.to_path_buf());
-        return;
+    if out.failed && entries == 0 {
+        return out;
     }
-    files.sort_by(|a, b| a.name.cmp(&b.name));
-    let n_sub = u32::try_from(subdirs.len()).unwrap_or(u32::MAX);
-    let dir_mtime = std::fs::metadata(dir).map_or(0, |m| mtime_ns(&m));
-    let listing = DirListing {
-        path: dir.to_path_buf(),
-        mtime_ns: dir_mtime,
-        subdirs: n_sub,
-        fingerprint: fingerprint(&files, n_sub),
-        files,
-    };
-    if read_failed {
-        // A partial listing is still a listing, but never trusted for "vanished" decisions.
-        lock(&sh.out).failed.push(dir.to_path_buf());
-    }
-    lock(&sh.out).listings.push(listing);
-    if recursive {
-        let mut q = lock(&sh.queue);
-        for s in subdirs {
-            sh.pending.fetch_add(1, Ordering::SeqCst);
-            q.push_back((s, true));
-        }
-        sh.cv.notify_all();
-    }
+    out.listed = true;
+    out.files.sort_by(|a, b| a.name.cmp(&b.name));
+    (out.mtime_ns, out.dev) = std::fs::metadata(dir).map_or((0, 0), |m| (mtime_ns(&m), device(&m)));
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn below(starts: &[&str]) -> Walk {
+        let start = |p: &&str| Start {
+            path: PathBuf::from(*p),
+            recursive: true,
+        };
+        Walk {
+            starts: starts.iter().map(start).collect(),
+            roots: starts
+                .iter()
+                .map(|p| (PathBuf::from(*p), PathBuf::from(*p)))
+                .collect(),
+            threads: 2,
+            ..Walk::default()
+        }
+    }
+
+    /// The walk in a thread of its own: one that hangs fails the test instead of holding it.
+    fn within_ten_seconds(walk: Walk, reach: &Arc<Reach>, list: List) -> WalkResult {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reach = Arc::clone(reach);
+        std::thread::spawn(move || {
+            let _ = tx.send(walk_with(walk, &AtomicBool::new(false), &reach, list));
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the walk hangs")
+    }
+
+    fn folder(subs: &[&Path]) -> Listed {
+        Listed {
+            listed: true,
+            subs: subs
+                .iter()
+                .map(|p| Sub {
+                    path: p.to_path_buf(),
+                    linked: false,
+                })
+                .collect(),
+            ..Listed::default()
+        }
+    }
+
     #[test]
     fn a_panicking_folder_does_not_hang_the_walk() {
-        fn boom(_: &Shared<'_>, _: &Path, _: bool) {
+        fn boom(_: &Walk, _: &Path, _: &AtomicU64) -> Listed {
             panic!("listing failed");
         }
-        let starts: Vec<Start> = ["/a", "/b", "/c"]
-            .iter()
-            .map(|p| Start {
-                path: PathBuf::from(p),
-                recursive: true,
-            })
-            .collect();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let cancel = AtomicBool::new(false);
-            let out = walk_with(&starts, &[], &[], 2, &cancel, [false; 3], boom);
-            let _ = tx.send(out.failed.len());
-        });
-        let failed = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("walk hung after a panic");
-        assert_eq!(failed, 3);
+        let reach = Arc::new(Reach::new(Duration::from_secs(60)));
+        let out = within_ten_seconds(below(&["/a", "/b", "/c"]), &reach, boom);
+        assert_eq!(out.failed.len(), 3);
+    }
+
+    #[test]
+    fn a_drive_that_hangs_while_it_is_listed_is_given_up_and_the_others_are_read() {
+        static HANGS: AtomicBool = AtomicBool::new(true);
+        // `/dead` answers, everything below it hangs; `/fine` has a hundred folders.
+        fn list(_: &Walk, dir: &Path, _: &AtomicU64) -> Listed {
+            while dir.starts_with("/dead")
+                && dir != Path::new("/dead")
+                && HANGS.load(Ordering::SeqCst)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if dir.components().count() > 2 {
+                return folder(&[]);
+            }
+            let all: Vec<PathBuf> = (0..100).map(|n| dir.join(n.to_string())).collect();
+            folder(&all.iter().map(PathBuf::as_path).collect::<Vec<_>>())
+        }
+        let reach = Arc::new(Reach::new(Duration::from_millis(200)));
+        let out = within_ten_seconds(below(&["/dead", "/fine"]), &reach, list);
+        let fine = |p: &&PathBuf| p.starts_with("/fine");
+        assert_eq!(
+            out.listings.len(),
+            102,
+            "both tops and all of the good drive"
+        );
+        assert_eq!(out.failed.len(), 100, "whatever lies on the dead one");
+        assert_eq!(out.failed.iter().filter(fine).count(), 0);
+        assert!(reach.is_silent(Path::new("/dead")));
+        // As long as it hangs nobody waits for it again.
+        let at = Instant::now();
+        let out = within_ten_seconds(below(&["/dead"]), &reach, list);
+        assert!(
+            at.elapsed() < Duration::from_millis(190),
+            "{:?}",
+            at.elapsed()
+        );
+        assert_eq!(out.failed, [PathBuf::from("/dead")]);
+        HANGS.store(false, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        while reach.is_silent(Path::new("/dead")) {
+            assert!(Instant::now() < end, "it answers again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let out = within_ten_seconds(below(&["/dead"]), &reach, list);
+        assert_eq!((out.listings.len(), out.failed.len()), (101, 0));
+    }
+
+    #[test]
+    fn a_large_folder_on_a_slow_disk_is_no_drive_that_hangs() {
+        fn slow(_: &Walk, _: &Path, beat: &AtomicU64) -> Listed {
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(20));
+                beat.fetch_add(1, Ordering::Relaxed);
+            }
+            folder(&[])
+        }
+        let reach = Arc::new(Reach::new(Duration::from_millis(300)));
+        let out = within_ten_seconds(below(&["/slow"]), &reach, slow);
+        assert_eq!((out.listings.len(), out.failed.len()), (1, 0));
+    }
+
+    #[test]
+    fn the_first_folders_are_those_of_a_whole_walk_in_its_order() {
+        fn list(_: &Walk, dir: &Path, _: &AtomicU64) -> Listed {
+            if dir.components().count() < 4 {
+                let all: Vec<PathBuf> = (0..5).rev().map(|n| dir.join(n.to_string())).collect();
+                return folder(&all.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+            }
+            let song = |n: u32| WalkFile {
+                name: format!("{n}.mp3"),
+                size: 1,
+                mtime_ns: 1,
+                created_ms: 1,
+                inode: 0,
+                kind: FileKind::Audio,
+            };
+            Listed {
+                files: (0..3).map(song).collect(),
+                ..folder(&[])
+            }
+        }
+        let reach = Arc::new(Reach::new(Duration::from_secs(60)));
+        let all = within_ten_seconds(below(&["/b", "/a"]), &reach, list).listings;
+        let some = Walk {
+            first: Some(20),
+            ..below(&["/b", "/a"])
+        };
+        let some = within_ten_seconds(some, &reach, list).listings;
+        assert_eq!(all.len(), 62);
+        let print = |l: &DirListing| (l.path.clone(), l.fingerprint);
+        assert_eq!(some.iter().filter(|l| !l.files.is_empty()).count(), 7);
+        assert!(
+            some.iter()
+                .map(print)
+                .eq(all.iter().take(some.len()).map(print))
+        );
     }
 
     #[test]

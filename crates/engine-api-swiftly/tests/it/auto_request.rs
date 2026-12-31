@@ -459,6 +459,89 @@ async fn the_show_switches_are_admin_only_and_the_server_enforces_them() {
     assert_eq!(n, [0, 1, 2]);
 }
 
+/// A library somebody may not open says nothing of what is in it: the title reads as one that is not here. Asking for it ends
+/// like asking for a blocked one, with no reason that tells it apart.
+#[tokio::test]
+async fn a_title_in_a_closed_library_reads_as_not_here_and_can_not_be_asked_for() {
+    let come = Arc::new(Come::default());
+    let (w, svc) = rig_with(Some(Arc::clone(&come)));
+    // Keeping something for later asks for nothing here: the request below is somebody else's.
+    let admin = Actor {
+        id: w.root_user,
+        admin: true,
+    };
+    svc.set_rights(&admin, Some(w.bob), &RequestRights::default())
+        .unwrap();
+    let (bob, root) = (w.login("bob").await, w.login("root").await);
+    let kept = call(Method::PUT, "/requests/watchlist/movie/604", &bob, None);
+    assert_eq!(w.send(kept).await.status, StatusCode::OK);
+    *come.0.lock().unwrap() = vec![(603, w.movie), (604, w.secret_movie)];
+    let body = json!({"kind": "movie", "tmdbId": 604});
+    let asked = w
+        .send(call(Method::POST, "/requests", &root, Some(body)))
+        .await;
+    svc.evaluate_open().unwrap();
+    let at = format!("/requests/{}", asked.json()["id"].as_str().unwrap());
+    let asked = w.send(get(&at).token(&root)).await.json();
+    assert_eq!(asked["state"], "available", "{asked}");
+    assert_eq!(asked["userId"], w.root_user.to_string());
+    let read = async |id: i64, who: &str| {
+        let r = w
+            .send(get(&format!("/discover/movie/{id}")).token(who))
+            .await;
+        let v = r.json();
+        (v["inLibrary"].clone(), v["itemId"].is_string())
+    };
+    assert_eq!(read(604, &bob).await, (json!(false), false));
+    assert_eq!(read(603, &bob).await, (json!(true), true));
+    assert_eq!(read(604, &root).await, (json!(true), true));
+    // Somebody else's fulfilled request does not tell it either, in the list of what was kept for later.
+    let done = w.send(get("/requests/watchlist").token(&bob)).await.json();
+    assert_eq!(done["titles"][0]["tmdbId"], 604, "{done}");
+    assert_eq!(done["titles"][0]["itemId"], Value::Null);
+    assert_eq!(done["titles"][0]["request"], Value::Null, "{done}");
+    let ask = async |id: i64, who: &str| {
+        let body = json!({"kind": "movie", "tmdbId": id});
+        w.send(call(Method::POST, "/requests", who, Some(body)))
+            .await
+    };
+    let no = ask(604, &bob).await;
+    assert_eq!(no.status, StatusCode::FORBIDDEN);
+    assert_eq!(no.json()["code"], "request_blocked");
+    assert_eq!(ask(603, &bob).await.status, StatusCode::OK);
+}
+
+/// Who may not ask for anything still finds what is here: the number in the catalogue leads to its page, and to nothing else.
+#[tokio::test]
+async fn without_the_right_to_ask_a_title_that_is_here_still_names_its_page() {
+    let come = Arc::new(Come::default());
+    let (w, svc) = rig_with(Some(Arc::clone(&come)));
+    *come.0.lock().unwrap() = vec![(603, w.movie), (604, w.secret_movie)];
+    let admin = Actor {
+        id: w.root_user,
+        admin: true,
+    };
+    let none = RequestRights {
+        perm: RequestPerm::NONE,
+        ..Default::default()
+    };
+    svc.set_rights(&admin, Some(w.bob), &none).unwrap();
+    let bob = w.login("bob").await;
+    let read = async |id: i64| {
+        w.send(get(&format!("/discover/movie/{id}")).token(&bob))
+            .await
+    };
+    let here = read(603).await;
+    assert_eq!(here.status, StatusCode::OK);
+    let v = here.json();
+    assert_eq!(v["itemId"], w.movie.to_string());
+    assert_eq!(v["inLibrary"], true);
+    assert_eq!(v["card"]["tmdbId"], 603);
+    for closed in [604, 605] {
+        assert_eq!(read(closed).await.status, StatusCode::FORBIDDEN, "{closed}");
+    }
+}
+
 /// What was kept for later and came is marked like every title of the library; what came into a closed library is not here.
 #[tokio::test]
 async fn a_title_that_came_moves_from_the_outside_list_to_the_favourites() {

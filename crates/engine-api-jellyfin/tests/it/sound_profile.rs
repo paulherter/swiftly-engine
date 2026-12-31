@@ -12,6 +12,14 @@ use crate::common::*;
 use crate::music::{Music, have_ffmpeg, seed, transcoding_on};
 
 fn converting_world(tag: &str, ffmpeg: &std::path::Path) -> (World, Music) {
+    converting_world_with(tag, ffmpeg, |c| c)
+}
+
+fn converting_world_with(
+    tag: &str,
+    ffmpeg: &std::path::Path,
+    more: impl FnOnce(engine_core::Core) -> engine_core::Core,
+) -> (World, Music) {
     let root = std::env::temp_dir().join(format!("engine-soundp-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut l = Limits::auto(false);
@@ -23,7 +31,7 @@ fn converting_world(tag: &str, ffmpeg: &std::path::Path) -> (World, Music) {
         HwInfo::none("test"),
         l,
     );
-    let w = world_with(move |c| c.with_transcoder(mgr));
+    let w = world_with(move |c| more(c.with_transcoder(mgr)));
     transcoding_on(&w);
     let m = seed(&w);
     (w, m)
@@ -416,24 +424,6 @@ exec ffmpeg "$@"
     let _ = std::fs::remove_file(slow);
 }
 
-/// A script in place of ffmpeg that converts sound at `speed` times real time.
-fn paced(tag: &str, speed: u32) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let p = std::env::temp_dir().join(format!("engine-soundp-{tag}-{}.sh", std::process::id()));
-    let body = r#"#!/bin/sh
-case "$*" in *aformat=*) ;; *) exec ffmpeg -readrate SPEED "$@" ;; esac
-for a; do
-    shift
-    case "$a" in aformat=*) a="arealtime=speed=SPEED,$a" ;; esac
-    set -- "$@" "$a"
-done
-exec ffmpeg "$@"
-"#;
-    std::fs::write(&p, body.replace("SPEED", &speed.to_string())).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    p
-}
-
 /// The FLAC song of the world as `secs` seconds of noise, with its length in the database.
 fn noise(w: &World, m: &Music, secs: u32) {
     let ok = std::process::Command::new("ffmpeg")
@@ -481,16 +471,132 @@ async fn opened_with(
     w.app.clone().oneshot(req).await.unwrap()
 }
 
+/// A conversion that stops when 48 KiB of the growing file are there and goes on when the test says
+/// so, on a clock that always reads 0.6 s: how fast the machine is does not matter.
+struct Gate {
+    ff: std::path::PathBuf,
+    dir: std::path::PathBuf,
+    /// How often the program looked at the clock of the conversion.
+    looks: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl Gate {
+    fn new(tag: &str) -> Gate {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("engine-gate-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ff = dir.join("ffmpeg.sh");
+        // An m4a grows in the first of the two files that `tee` writes, every other copy in the last word.
+        let body = r#"#!/bin/sh
+part=
+for a; do
+    shift
+    case "$a" in
+    *flush_packets=1\]*)
+        part="${a#*flush_packets=1\]}"
+        part="$PWD/${part%%\|*}"
+        a="${a%%flush_packets=1\]*}flush_packets=1]DIR/all|${a#*\|}"
+        ;;
+    file:*.part)
+        part="${a#file:}"
+        a="file:DIR/all"
+        ;;
+    esac
+    set -- "$@" "$a"
+done
+[ -n "$part" ] || exec ffmpeg "$@"
+ffmpeg "$@" || exit 1
+head -c 49152 "DIR/all" >"$part"
+printf %s "$part" >"DIR/held.new"
+mv "DIR/held.new" "DIR/held"
+until [ -e "DIR/go" ]; do sleep 0.02; done
+tail -c +49153 "DIR/all" >>"$part"
+"#;
+        std::fs::write(&ff, body.replace("DIR", dir.to_str().unwrap())).unwrap();
+        std::fs::set_permissions(&ff, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Gate {
+            ff,
+            dir,
+            looks: std::sync::Arc::default(),
+        }
+    }
+
+    fn world(&self, tag: &str) -> (World, Music) {
+        let looks = std::sync::Arc::clone(&self.looks);
+        converting_world_with(tag, &self.ff, |c| {
+            c.with_copy_clock(Box::new(move |_| {
+                looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::time::Duration::from_millis(600)
+            }))
+        })
+    }
+
+    fn open(&self) {
+        std::fs::write(self.dir.join("go"), "").unwrap();
+    }
+
+    /// For the next conversion.
+    fn shut(&self) {
+        for f in ["go", "held"] {
+            let _ = std::fs::remove_file(self.dir.join(f));
+        }
+    }
+
+    /// Waits until the program gave up the conversion that stands still, for want of a listener.
+    fn given_up(&self) {
+        let part = std::fs::read_to_string(self.dir.join("held")).unwrap();
+        while std::path::Path::new(&part).exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.shut();
+    }
+
+    /// The answer the program gives while the conversion stands still, `None` when it looked at
+    /// what is there and waits. To send the growing file it looks twice, so a third look is a no.
+    async fn while_held<F: Future + Unpin>(&self, req: &mut F) -> Option<F::Output> {
+        use std::task::Poll;
+        let mut before = None;
+        let mut nap = std::time::Duration::from_millis(2);
+        loop {
+            let now =
+                std::future::poll_fn(|cx| Poll::Ready(std::pin::Pin::new(&mut *req).poll(cx)));
+            if let Poll::Ready(answer) = now.await {
+                return Some(answer);
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(nap);
+            if !self.dir.join("held").exists() {
+                continue;
+            }
+            let looks = self.looks.load(std::sync::atomic::Ordering::SeqCst);
+            if looks >= *before.get_or_insert(looks) + 3 {
+                return None;
+            }
+            // The next look of the program is due. Longer naps: a slow machine gets few steps too.
+            tokio::time::advance(std::time::Duration::from_millis(100)).await;
+            nap *= 2;
+        }
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// A long conversion is heard as soon as there is something to play, also by a second listener who
 /// joins it, and is whole in the end; one that is nearly done comes as a file with its length.
-#[tokio::test]
+/// The time stands still: only the test lets it and the conversions go on.
+#[tokio::test(start_paused = true)]
 async fn a_long_conversion_starts_at_once_and_a_short_one_comes_whole() {
     use http_body_util::BodyExt;
     if !have_ffmpeg() {
         return;
     }
-    let ff = paced("pace", 4);
-    let (w, m) = converting_world("pace", &ff);
+    let gate = Gate::new("pace");
+    let (w, m) = gate.world("pace");
     noise(&w, &m, 48);
     let t = w.login("alice").await;
     let uri = |kbps: u32| {
@@ -499,23 +605,22 @@ async fn a_long_conversion_starts_at_once_and_a_short_one_comes_whole() {
             m.t_flac
         )
     };
-    let begin = std::time::Instant::now();
-    let mut r = opened(&w, &t, &uri(128)).await;
-    let mut got = r
-        .body_mut()
-        .frame()
+    // 48 of 768 KB in 0.6 s: the rest takes long.
+    let long = uri(128);
+    let mut r = gate
+        .while_held(&mut Box::pin(opened(&w, &t, &long)))
         .await
-        .unwrap()
-        .unwrap()
-        .into_data()
-        .unwrap();
-    let first = begin.elapsed();
-    assert!(first.as_secs_f64() < 4.0, "the first byte took {first:?}");
+        .expect("a long conversion is not waited for");
     assert!(!r.headers().contains_key("content-length"));
-    let joined = opened(&w, &t, &uri(128)).await;
-    let second = begin.elapsed() - first;
-    assert!(second.as_secs_f64() < 2.0, "the second one took {second:?}");
-    let mut whole = got.split_off(0).to_vec();
+    assert_eq!(r.headers()["accept-ranges"], "none");
+    let start = r.body_mut().frame().await.unwrap().unwrap();
+    let mut whole = start.into_data().unwrap().to_vec();
+    let joined = gate
+        .while_held(&mut Box::pin(opened(&w, &t, &long)))
+        .await
+        .expect("nor by the second listener");
+    assert!(!joined.headers().contains_key("content-length"));
+    gate.open();
     whole.extend(r.into_body().collect().await.unwrap().to_bytes());
     let joined = joined.into_body().collect().await.unwrap().to_bytes();
     for (name, bytes) in [("first", &whole[..]), ("joined", &joined[..])] {
@@ -524,24 +629,34 @@ async fn a_long_conversion_starts_at_once_and_a_short_one_comes_whole() {
     }
     // Now it is there: a part of it, as a player asks for that seeks.
     let done = w
-        .send(get(&uri(128)).header("range", "bytes=1000-1999").token(&t))
+        .send(get(&long).header("range", "bytes=1000-1999").token(&t))
         .await;
     assert_eq!(done.status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(done.body.len(), 1000);
-    // Two seconds of work: worth the wait.
+    // 48 of 96 KB in 0.6 s: worth the wait.
     noise(&w, &m, 8);
-    let r = opened(&w, &t, &uri(96)).await;
+    gate.shut();
+    let short = uri(96);
+    let mut req = Box::pin(opened(&w, &t, &short));
+    let early = gate.while_held(&mut req).await;
+    assert!(early.is_none(), "{:?}", early.unwrap().headers());
+    gate.open();
+    let r = req.await;
     assert!(
         r.headers().contains_key("content-length"),
         "{:?}",
         r.headers()
     );
+    let bytes = r.into_body().collect().await.unwrap().to_bytes();
+    let secs = decoded_secs(&bytes, "short.m4a");
+    assert!((secs - 8.0).abs() < 0.1, "{secs} s");
     // A part of a song that is not made yet waits for the finished file.
-    let r = w
-        .send(get(&uri(64)).header("range", "bytes=100-199").token(&t))
-        .await;
-    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
-    let _ = std::fs::remove_file(ff);
+    gate.shut();
+    let mut req = Box::pin(w.send(get(&uri(64)).header("range", "bytes=100-199").token(&t)));
+    let early = gate.while_held(&mut req).await;
+    assert!(early.is_none(), "{:?}", early.unwrap().status);
+    gate.open();
+    assert_eq!(req.await.status, StatusCode::PARTIAL_CONTENT);
 }
 
 /// ffmpeg dies in the middle: the answer breaks off, it does not end like a whole song.
@@ -612,15 +727,15 @@ const AVPLAYER: (&str, &str) = (
 
 /// A player that asks for the first two bytes before anything else does not wait for a long song:
 /// it gets the growing file. Apple's player takes no file of unknown length, it is led to the
-/// playlist of the song. Both hear all of it.
-#[tokio::test]
+/// playlist of the song. Both hear all of it. The time stands still but for the playlist.
+#[tokio::test(start_paused = true)]
 async fn a_player_that_probes_a_long_song_starts_at_once() {
     use http_body_util::BodyExt;
     if !have_ffmpeg() {
         return;
     }
-    let ff = paced("probe", 4);
-    let (w, m) = converting_world("probe", &ff);
+    let gate = Gate::new("probe");
+    let (w, m) = gate.world("probe");
     noise(&w, &m, 48);
     let t = w.login("alice").await;
     for q in [
@@ -631,13 +746,15 @@ async fn a_player_that_probes_a_long_song_starts_at_once() {
             "/Audio/{}/universal?{q}&MaxStreamingBitrate=128000",
             m.t_flac
         );
-        let begin = std::time::Instant::now();
-        let r = opened_with(&w, &t, &uri, &[PROBE, AVPLAYER]).await;
-        let took = begin.elapsed().as_secs_f64();
-        assert!(took < 4.0, "{q}: the player waited {took} s");
+        let r = gate
+            .while_held(&mut Box::pin(opened_with(&w, &t, &uri, &[PROBE, AVPLAYER])))
+            .await
+            .unwrap_or_else(|| panic!("{q}: the player waits"));
         assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT, "{q}");
         let to = r.headers()["location"].to_str().unwrap().to_owned();
         assert!(to.starts_with("master.m3u8?"), "{to}");
+        gate.given_up();
+        tokio::time::resume();
         let world = &w;
         let page = |rest: String| {
             let uri = format!("/Audio/{}/{rest}", m.t_flac);
@@ -664,15 +781,17 @@ async fn a_player_that_probes_a_long_song_starts_at_once() {
         let secs = decoded_secs(&song, "probe-hls.m4a");
         assert!((secs - 48.0).abs() < 0.1, "{q}: the playlist has {secs} s");
 
-        let begin = std::time::Instant::now();
-        let r = opened_with(&w, &t, &uri, &[PROBE]).await;
-        let took = begin.elapsed().as_secs_f64();
-        assert!(took < 4.0, "{q}: the probe took {took} s");
+        tokio::time::pause();
+        let r = gate
+            .while_held(&mut Box::pin(opened_with(&w, &t, &uri, &[PROBE])))
+            .await
+            .unwrap_or_else(|| panic!("{q}: the probe waits"));
         assert_eq!(r.status(), StatusCode::OK, "{q}");
         // No length is named and no part is promised.
         assert!(!r.headers().contains_key("content-length"));
         assert!(!r.headers().contains_key("content-range"));
         assert_eq!(r.headers()["accept-ranges"], "none");
+        gate.open();
         let all = r.into_body().collect().await.unwrap().to_bytes();
         let secs = decoded_secs(&all, "probe-grown");
         assert!((secs - 48.0).abs() < 0.1, "{q}: the file has {secs} s");
@@ -682,6 +801,7 @@ async fn a_player_that_probes_a_long_song_starts_at_once() {
         let r = opened_with(&w, &t, &uri, &[PROBE, AVPLAYER]).await;
         assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT, "{q}");
         assert_eq!(r.headers()["content-range"], format!("bytes 0-1/{done}"));
+        gate.shut();
     }
     // A short song is worth the wait: its length is right from the first answer on.
     noise(&w, &m, 8);
@@ -689,9 +809,11 @@ async fn a_player_that_probes_a_long_song_starts_at_once() {
         "/Audio/{}/universal?Container=mp3&AudioCodec=mp3&MaxStreamingBitrate=96000",
         m.t_flac
     );
-    let r = opened_with(&w, &t, &uri, &[PROBE, AVPLAYER]).await;
-    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
-    let _ = std::fs::remove_file(ff);
+    let mut req = Box::pin(opened_with(&w, &t, &uri, &[PROBE, AVPLAYER]));
+    let early = gate.while_held(&mut req).await;
+    assert!(early.is_none(), "{:?}", early.unwrap().status());
+    gate.open();
+    assert_eq!(req.await.status(), StatusCode::PARTIAL_CONTENT);
 }
 
 /// The highest sample rate an app takes holds for a song that comes as a file, and a copy made for

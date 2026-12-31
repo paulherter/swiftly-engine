@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use engine_domain::{EngineError, Id, Result};
 use engine_domain::{Policy, UnratedItem};
@@ -24,6 +24,8 @@ pub const STREAM_TTL_MS: i64 = 12 * 3_600_000;
 /// A viewer who asked for nothing this long does not watch any more (a playlist is asked for every
 /// few seconds).
 const WATCHING_MS: i64 = 60_000;
+/// A paused player asks for nothing either. Only after this long its place goes to somebody else.
+const PAUSE_MS: i64 = 2 * 3_600_000;
 
 #[derive(Debug, Clone)]
 pub struct OpenStream {
@@ -210,6 +212,61 @@ impl Core {
         store.programs(guide_ids, min_end, max_start, limit)
     }
 
+    /// One page of what runs on `channels` in `time` (ends after the first, starts before the second), by
+    /// start, with the place of its channel in the list, and how much there is in all. A programme stands
+    /// there once for every channel that has its guide id. Only the page itself is read in full.
+    pub fn livetv_program_page(
+        &self,
+        s: &Session,
+        channels: &[Channel],
+        time: (i64, i64),
+        skip: usize,
+        limit: usize,
+    ) -> Result<(Vec<(ProgramRow, usize)>, usize)> {
+        let Ok(store) = self.livetv_store() else {
+            return Ok((Vec::new(), 0));
+        };
+        if !self.livetv_programs_allowed(s) {
+            return Ok((Vec::new(), 0));
+        }
+        let mut guides: Vec<String> = Vec::new();
+        let mut on: Vec<Vec<usize>> = Vec::new();
+        let mut place: HashMap<&str, usize> = HashMap::new();
+        for (i, ch) in channels.iter().enumerate() {
+            let Some(g) = ch.guide_id.as_deref() else {
+                continue;
+            };
+            let at = *place.entry(g).or_insert_with(|| {
+                guides.push(g.to_owned());
+                on.push(Vec::new());
+                guides.len() - 1
+            });
+            on[at].push(i);
+        }
+        let keep = u32::try_from(skip.saturating_add(limit)).unwrap_or(u32::MAX);
+        let (counts, times) = store.program_times(&guides, time.0, time.1, keep)?;
+        let total = counts.iter().zip(&on).map(|(n, on)| n * on.len()).sum();
+        let page: Vec<_> = times
+            .iter()
+            .flat_map(|t| on[t.guide].iter().map(move |ch| (t, *ch)))
+            .skip(skip)
+            .take(limit)
+            .collect();
+        let mut ids: Vec<Id> = page.iter().map(|(t, _)| t.id).collect();
+        ids.dedup();
+        let rows: HashMap<Id, ProgramRow> = store
+            .programs_by_id(ids)?
+            .into_iter()
+            .map(|p| (p.id, p))
+            .collect();
+        let page = page.into_iter().filter_map(|(t, ch)| {
+            let mut p = rows.get(&t.id)?.clone();
+            p.end = t.end;
+            Some((p, ch))
+        });
+        Ok((page.collect(), total))
+    }
+
     /// One programme by id, when this person may see programmes.
     pub fn livetv_program(&self, s: &Session, id: Id) -> Result<Option<ProgramRow>> {
         let store = self.livetv_store()?;
@@ -229,16 +286,13 @@ impl Core {
         self.require_playback(s)?;
         let source = self.live_source(channel)?;
         let now = self.now();
-        let mut map = self
-            .inner
-            .live_streams
-            .lock()
-            .map_err(|_| EngineError::Io("lock".into()))?;
-        let id = new_stream_id();
-        register_stream(&mut map, id.clone(), s.user.id, channel, now)?;
-        if let Some(o) = map.get_mut(&id) {
-            o.device.clone_from(&s.device.device_id);
-            o.device_row = Some(s.device.id);
+        let streams = &self.inner.live_streams;
+        let (id, gone) = take_place(streams, now, s, channel, || self.endless_viewers())?;
+        // The provider gets its connection back at once.
+        if let Some(hub) = &self.inner.live_feeds {
+            for old in &gone {
+                hub.leave(old);
+            }
         }
         Ok((id, source))
     }
@@ -320,6 +374,23 @@ impl Core {
         }
     }
 
+    /// Who gets a channel as one endless answer right now (person, device row). Asked only when the open
+    /// streams are about to run out: `None` while there is a free place.
+    fn endless_viewers(&self) -> Option<HashSet<(Id, Id)>> {
+        let users: HashSet<Id> = match self.inner.live_streams.lock() {
+            Ok(m) if m.len() >= MAX_OPEN_STREAMS => m.values().map(|o| o.user).collect(),
+            _ => return None,
+        };
+        let watching = users.into_iter().flat_map(|u| {
+            let running = self.inner.hub.streams(u);
+            running
+                .into_iter()
+                .filter(|x| x.media == Media::Live)
+                .map(move |x| (u, x.device))
+        });
+        Some(watching.collect())
+    }
+
     /// How many devices watch a channel right now. A stream nobody closed (a crashed player, an app
     /// that only looked) stays open for hours and does not count.
     pub fn live_viewers(&self) -> usize {
@@ -345,8 +416,91 @@ fn watching(open: &[OpenStream], now: i64, endless: impl Fn(Id, Id) -> bool) -> 
         .len()
 }
 
-/// Adds an open stream. Expired ones go first; a person at their cap loses the stream nobody asked
-/// for longest (zapping closes nothing on the client), so one person never uses up the shared limit
+/// Takes a place for `channel` and returns the id of the stream, with the ids of those that had to go.
+/// `endless` says who gets an endless answer, `None` while there is a free place. It asks the hub, so it
+/// runs without the lock, and somebody else may take the last place meanwhile.
+fn take_place(
+    streams: &Mutex<HashMap<String, OpenStream>>,
+    now: i64,
+    s: &Session,
+    channel: Id,
+    endless: impl Fn() -> Option<HashSet<(Id, Id)>>,
+) -> Result<(String, Vec<String>)> {
+    let mut watching = endless();
+    let mut map = loop {
+        let map = streams.lock().map_err(|_| EngineError::Io("lock".into()))?;
+        if watching.is_some() || map.len() < MAX_OPEN_STREAMS {
+            break map;
+        }
+        // Somebody took the last place in between: now it matters who watches.
+        drop(map);
+        watching = endless();
+    };
+    let watching = watching.unwrap_or_default();
+    let before: Vec<String> = map.keys().cloned().collect();
+    make_room(&mut map, now, |o| {
+        o.device_row
+            .is_some_and(|d| watching.contains(&(o.user, d)))
+    });
+    let id = new_stream_id();
+    register_stream(&mut map, id.clone(), s.user.id, channel, now)?;
+    if let Some(o) = map.get_mut(&id) {
+        o.device.clone_from(&s.device.device_id);
+        o.device_row = Some(s.device.id);
+    }
+    let gone = before
+        .into_iter()
+        .filter(|k| !map.contains_key(k))
+        .collect();
+    Ok((id, gone))
+}
+
+/// The streams whose device opened another one later (zapping closes nothing on the client).
+fn left_behind(map: &HashMap<String, OpenStream>) -> HashSet<String> {
+    let mut newest: HashMap<(Id, Id), i64> = HashMap::new();
+    for o in map.values() {
+        if let Some(d) = o.device_row {
+            let at = newest.entry((o.user, d)).or_insert(o.opened_at);
+            *at = (*at).max(o.opened_at);
+        }
+    }
+    map.iter()
+        .filter(|(_, o)| {
+            o.device_row
+                .and_then(|d| newest.get(&(o.user, d)))
+                .is_some_and(|at| *at > o.opened_at)
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// When every place is taken, one gives up its own: first a channel its device zapped away from, else the
+/// one nobody asked for longest. One that is watched (asked for within the last minute, or `endless`) or only
+/// paused stays.
+fn make_room(
+    map: &mut HashMap<String, OpenStream>,
+    now: i64,
+    endless: impl Fn(&OpenStream) -> bool,
+) {
+    if map.len() < MAX_OPEN_STREAMS {
+        return;
+    }
+    let left = left_behind(map);
+    let idle = map
+        .iter()
+        .map(|(k, o)| (!left.contains(k), o.seen, k, o))
+        .filter(|(newest, seen, _, o)| {
+            now - seen >= if *newest { PAUSE_MS } else { WATCHING_MS } && !endless(o)
+        })
+        .min_by_key(|(newest, seen, ..)| (*newest, *seen))
+        .map(|(_, _, k, _)| k.clone());
+    if let Some(k) = idle {
+        map.remove(&k);
+    }
+}
+
+/// Adds an open stream. Expired ones go first; a person at their cap loses a channel a device zapped
+/// away from, else the stream nobody asked for longest (zapping closes nothing on the client), so one person never uses up the shared limit
 /// and a channel that runs on another device of theirs stays.
 fn register_stream(
     map: &mut std::collections::HashMap<String, OpenStream>,
@@ -356,10 +510,11 @@ fn register_stream(
     now: i64,
 ) -> Result<()> {
     map.retain(|_, v| now - v.opened_at < STREAM_TTL_MS);
-    let mut mine: Vec<(String, i64)> = map
+    let left = left_behind(map);
+    let mut mine: Vec<(String, (bool, i64))> = map
         .iter()
         .filter(|(_, v)| v.user == user)
-        .map(|(k, v)| (k.clone(), v.seen))
+        .map(|(k, v)| (k.clone(), (!left.contains(k), v.seen)))
         .collect();
     if mine.len() >= MAX_STREAMS_PER_USER {
         mine.sort_by_key(|(_, at)| *at);
@@ -651,6 +806,7 @@ fn new_stream_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_domain::User;
 
     fn uid(n: u8) -> Id {
         Id::from_bytes([n; 16])
@@ -737,6 +893,111 @@ mod tests {
         for bad in ["seg.", "seg.php", "stream.ts", "seg0.ts", ""] {
             assert!(!is_segment_file(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn streams_nobody_watches_any_more_make_room_for_a_new_one() {
+        let mut map = std::collections::HashMap::new();
+        for i in 0..MAX_OPEN_STREAMS {
+            let u = uid(i as u8 + 1);
+            register_stream(&mut map, format!("s{i}"), u, uid(9), i as i64).unwrap();
+        }
+        // Three hours later: "s0" is one endless answer, "s1" is still asked for.
+        let now = 3 * 3_600_000;
+        map.get_mut("s1").unwrap().seen = now;
+        make_room(&mut map, now, |o| o.user == uid(1));
+        register_stream(&mut map, "new".into(), uid(200), uid(9), now).unwrap();
+        assert!(map.contains_key("s0") && map.contains_key("s1"));
+        assert!(!map.contains_key("s2"), "the one unseen longest went");
+        assert_eq!(map.len(), MAX_OPEN_STREAMS);
+        // Everybody watches: nobody is thrown out.
+        make_room(&mut map, now, |_| true);
+        assert_eq!(map.len(), MAX_OPEN_STREAMS);
+    }
+
+    #[test]
+    fn a_pause_costs_nobody_the_place_but_a_channel_left_behind_does() {
+        let mut map = std::collections::HashMap::new();
+        // Everybody watches on a device of their own and paused ten minutes ago.
+        for i in 0..MAX_OPEN_STREAMS - 1 {
+            let (id, u) = (format!("s{i}"), uid(i as u8 + 1));
+            register_stream(&mut map, id.clone(), u, uid(9), 1000).unwrap();
+            let o = map.get_mut(&id).unwrap();
+            (o.device_row, o.seen) = (Some(u), 5000);
+        }
+        // The last place: the channel the first one zapped away from. It was seen later than all others.
+        register_stream(&mut map, "left".into(), uid(1), uid(8), 0).unwrap();
+        let o = map.get_mut("left").unwrap();
+        (o.device_row, o.seen) = (Some(uid(1)), 9000);
+        let now = 600_000;
+        make_room(&mut map, now, |_| false);
+        assert!(!map.contains_key("left"));
+        assert_eq!(map.len(), MAX_OPEN_STREAMS - 1);
+        register_stream(&mut map, "new".into(), uid(200), uid(9), now).unwrap();
+        // Now all of them are only paused.
+        make_room(&mut map, now, |_| false);
+        assert_eq!(map.len(), MAX_OPEN_STREAMS);
+        // A player that crashed gives its place up after some hours.
+        make_room(&mut map, now + 3 * 3_600_000, |_| false);
+        assert_eq!(map.len(), MAX_OPEN_STREAMS - 1);
+    }
+
+    /// Two people start at the same moment and one place is left. The first one is stopped exactly between
+    /// the look at who watches and taking the place; there the second one takes the last place.
+    #[test]
+    fn two_who_start_at_once_do_not_throw_out_somebody_who_watches() {
+        let person = |n: u8| {
+            Session::of_user(User {
+                id: uid(n),
+                name: format!("p{n}"),
+                password_hash: None,
+                auth_provider: "local".into(),
+                pin_hash: None,
+                policy: Policy::default(),
+                config: serde_json::Value::Null,
+                created_at: 0,
+                last_login_at: None,
+                failed_logins: 0,
+                locked_until: None,
+            })
+        };
+        let streams = Mutex::new(HashMap::new());
+        // The first one gets an endless answer: it asked once, five hours ago.
+        let now = 5 * 3_600_000;
+        let (tv, _) = take_place(&streams, 0, &person(1), uid(9), || None).unwrap();
+        for n in 2..MAX_OPEN_STREAMS as u8 {
+            take_place(&streams, now, &person(n), uid(9), || None).unwrap();
+        }
+        let looks = std::cell::Cell::new(0);
+        let late = take_place(&streams, now, &person(100), uid(9), || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                let (_, gone) = take_place(&streams, now, &person(101), uid(9), || None).unwrap();
+                assert!(gone.is_empty(), "there was a free place");
+                return None;
+            }
+            Some(HashSet::from([(uid(1), uid(1))]))
+        });
+        let map = streams.lock().unwrap();
+        assert!(map.contains_key(&tv), "somebody watches there");
+        assert!(matches!(late, Err(EngineError::Busy { .. })));
+        assert_eq!(map.len(), MAX_OPEN_STREAMS);
+        assert_eq!(looks.get(), 2);
+    }
+
+    #[test]
+    fn zapping_on_the_phone_does_not_cost_the_paused_television_its_place() {
+        let mut map = std::collections::HashMap::new();
+        let mut open = |id: &str, device: u8, at: i64| {
+            register_stream(&mut map, id.into(), uid(1), uid(9), at).unwrap();
+            map.get_mut(id).unwrap().device_row = Some(uid(device));
+            map.contains_key("tv")
+        };
+        assert!(open("tv", 1, 0));
+        for i in 0..20 {
+            assert!(open(&format!("phone{i}"), 2, 120_000 + i * 1000), "{i}");
+        }
+        assert_eq!(map.len(), MAX_STREAMS_PER_USER);
     }
 
     #[test]

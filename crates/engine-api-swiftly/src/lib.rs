@@ -40,6 +40,8 @@ mod music_api;
 mod music_import;
 mod music_requests;
 mod music_switch;
+mod music_wide;
+mod music_world;
 mod mw;
 mod notices;
 mod notifications;
@@ -49,6 +51,7 @@ mod optimized;
 mod play_audio;
 mod playback;
 mod playlists;
+mod plugins;
 mod quickconnect;
 mod remote;
 mod request_cleanup;
@@ -82,8 +85,8 @@ use swiftly_proto::v1::{HealthStatus, Problem, Severity};
 pub use acoustid::{AcoustAdmin, AcoustStatus};
 pub use arr_hooks::ArrHooks;
 pub use engine_api_jellyfin::tasks::{
-    CancelOutcome, RunOutcome, TaskFailure, TaskHost, TaskInfo, TaskRun, TaskState, TaskStats,
-    TaskTrigger,
+    CancelOutcome, NightWindow, RunOutcome, TaskFailure, TaskHost, TaskInfo, TaskRun, TaskState,
+    TaskStats, TaskTrigger,
 };
 pub use ext_hooks::ExtHooks;
 pub use import::{ImportRequest, ImportService, JellyfinImport};
@@ -95,6 +98,7 @@ pub use map::{cursor_to_string, parse_cursor};
 pub use music_import::MusicImportSettings;
 pub use music_switch::{CODE as MUSIC_NOT_SET_UP, MusicOn};
 pub use mw::{plain_path, takes_long};
+pub use plugins::PluginHost;
 pub use setup::{
     Browse, BrowseEntry, FolderInfo, ImportSource, LibraryInput, MetadataChoice, ProbeFuture,
     SavedLibraries, SeerrProbe, SetupBackend, SetupDisabled,
@@ -323,6 +327,8 @@ pub fn features(on: FeatureSwitches) -> Vec<String> {
     }
     if on.requests {
         f.push("requests");
+        // `GET /discover/services`, and `service=` and `nextPage` of a row (built-in requests only).
+        f.push("discover-services");
     }
     if on.music_requests {
         f.push("music-requests");
@@ -415,6 +421,7 @@ fn core_routes() -> Vec<Entry> {
         ("/items/{id}", &["GET"], get(h::item)),
         ("/items/{id}/people", &["GET"], get(h::item_people)),
         ("/items/{id}/similar", &["GET"], get(h::item_similar)),
+        ("/items/{id}/next", &["GET"], get(h::item_next)),
         ("/items/{id}/extras", &["GET"], get(h::item_extras)),
         ("/items/{id}/photo", &["GET"], get(h::item_photo)),
         ("/persons/{id}", &["GET"], get(h::person)),
@@ -719,6 +726,8 @@ fn routes() -> Vec<Entry> {
     all.extend(watchlist::routes());
     all.extend(request_cleanup::routes());
     all.extend(music_requests::routes());
+    all.extend(music_wide::routes());
+    all.extend(music_world::routes());
     all.extend(music_import::routes());
     all.extend(acoustid::routes());
     all.extend(music_api::routes());
@@ -726,6 +735,7 @@ fn routes() -> Vec<Entry> {
     all.extend(scrobbling::routes());
     all.extend(arr_hooks::routes());
     all.extend(ext_hooks::routes());
+    all.extend(plugins::routes());
     all.extend(issues::routes());
     all.extend(notices::routes());
     all.extend(discover::routes());

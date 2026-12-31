@@ -5,16 +5,18 @@
 //! shows "noch nie gelaufen".
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use engine_api_jellyfin::tasks::{
-    CancelOutcome, RunOutcome, TaskHost, TaskInfo, TaskRun, TaskState, TaskStats, TaskTrigger,
+    CancelOutcome, NightWindow, RunOutcome, TaskHost, TaskInfo, TaskRun, TaskState, TaskStats,
+    TaskTrigger,
 };
 use engine_db::Store;
-use engine_domain::SettingRepo;
+use engine_domain::{EngineError, SettingRepo};
 use serde_json::{Value, json};
 
 use crate::clock::Clock;
+use crate::gate::{Gate, WINDOW_KEY, Window};
 
 /// How to start a task by hand.
 #[derive(Clone)]
@@ -36,9 +38,8 @@ pub struct Def {
     pub description: &'static str,
     pub category: &'static str,
     pub trigger: TaskTrigger,
+    /// `{window}` in it stands for the label of the night window as it is now.
     pub trigger_text: String,
-    /// The night window label, for night tasks.
-    pub trigger_window: Option<String>,
     pub runner: Option<Runner>,
     /// Stops the work that runs now (`None` = can not be stopped).
     pub on_cancel: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -64,17 +65,11 @@ impl Def {
             category,
             trigger,
             trigger_text: trigger_text.into(),
-            trigger_window: None,
             runner: None,
             on_cancel: None,
             next: None,
             waiting: None,
         }
-    }
-
-    pub fn window(mut self, label: impl Into<String>) -> Self {
-        self.trigger_window = Some(label.into());
-        self
     }
 
     pub fn runner(mut self, r: Runner) -> Self {
@@ -102,8 +97,8 @@ impl Def {
 struct Running {
     started_ms: i64,
     progress: Option<(u64, u64)>,
-    /// The flag of the work that runs now; set by [`RunGuard::link_cancel`].
-    cancel: Option<Arc<AtomicBool>>,
+    /// The flags of the work that runs now, one for each worker that is at it.
+    cancel: Vec<Arc<AtomicBool>>,
     cancelled: bool,
 }
 
@@ -126,6 +121,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     store: Option<Store>,
     entries: Mutex<Vec<Arc<Entry>>>,
+    gate: OnceLock<Arc<Gate>>,
 }
 
 /// Cheap to clone; all clones are the same board.
@@ -192,7 +188,13 @@ impl TaskBoard {
             clock,
             store,
             entries: Mutex::default(),
+            gate: OnceLock::new(),
         }))
+    }
+
+    /// Whose night window the night tasks follow; set once.
+    pub fn follow(&self, gate: Arc<Gate>) {
+        let _ = self.0.gate.set(gate);
     }
 
     /// Adds a task; its last run comes back from the database, so a restart keeps it.
@@ -251,6 +253,30 @@ impl TaskBoard {
         Some(RunGuard {
             board: self.clone(),
             entry,
+            flag: None,
+            done: false,
+        })
+    }
+
+    /// Like [`TaskBoard::begin`] for work that several workers may do at the same time: it is one
+    /// run of the task until the last of them is done, and "Abbrechen" reaches all of them.
+    pub fn begin_beside(&self, key: &str, flag: Arc<AtomicBool>) -> Option<RunGuard> {
+        let entry = self.entry(key)?;
+        entry
+            .rt
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .running
+            .get_or_insert_with(|| Running {
+                started_ms: self.0.clock.now_ms(),
+                ..Running::default()
+            })
+            .cancel
+            .push(Arc::clone(&flag));
+        Some(RunGuard {
+            board: self.clone(),
+            entry,
+            flag: Some(flag),
             done: false,
         })
     }
@@ -302,12 +328,20 @@ impl TaskBoard {
         }
     }
 
-    fn finish(&self, entry: &Entry, result: Result<(), String>) {
+    fn finish(&self, entry: &Entry, flag: Option<&Arc<AtomicBool>>, result: Result<(), String>) {
         let now = self.0.clock.now_ms();
         let mut rt = entry.rt.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(run) = rt.running.take() else {
+        let Some(mut run) = rt.running.take() else {
             return;
         };
+        if let Some(flag) = flag {
+            run.cancel.retain(|f| !Arc::ptr_eq(f, flag));
+            if !run.cancel.is_empty() {
+                // Another worker is still at it.
+                rt.running = Some(run);
+                return;
+            }
+        }
         let result = if run.cancelled {
             Err("cancelled".to_owned())
         } else {
@@ -358,14 +392,25 @@ impl TaskBoard {
             }),
             _ => None,
         };
+        // Asked every time: the window may be moved while the server runs.
+        let window = match e.def.trigger {
+            TaskTrigger::Night { .. } => self.0.gate.get().map(|g| g.window()),
+            _ => None,
+        };
+        let label = window.map(|w| w.label());
         TaskInfo {
             key: e.def.key.to_owned(),
             name: e.def.name.to_owned(),
             description: e.def.description.to_owned(),
             category: e.def.category.to_owned(),
-            trigger: e.def.trigger,
-            trigger_text: e.def.trigger_text.clone(),
-            trigger_window: e.def.trigger_window.clone(),
+            trigger: window.map_or(e.def.trigger, |w| TaskTrigger::Night {
+                start_minute: w.minutes().0,
+            }),
+            trigger_text: label.as_ref().map_or_else(
+                || e.def.trigger_text.clone(),
+                |l| e.def.trigger_text.replace("{window}", l),
+            ),
+            trigger_window: label,
             state,
             progress: rt.running.as_ref().and_then(|r| r.progress),
             last: rt.last.clone(),
@@ -382,6 +427,8 @@ impl TaskBoard {
 pub struct RunGuard {
     board: TaskBoard,
     entry: Arc<Entry>,
+    /// Of [`TaskBoard::begin_beside`].
+    flag: Option<Arc<AtomicBool>>,
     done: bool,
 }
 
@@ -409,20 +456,21 @@ impl RunGuard {
             .running
             .as_mut()
         {
-            r.cancel = Some(flag);
+            r.cancel = vec![flag];
         }
     }
 
     pub fn finish(mut self, result: Result<(), String>) {
         self.done = true;
-        self.board.finish(&self.entry, result);
+        self.board.finish(&self.entry, self.flag.as_ref(), result);
     }
 }
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
         if !self.done {
-            self.board.finish(&self.entry, Err("aborted".into()));
+            self.board
+                .finish(&self.entry, self.flag.as_ref(), Err("aborted".into()));
         }
     }
 }
@@ -436,6 +484,33 @@ impl TaskHost for TaskBoard {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         all.iter().map(|e| self.info(e)).collect()
+    }
+
+    fn night_window(&self) -> Option<NightWindow> {
+        let g = self.0.gate.get()?;
+        let (start_minute, end_minute) = g.window().minutes();
+        Some(NightWindow {
+            start_minute,
+            end_minute,
+            fixed: g.window_fixed(),
+        })
+    }
+
+    fn set_night_window(&self, start_minute: u32, end_minute: u32) -> engine_domain::Result<()> {
+        let (Some(g), Some(store)) = (self.0.gate.get(), &self.0.store) else {
+            return Err(EngineError::NotFound);
+        };
+        let w = Window::new(start_minute, end_minute)
+            .ok_or_else(|| EngineError::invalid("endMinute", "two different times of day"))?;
+        if g.window_fixed() {
+            return Err(EngineError::invalid(
+                "startMinute",
+                "SWIFTLY_JOBS_WINDOW sets the window",
+            ));
+        }
+        SettingRepo::set(store, WINDOW_KEY, json!(w.text()), self.0.clock.now_ms())?;
+        g.set_window(w);
+        Ok(())
     }
 
     fn run(&self, key: &str) -> RunOutcome {
@@ -470,7 +545,7 @@ impl TaskHost for TaskBoard {
             run.cancelled = true;
             run.cancel.clone()
         };
-        if let Some(f) = flag {
+        for f in flag {
             f.store(true, Ordering::SeqCst);
         }
         on_cancel();
@@ -493,5 +568,30 @@ pub fn spawn_job(
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "task thread can not start");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The night worker and the one for new episodes search for intros at the same time. "Stop"
+    /// reached only the one that had begun first.
+    #[test]
+    fn stop_reaches_every_worker_of_a_task() {
+        let b = TaskBoard::new(Arc::new(crate::clock::FakeClock::new(1_000)), None);
+        b.register(Def::new("segments", "", "", "", TaskTrigger::OnChange, "").cancel(|| {}));
+        let flags = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        let begin = |i: usize| b.begin_beside("segments", Arc::clone(&flags[i]));
+        let (first, second) = (begin(0).unwrap(), begin(1).unwrap());
+        first.finish(Ok(()));
+        assert!(b.is_running("segments"), "the other one is still at it");
+        let first = begin(0).unwrap();
+        assert_eq!(b.cancel("segments"), CancelOutcome::Cancelled);
+        assert!(flags.iter().all(|f| f.load(Ordering::SeqCst)));
+        drop(first);
+        second.finish(Ok(()));
+        assert!(!b.is_running("segments"));
+        assert!(!b.last_run("segments").unwrap().ok);
     }
 }

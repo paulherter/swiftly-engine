@@ -153,7 +153,15 @@ impl Notice {
         }
     }
 
-    fn item(&self) -> Option<Id> {
+    /// Whose playback, request or issue it is.
+    pub(crate) fn person(&self) -> Option<Id> {
+        match &self.msg {
+            Msg::Playback { facts, .. } => facts.user_id,
+            _ => self.subject(),
+        }
+    }
+
+    pub(crate) fn item(&self) -> Option<Id> {
         match &self.msg {
             Msg::Added { item, .. } | Msg::Playback { item, .. } => *item,
             _ => None,

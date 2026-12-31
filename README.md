@@ -42,7 +42,7 @@ One Docker container, for a computer or NAS with Intel, AMD or ARM. In beta.
 
 ## Status
 
-Beta (0.1.0-beta.4). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
+Beta (0.1.0-beta.5). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
 Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md) before you move a library over. The [roadmap](ROADMAP.md) lists what is
 planned, being built and in a beta, and the [changelog](CHANGELOG.md) lists what each release changed.
 
@@ -350,7 +350,10 @@ The server makes no outside connection except the ones below, and each is off un
 | Your Seerr | You enter it in the settings (or set `SWIFTLY_SEERR_URL` and `SWIFTLY_SEERR_KEY_FILE` for the first start, which copies them into the settings once) | Requests from apps, with its key |
 | Radarr, Sonarr and Lidarr | You add them in Settings > Requests | Requests you approve; their addresses and keys |
 | MusicBrainz, Cover Art Archive and ListenBrainz | Only while a Lidarr is connected and somebody opens the music requests | The words searched for, ids of artists and albums; nothing about the person |
+| ListenBrainz (also its Labs address) and MusicBrainz | Only while a Lidarr is connected and somebody who may request opens Music: charts, songs heard most, similar artists | Ids of artists and songs, and the name of an artist whose files carry no id; never titles from your library. The Labs address only with `SWIFTLY_SIMILAR_ARTISTS=on`: for the suggestions ids of artists somebody here hears most, never who asks |
 | Webhooks | You add them in Settings > Connections > Webhooks | The events you chose, with names of titles, people and devices |
+| Sources of plugins (ours is on GitHub: `raw.githubusercontent.com`) | An administrator opens Settings > Connections > Plugins > Add plugin, or Plugins when one is installed. Every source can be removed | A plain request for the list and the plugin you pick |
+| Plugins | You install one and switch it on | What the plugin sends, only to the addresses shown before the install |
 | ListenBrainz and Last.fm | Only when an administrator brings scrobbling back (see the FAQ) and a person links an account | What that person listens to |
 | M3U and XMLTV sources | You add them for Live TV | A plain request for the list and the guide, then the channel streams |
 | Your old server | You run an import | Read-only requests to Jellyfin, Emby or Plex; plex.tv only when you allow it for home users |
@@ -361,7 +364,7 @@ Google's script for casting from `www.gstatic.com`.
 
 There is no telemetry. The server never contacts us.
 
-This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata and pictures from [TMDB](https://www.themoviedb.org).
+This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. Metadata and pictures from [TMDB](https://www.themoviedb.org). Which streaming service has a title: data from [JustWatch](https://www.justwatch.com), through TMDB.
 
 <br>
 

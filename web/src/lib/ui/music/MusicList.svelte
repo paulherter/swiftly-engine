@@ -1,4 +1,11 @@
+<script module lang="ts">
+  /** The order somebody picked stays while the page is open, also on the way back from an album. */
+  const picked: Record<string, string> = {};
+</script>
+
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { v1 } from '#lib/api/client';
   import type { AlbumCard, ArtistCard } from '#lib/api/music';
@@ -21,7 +28,17 @@
   let { mode }: { mode: 'artists' | 'albums' } = $props();
   type Card = { album?: AlbumCard; artist?: ArtistCard; id: string };
   const genre = $derived(mode === 'albums' ? queryParam(page.url, 'genre') : '');
-  let sort = $state(queryParam(page.url, 'sort'));
+  let sort = $state(queryParam(page.url, 'sort') || untrack(() => picked[mode]) || '');
+  function order(id: string) {
+    sort = picked[mode] = id;
+    // An address that names an order would bring that one back on the way back from an album.
+    if (!queryParam(page.url, 'sort')) return;
+    const [path, query] = page.url.hash.split('?');
+    const q = new URLSearchParams(query);
+    q.set('sort', id);
+    // A shallow change would not do: the way back opens the address the page was opened with.
+    void goto(`${path}?${q}`, { replace: true, reset: false });
+  }
   let list = $state(new Pager<Card>(async () => ({ items: [], total: 0, sort: '', sorts: [] })));
   $effect(() => {
     const q = { sort: sort || undefined, genre: genre || undefined, limit: 60 };
@@ -32,7 +49,7 @@
       }
       const p = await v1.musicAlbums({ ...q, cursor });
       return { ...p, items: p.items.map((album) => ({ album, id: album.id })) };
-    });
+    }, `${mode}:${genre}:${sort}`);
     list = next;
     void next.load();
   });
@@ -61,7 +78,7 @@
   <h1 data-name>{title}</h1>
   {#if list.view.kind === 'ready'}
     <div class="s-tools">
-      {#if list.sorts.length > 1}<SelectButton label={t('Sortieren')} value={list.sorts.find((s) => s.id === list.sort)?.label ?? ''} n="sort" entries={list.sorts} selected={list.sort} onselect={(id) => (sort = id)} />{/if}
+      {#if list.sorts.length > 1}<SelectButton label={t('Sortieren')} value={list.sorts.find((s) => s.id === list.sort)?.label ?? ''} n="sort" entries={list.sorts} selected={list.sort} onselect={order} />{/if}
       {#if genreRadioShown(genre, list.total)}<Chip n="sparkle" onclick={radio}>{t('Mix starten')}</Chip>{/if}
     </div>
     <div class="s-tiles">{#each list.items as c (c.id)}<MusicTile album={c.album} artist={c.artist} />{/each}</div>

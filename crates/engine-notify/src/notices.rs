@@ -496,6 +496,17 @@ impl Notices {
         }
     }
 
+    /// A plugin has something to say: to this person, or to the administrators when it is about nobody.
+    pub fn on_plugin(&self, plugin: &str, text: &str, user: Option<Id>, item: Option<Id>) {
+        let people = user.map_or_else(|| self.c.facts.administrators(), |u| vec![u]);
+        for user in people {
+            let args = json!({"plugin": plugin, "text": text});
+            let mut n = self.base(user, NotifyEvent::PluginMessage, args);
+            n.item_id = item;
+            self.write(&n, true);
+        }
+    }
+
     // ---- the person's own view ----
 
     /// Leaves out what the person may not know of right now.

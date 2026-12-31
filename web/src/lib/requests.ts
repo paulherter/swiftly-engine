@@ -1,4 +1,4 @@
-import type { DiscoverCard, DiscoverDetail, RequestRow, RequestStateName } from './api/types';
+import type { DiscoverCard, DiscoverDetail, RequestRights, RequestRow, RequestStateName } from './api/types';
 import { percent } from './format';
 import { lang, t } from './i18n';
 import { ALREADY_REQUESTED } from './api/error-text';
@@ -7,7 +7,7 @@ import type { ApproveChoices, AutoResult, RequestEdit } from './api/requests';
 /** Words and tone of a request's state (as in the design: orange waits, accent runs, red failed). */
 export type Tone = 'wait' | 'run' | 'ok' | 'bad';
 export type Mark = { text: string; tone: Tone };
-type Standing = { state: RequestStateName; progress?: number | null; error?: string | null };
+type Standing = { state: RequestStateName; progress?: number | null; error?: string | null; /** the percent is of something else in the request, too */ shared?: boolean };
 
 /** Where a request stands, in the words of Swiftly Player: the short one on a tile and beside a name, the long one where there is room
  * for a line. An approved request with a note was not taken by Radarr or Sonarr yet (`dispatch` in engine-requests keeps the reason
@@ -21,6 +21,7 @@ function words(r: Standing): { short: string; long: string; tone: Tone } {
     case 'processing': {
       if (foundNothing(r)) return { short: t('nichts gefunden'), long: t('Nichts gefunden'), tone: 'wait' };
       const n = r.progress ? Math.round(r.progress) : 0;
+      if (n && r.shared) return { short: t('angefragt'), long: t('Angefragt'), tone: 'run' };
       return n ? { short: percent(n), long: t('Wird geholt · {n} %', { n }), tone: 'run' } : { short: t('wird gesucht'), long: t('Wird gesucht'), tone: 'run' };
     }
     case 'partially_available':
@@ -41,6 +42,9 @@ export const stateLabel = (r: Standing): Mark => (({ long, tone }) => ({ text: l
 export const saysItself = (state: RequestStateName | null, r: Pick<RequestRow, 'state' | 'error'> | null, manage: boolean): boolean =>
   (state === 'pending' || state === 'approved' || state === 'processing') && !(manage && r && (state === 'pending' || foundNothing(r)));
 export const TONES: Record<Tone, string> = { wait: 'var(--color-status-warning)', run: 'var(--color-accent-base)', ok: 'var(--color-accent-base)', bad: 'var(--color-status-error)' };
+
+/** Here, whole or in part: a request, or a season of one. */
+export const isHere = (state?: string): boolean => state === 'available' || state === 'partially_available';
 
 /** The colour (degrees) of a title without a picture: always the same one for the same title. */
 export const hueOf = (tmdbId: number): number => (tmdbId * 137) % 360;
@@ -76,23 +80,37 @@ export const isOpen = (s: Pick<SeasonPick, 'mark'>): boolean => s.mark !== 'have
 export const firstOpen = (l: SeasonPick[]): number[] => l.filter((s) => s.number > 0 && isOpen(s)).slice(0, 1).map((s) => s.number);
 /** A request without a list of seasons is about the whole series. */
 export const covers = (r: Pick<RequestRow, 'seasons'>, season: number): boolean => r.seasons.length === 0 || r.seasons.some((s) => s.season === season);
-/** The seasons the library does not have, which this person can ask for or somebody asked for. Without a Sonarr nothing new can be fetched. */
-export const missingSeasons = (d: DiscoverDetail, own: number[]): SeasonPick[] => seasonPicks(d).filter((s) => !own.includes(s.number) && s.mark !== 'have' && (s.mark === 'asked' || !d.waitsForService));
+/** The seasons the library does not have, which this person can ask for or somebody asked for. Without a Sonarr nothing new can be fetched.
+ *  Of a series that is not here those are all there are, whoever may ask for them. `landing`: came just now and stay until the library lists them. */
+export const missingSeasons = (d: DiscoverDetail, own: number[], landing: number[] = []): SeasonPick[] =>
+  own.length ? seasonPicks(d).filter((s) => !own.includes(s.number) && (landing.includes(s.number) || (s.mark !== 'have' && (s.mark === 'asked' || !d.waitsForService)))) : seasonPicks(d);
+/** The bits of `rights.perm` that let somebody ask for a kind, in HD or in 4K (engine-domain, `can_request`). A Seerr sends none. */
+const ASK = { movie: 32 | 262_144 | 1024 | 2048, tv: 32 | 524_288 | 1024 | 4096 };
+/** May this person ask for a film, or for a series? */
+export const mayAsk = (r: Pick<RequestRights, 'request' | 'manage' | 'perm'> | null, kind: 'movie' | 'tv'): boolean => !!r?.request && (r.perm === undefined || r.manage || (r.perm & (ASK[kind] | 2)) !== 0);
 /** Where one season stands. A request that is through no longer says anything about a season that is not there: the server's word on it counts. */
 export function seasonState(d: DiscoverDetail, r: RequestRow | null, season: number): RequestStateName | null {
   if (r && r.state !== 'available' && r.state !== 'partially_available') return r.state;
   if (seasonPicks(d).find((s) => s.number === season)?.mark !== 'asked') return null;
   return d.seasonStatus?.find((s) => s.season === season)?.status === 'pending' ? 'pending' : 'processing';
 }
+/** What one season says of its request, or the title as a `whole`. The engine counts the percent of all its seasons together: with more than one nobody knows which
+ * is on its way, so none gets a number. */
+export const seasonStanding = (state: RequestStateName, r: Pick<RequestRow, 'progress' | 'error' | 'seasons'> | null, whole = false): Standing => ({ state, progress: r?.progress, error: r?.error, shared: !whole && (r?.seasons.length ?? 0) > 1 });
+/** The seasons of a request that came since it was last seen; none for one that was not known before. */
+export const cameSince = (was: Pick<RequestRow, 'seasons'> | undefined, now: Pick<RequestRow, 'seasons'>): number[] =>
+  was ? now.seasons.filter((s) => isHere(s.state) && !isHere(was.seasons.find((x) => x.season === s.season)?.state)).map((s) => s.season) : [];
 /** A season that is here in part says where the rest of it stands, one that is here whole where its 4K stands, as long as that is open. */
-export function restComes(d: DiscoverDetail, r: RequestRow | null, season: number): boolean {
+export function restComes(d: DiscoverDetail, r: RequestRow | null, season: number, named = ''): boolean {
   const mark = seasonPicks(d).find((s) => s.number === season)?.mark;
-  return !!r && !!mark && (mark !== 'have' || !!r.is4k) && isOpenRequest(r);
+  return !!r && !!mark && (((mark !== 'have' || !!r.is4k) && isOpenRequest(r)) || isRead(r, named));
 }
+/** A link is about this declined request, of something that is here all the same: only there it can be read and removed. */
+export const isRead = (r: Pick<RequestRow, 'id' | 'state'>, named: string): boolean => r.id === named && r.state === 'declined';
 /** The word beside a missing season in the list: "wartet", "62 %", the day it comes out; nothing when it can simply be asked for. */
 export function seasonMark(d: DiscoverDetail, r: RequestRow | null, season: number, now = Date.now()): string {
   const state = seasonState(d, r, season);
-  if (state) return markOf({ state, progress: r?.progress, error: r?.error }).text;
+  if (state) return markOf(seasonStanding(state, r)).text;
   const on = d.seasonStatus?.find((s) => s.season === season)?.airDate;
   const day = on ? new Date(`${on}T00:00`) : null;
   return day && day.getTime() > now ? day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) : '';
@@ -189,6 +207,10 @@ export const withdrawNote = (r: Pick<RequestRow, 'kind' | 'seasons' | 'state' | 
   const n = r.kind === 'tv' && r.seasons.length > 1 ? r.seasons.map((s) => s.season).sort((a, b) => a - b) : [];
   return [n.length ? t('Staffel {n}', { n: n.join(', ') }) : '', r.state === 'processing' && r.progress ? stateLabel(r).text : ''].filter(Boolean).join(' · ') || undefined;
 };
+const FETCHED: RequestStateName[] = ['processing', 'partially_available', 'available'];
+/** What the question of a manager says before a request goes: an own one that is under way is called off, all others leave alone what was fetched. */
+export const removeNote = (r: Parameters<typeof withdrawNote>[0], mine: boolean): string | undefined =>
+  mine && canWithdraw(r) ? withdrawNote(r) : FETCHED.includes(r.state) ? t('Dateien bleiben liegen') : undefined;
 /** A manager may let through, decline or edit only what is still waiting. */
 export const isWaiting = (r: Pick<RequestRow, 'state'>): boolean => r.state === 'pending';
 

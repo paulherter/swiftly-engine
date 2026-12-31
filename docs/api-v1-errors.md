@@ -17,7 +17,7 @@ may be added, so an app shows a number it does not know as it is and never decid
 `numberPage: false` beside it means that the website has no entry for this number: show it without a link. In German the
 address starts with `/de/engine/`.
 E1xx is sign-in and rights, E2xx the server and its disk, E3xx playback, E4xx the library, E5xx requests with Radarr and
-Sonarr, E6xx music, E7xx Live TV, E8xx connections from outside. The test `the_file_and_the_table_hold_the_same` fails when
+Sonarr, E6xx music, E7xx Live TV, E8xx connections from outside and, from E811, plugins. The test `the_file_and_the_table_hold_the_same` fails when
 the file and the server differ.
 
 The routes that delete a title (`GET /items/{id}/delete-offer`, `GET /items/{id}/delete-preview`, `POST /items/{id}/delete`) have codes of their own, with `values`
@@ -57,6 +57,15 @@ update this can take a while, because the database is converted first: show "the
 | scan_running | 409 | The library is being read; missing titles can be removed afterwards. | Die Mediathek wird gerade eingelesen. Versuch es danach noch mal. | E405 |
 | import_too_large | 403 | An uploaded import is over the size limit. | Der Upload ist größer als das erlaubte Limit. | E213 |
 | invite_gone | 410 | An invite link was used already or has expired. | Dieser Einladungslink wurde schon benutzt oder ist abgelaufen. Bitte um einen neuen. | E107 |
+| plugin_invalid | 409 | The file is no plugin, or its manifest or code is wrong. | Das ist kein gültiges Plugin. | E811 |
+| plugin_too_new | 409 | The plugin was made for a newer server. | Das Plugin braucht eine neuere Version von Swiftly Engine. | E812 |
+| plugin_unreachable | 409 | A source of plugins, or the file it names, does not answer. | Die Quelle antwortet nicht. | E813 |
+| plugin_expired | 409 | The checked plugin is gone (15 minutes, or a restart), or the `sha256` is another one. Check it again. | Das hat zu lange gedauert. Wähl das Plugin noch mal aus. | E814 |
+| plugin_incomplete | 409 | A required setting of the plugin is empty. | Füll erst die Einstellungen des Plugins aus. | E815 |
+| plugin_no_list | 409 | There is no list of plugins at the address of a source, or the address is not a public HTTPS one. | Unter dieser Adresse gibt es keine Plugin-Liste. | E816 |
+| plugin_changed | 409 | The source gives another file for this version than before, or than its list says. | Die Datei passt nicht zu dieser Version. Frag bei der Quelle nach. | E817 |
+| plugin_other_source | 409 | The plugin is installed from another source; only that one updates it. | Das Plugin ist schon aus einer anderen Quelle installiert. Entferne es zuerst. | E818 |
+| plugin_no_address | 409 | The address in a setting of a plugin does not exist, or it leads to the server itself. | Diese Adresse ist nicht erreichbar. | E819 |
 
 Also:
 

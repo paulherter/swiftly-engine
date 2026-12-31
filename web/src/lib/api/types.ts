@@ -6,9 +6,9 @@ export type LibraryKind = 'movies' | 'shows' | 'music' | 'videos' | 'photos' | '
 export interface ErrorBody { code: string; message: string; requestId: string }
 export interface User { id: Id; name: string; isAdmin: boolean }
 export interface LoginResponse { token: string; user: User; serverId: Id }
-export interface System { name: string; serverId: Id; version: string; product: string; apiVersion: string; features: string[]; setupRequired: boolean; setupPending?: boolean; requestsEnabled?: boolean; startedAt: number }
+export interface System { name: string; serverId: Id; version: string; product: string; apiVersion: string; features: string[]; setupRequired: boolean; setupPending?: boolean; requestsEnabled?: boolean; /** who answers requests */ requestsSource?: 'builtin' | 'seerr' | 'off'; startedAt: number }
 export interface Library { id: Id; name: string; kind: LibraryKind; scanState: 'idle' | 'scanning' | 'done' | 'failed' | 'offline' | string; lastScanAt?: number; rev: number; /** files read so far / files found (set while scanning, when the engine knows) */ scanDone?: number; scanTotal?: number }
-export interface MediaFile { id: Id; name: string; size: number; container?: string; durationMs?: number; /** TODO(engine-field): not sent yet; needed for the Direct Play chip */ videoCodec?: string; audioCodec?: string; /** "1080p", "Director's Cut": set when a title has several files */ versionLabel?: string; /** only the detail call sends them */ streams?: FileStream[] }
+export interface MediaFile { id: Id; name: string; size: number; container?: string; /** the entry of a version in a folder of its own, when it is not the title asked for */ itemId?: Id; durationMs?: number; /** TODO(engine-field): not sent yet; needed for the Direct Play chip */ videoCodec?: string; audioCodec?: string; /** "1080p", "Director's Cut": set when a title has several files */ versionLabel?: string; /** only the detail call sends them */ streams?: FileStream[] }
 export interface FileStream extends PlanStream { width?: number; height?: number; hdrType?: string }
 export interface UserData { played: boolean; playCount: number; positionMs: number; /** the version the place belongs to, only when its length is not the title's */ positionFileId?: Id; isFavorite: boolean; lastPlayedAt?: number; unplayedCount?: number }
 export interface UserDataPatch { played?: boolean; isFavorite?: boolean; positionMs?: number }
@@ -26,6 +26,8 @@ export interface Item {
   collections?: { id: Id; title: string }[];
   /** outside ids (`Tmdb`, `Imdb` ...); only the detail call sends them */
   providerIds?: Record<string, string>;
+  /** trailers on the net, the best one first; only the detail call sends them */
+  remoteTrailers?: NetTrailer[];
   /** the genre names; only the detail call sends them */
   genres?: string[];
   /** fields an administrator edited by hand (detail call, administrators only) */
@@ -37,6 +39,8 @@ export interface PhotoInfo { id: Id; title: string; albumId?: Id; takenAt?: numb
 export interface LetterIndex { shown: boolean; total: number; entries: { letter: string; first: number }[] }
 export interface ItemPage { items: Item[]; nextCursor?: string; total: number }
 export interface LatestRow { libraryId: Id; name: string; items: Item[] }
+/** `mode` and `season` (every episode of the season it stands in, left out when they are very many) only for a series. */
+export interface NextEpisode { episode?: Item; mode?: 'start' | 'resume' | 'next'; season?: Item[] }
 export interface Home { continueWatching: Item[]; nextUp: Item[]; latest: LatestRow[]; /** left out while requests are off or a Seerr answers; `pendingAll` only for who may let them through */ requests?: { canRequest: boolean; pending: number; pendingAll?: number }; /** the series of every episode in the first two lists, by the id of the episode; left out when there is none */ series?: Record<Id, { id: Id; title: string; rev: number; images?: Item['images'] }> }
 export interface ItemsQuery { libraryId?: Id; parentId?: Id; kind?: string; search?: string; recursive?: boolean; favorite?: boolean; /** one genre name, or several separated by commas (any matches) */ genre?: string; /** started and not finished */ begun?: boolean; /** false: not watched yet */ played?: boolean; sort?: 'name' | 'latest' | 'rating' | 'year'; order?: 'asc' | 'desc'; collection?: Id; cursor?: string; limit?: number }
 
@@ -54,12 +58,20 @@ export interface PlanPart { fileId: Id; partNo: number; durationMs: number; offs
 export interface PlanSegment { kind: 'intro' | 'recap' | 'outro' | 'preview' | 'commercial' | 'unknown'; startMs: number; endMs: number }
 export interface PlanVersion { id: string; kind: 'original' | 'optimized'; height?: number; bitrateKbps?: number }
 export type RequestStateName = 'pending' | 'approved' | 'processing' | 'partially_available' | 'available' | 'declined' | 'failed';
-export interface RequestRow { id: Id; /** brought along from a Seerr, and not known to have arrived after the move */ imported?: boolean; /** its page here, once the library has the title and this person may open it */ itemId?: Id; updatedAt?: number; /** who asked */ userId?: Id; /** their name, for who may approve */ userName?: string; kind: 'movie' | 'tv'; state: RequestStateName; title: string; year?: number; poster?: string | null; tmdbId: number; progress?: number | null; error?: string | null; is4k?: boolean; profileId?: number | null; rootFolder?: string | null; createdAt: number; seasons: { season: number; state: string; episodes: number }[] }
+export interface RequestRow { id: Id; /** brought along from a Seerr, and not known to have arrived after the move */ imported?: boolean; /** its page here, once the library has the title and this person may open it */ itemId?: Id; updatedAt?: number; /** who asked */ userId?: Id; /** their name, for who may approve */ userName?: string; /** beside the name: they have a picture */ hasAvatar?: boolean; kind: 'movie' | 'tv'; state: RequestStateName; title: string; year?: number; poster?: string | null; tmdbId: number; progress?: number | null; error?: string | null; is4k?: boolean; profileId?: number | null; rootFolder?: string | null; createdAt: number; seasons: { season: number; state: string; episodes: number }[] }
 export interface RequestRights { perm?: number; request: boolean; request4k: boolean; autoApprove: boolean; manage: boolean; advanced: boolean; quotaMovies?: number; quotaSeries?: number; quotaDays: number }
-export interface DiscoverCard { kind: 'movie' | 'tv'; tmdbId: number; title: string; year?: number; poster?: string | null; overview?: string | null; rating?: number | null; inLibrary: boolean; onWatchlist?: boolean; request?: { id: Id; state: RequestStateName } | null }
+export interface DiscoverCard { kind: 'movie' | 'tv'; tmdbId: number; title: string; year?: number; poster?: string | null; overview?: string | null; rating?: number | null; /** `yyyy-mm-dd`, may lie ahead */ releaseDate?: string; inLibrary: boolean; onWatchlist?: boolean; request?: { /** only for who may open it */ id?: Id; state: RequestStateName; progress?: number | null; error?: string | null } | null }
+/** A tile of `GET /discover/rows/{id}`; the server decides how it is marked. */
+export interface DiscoverItem { kind: string; tmdbId?: number; title: string; year?: number; poster?: string; status: 'none' | 'requested' | 'pending' | 'available' | 'partial'; requestId?: Id; onWatchlist?: boolean }
+/** One page of a row; `nextPage` is absent at its end, and `edition` goes along with it. */
+export interface DiscoverRow { id: string; items?: DiscoverItem[]; nextPage?: number; edition?: number }
+/** A streaming service in the country of the server; `logo` is a path for the engine's picture route. */
+export interface StreamService { id: number; name: string; logo?: string }
 /** What one season is (`seasonStatus`): a client shows every season on one list. */
 export interface SeasonStatus { season: number; episodes: number; aired: number; have: number; airDate?: string; status: 'available' | 'partial' | 'requested' | 'pending' | 'upcoming' | 'none'; asked?: boolean }
-export interface DiscoverDetail { card: DiscoverCard; request?: { id?: Id; state: RequestStateName } | null; seasonStatus?: SeasonStatus[]; seasons: { number: number; episodes: number }[]; seasonsHave: { season: number; episodes: number }[]; inLibrary: boolean; /** its page here, once the library has the title and this person may open it */ itemId?: Id; /** the film is here only in 4K: HD can be asked for */ only4k?: boolean; onWatchlist?: boolean; /** no Radarr or Sonarr for it yet: a request is kept and waits */ waitsForService?: boolean; options?: { partialSeasons: boolean; specials: boolean }; /** what the page of the title shows; a Seerr sends none of it */ backdrop?: string; runtimeMinutes?: number; genres?: string[]; certification?: string; people?: TitlePerson[] }
+export interface DiscoverDetail { card: DiscoverCard; request?: { id?: Id; state: RequestStateName } | null; seasonStatus?: SeasonStatus[]; seasons: { number: number; episodes: number }[]; seasonsHave: { season: number; episodes: number }[]; inLibrary: boolean; /** its page here, once the library has the title and this person may open it */ itemId?: Id; /** the film is here only in 4K: HD can be asked for */ only4k?: boolean; onWatchlist?: boolean; /** no Radarr or Sonarr for it yet: a request is kept and waits */ waitsForService?: boolean; options?: { partialSeasons: boolean; specials: boolean }; /** what the page of the title shows; a Seerr sends none of it */ backdrop?: string; runtimeMinutes?: number; genres?: string[]; certification?: string; people?: TitlePerson[]; remoteTrailers?: NetTrailer[] }
+/** A trailer on the net, only linked to. */
+export interface NetTrailer { url: string; name?: string; language?: string }
 /** One episode of the catalogue, here or not (`GET /discover/tv/{id}/season/{season}`); `still` is a path for the engine's picture route. */
 export interface SeasonEpisode { number: number; title: string; overview?: string; airDate?: string; runtimeMinutes?: number; still?: string }
 /** Somebody of a title of the catalogue; `id` is TMDB's. */

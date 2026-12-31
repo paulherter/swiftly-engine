@@ -26,8 +26,8 @@ pub use lidarr::{HttpLidarrConnector, LidarrApi, LidarrClient, LidarrConnector};
 pub use music::{
     ImportTrigger, LidarrInput, LidarrProbe, LidarrProbeInput, LidarrRun, LidarrView,
     MusicRequests, MusicRequestsConfig, NewMusicRequest, QuarantineView, SlskdInput, SlskdProbe,
-    SlskdProbeInput, SlskdRun, SlskdView, UsenetInput, UsenetProbe, UsenetProbeInput, UsenetRun,
-    UsenetView, WantedView, manages_music,
+    SlskdProbeInput, SlskdRun, SlskdView, SongAsk, SongFlags, UsenetInput, UsenetProbe,
+    UsenetProbeInput, UsenetRun, UsenetView, WantedView, manages_music,
 };
 pub use prowlarr::{HttpProwlarrConnector, ProwlarrApi, ProwlarrClient, ProwlarrConnector};
 pub use rating::certification_of;
@@ -40,9 +40,9 @@ pub use service::{
     FoundPerson, Gone, IssueQuery, IssueView, ItemStatus, Left, Listed, MAX_RULES, Marked,
     NewBlock, NewIssue, NewRequest, OverrideRule, POSTERS_PER_MINUTE, PartView, PersonInfo,
     PersonPage, QuotaView, RELEASED, Refusal, Released, Removed, Requests, RequestsConfig, RowItem,
-    RowKind, Said, SeasonEpisode, Sight, Slider, Stay, TitleDeleted, TitleFileKind, TitlePreview,
-    TitleStatus, TmdbStats, WatchAdded, WatchView, Watching, check_overrides, mask_key, status_of,
-    validate_sliders,
+    RowKind, RowPage, Said, SeasonEpisode, Service, Services, Sight, Slider, Stay, TitleDeleted,
+    TitleFileKind, TitlePreview, TitleStatus, TmdbStats, WatchAdded, WatchView, Watching,
+    check_overrides, mask_key, status_of, title_blocked, validate_sliders,
 };
 pub use service::{arrived_for, asked_too, told_too};
 pub use slskd::{HttpSlskdConnector, SlskdApi, SlskdClient, SlskdConnector};

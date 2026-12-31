@@ -386,12 +386,14 @@ struct ProgramQuery {
     min_end: Option<i64>,
     max_start: Option<i64>,
     limit: u32,
+    start: u32,
     airing: Option<bool>,
 }
 
 async fn run_programs(st: &AppState, a: &Authed, q: ProgramQuery) -> ApiResult<Json<Value>> {
     let st2 = st.clone();
     let s = a.session.clone();
+    let start = q.start;
     let (rows, total) = blocking(&st.core, move |c| {
         let now = now_ms();
         let mut chans = c.livetv_channels(&s)?;
@@ -405,33 +407,18 @@ async fn run_programs(st: &AppState, a: &Authed, q: ProgramQuery) -> ApiResult<J
                 q.max_start.unwrap_or(now + 24 * 3_600_000),
             ),
         };
-        let ids = guide_ids(&chans);
-        let progs = c.livetv_programs(&s, &ids, min_end, max_start, MAX_PROGRAMS)?;
-        let by_guide: HashMap<&str, Vec<&Channel>> =
-            chans.iter().fold(HashMap::new(), |mut m, ch| {
-                if let Some(g) = ch.guide_id.as_deref() {
-                    m.entry(g).or_default().push(ch);
-                }
-                m
-            });
-        let mut out: Vec<(i64, Value)> = Vec::new();
-        for p in &progs {
-            if q.airing == Some(true) && !(p.start <= now && p.end > now) {
-                continue;
-            }
-            for ch in by_guide.get(p.xml_channel.as_str()).into_iter().flatten() {
-                out.push((p.start, program_dto(&st2, p, ch).0));
-            }
-        }
-        out.sort_by_key(|(s, _)| *s);
-        let total = out.len();
-        out.truncate(q.limit.min(MAX_PROGRAMS) as usize);
-        let rows: Vec<Value> = out.into_iter().map(|(_, v)| v).collect();
+        let limit = q.limit.min(MAX_PROGRAMS) as usize;
+        let time = (min_end, max_start);
+        let (page, total) = c.livetv_program_page(&s, &chans, time, q.start as usize, limit)?;
+        let rows: Vec<Value> = page
+            .iter()
+            .map(|(p, ch)| program_dto(&st2, p, &chans[*ch]).0)
+            .collect();
         Ok((rows, total))
     })
     .await?;
     Ok(Json(
-        json!({"Items": rows, "TotalRecordCount": total, "StartIndex": 0}),
+        json!({"Items": rows, "TotalRecordCount": total, "StartIndex": start}),
     ))
 }
 
@@ -442,6 +429,7 @@ async fn programs_get(State(st): State<AppState>, mut a: Authed) -> ApiResult<Js
         min_end: a.query.get("minenddate").and_then(parse_iso),
         max_start: a.query.get("maxstartdate").and_then(parse_iso),
         limit: a.query.u32("limit")?.unwrap_or(MAX_PROGRAMS),
+        start: a.query.u32("startindex")?.unwrap_or(0),
         airing: a.query.bool("isairing"),
     };
     run_programs(&st, &a, q).await
@@ -478,6 +466,9 @@ async fn programs_post(
         limit: ci_get(&v, "limit")
             .and_then(Value::as_u64)
             .map_or(MAX_PROGRAMS, |n| u32::try_from(n).unwrap_or(MAX_PROGRAMS)),
+        start: ci_get(&v, "startindex")
+            .and_then(Value::as_u64)
+            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
         airing: ci_get(&v, "isairing").and_then(Value::as_bool),
     };
     run_programs(&st, &a, q).await
@@ -491,6 +482,7 @@ async fn recommended(State(st): State<AppState>, mut a: Authed) -> ApiResult<Jso
         min_end: None,
         max_start: None,
         limit: a.query.u32("limit")?.unwrap_or(50),
+        start: a.query.u32("startindex")?.unwrap_or(0),
         airing: if airing == Some(true) {
             Some(true)
         } else {
@@ -893,11 +885,16 @@ fn kept_playlist(key: &(Id, String)) -> Option<(String, swiftly_net::Url)> {
     (at.elapsed() < KEPT_FOR).then(|| (text.clone(), url.clone()))
 }
 
+/// How every playlist starts, some of them after a byte order mark.
+const PLAYLIST_HEAD: &[u8] = b"#EXTM3U";
+const BOM: &[u8] = b"\xef\xbb\xbf";
+const HEAD_WAIT: Duration = Duration::from_secs(5);
+
 /// What a station answered.
 enum Answer {
     Playlist(String, swiftly_net::Url),
-    /// Anything else, with its content type.
-    Bytes(engine_livetv::guard::Fetched, String),
+    /// Anything else: its first bytes, the rest and its content type.
+    Bytes(Bytes, engine_livetv::guard::Fetched, String),
 }
 
 /// Why it did not, and whether that may be over in a moment (no answer, 5xx).
@@ -955,10 +952,26 @@ async fn ask_station(src: &LiveSource, address: &str, limit: Duration) -> Result
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !is_hls(got.url.as_str()) && !ctype.contains("mpegurl") {
-        return Ok(Answer::Bytes(got, ctype));
-    }
     let mut body = Vec::new();
+    if !is_hls(got.url.as_str()) && !ctype.contains("mpegurl") {
+        // Many a provider hands out a playlist and calls it text: its first line says what it is.
+        while body.len() < PLAYLIST_HEAD.len() + BOM.len() {
+            match tokio::time::timeout(HEAD_WAIT, got.response.chunk()).await {
+                Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+                Ok(Err(_)) => return Err(NoStream::tuner(true)),
+                // Its end, or a station that is slow to begin: the player waits for that itself.
+                Ok(Ok(None)) | Err(_) => break,
+            }
+        }
+        if !body
+            .strip_prefix(BOM)
+            .unwrap_or(&body)
+            .trim_ascii_start()
+            .starts_with(PLAYLIST_HEAD)
+        {
+            return Ok(Answer::Bytes(body.into(), got, ctype));
+        }
+    }
     while let Some(chunk) = got
         .response
         .chunk()
@@ -971,7 +984,7 @@ async fn ask_station(src: &LiveSource, address: &str, limit: Duration) -> Result
         body.extend_from_slice(&chunk);
     }
     Ok(Answer::Playlist(
-        String::from_utf8_lossy(&body).into_owned(),
+        String::from_utf8_lossy(body.strip_prefix(BOM).unwrap_or(&body)).into_owned(),
         got.url,
     ))
 }
@@ -1011,7 +1024,7 @@ pub async fn serve_live_stream(
             );
             r
         }
-        Answer::Bytes(got, ctype) => {
+        Answer::Bytes(first, got, ctype) => {
             let ct = if ctype.is_empty()
                 || ctype.starts_with("text/")
                 || ctype == "application/octet-stream"
@@ -1021,10 +1034,13 @@ pub async fn serve_live_stream(
                 ctype
             };
             let body = Body::from_stream(futures_util::stream::unfold(
-                got.response,
-                |mut r| async move {
+                (Some(first).filter(|b| !b.is_empty()), got.response),
+                |(first, mut r)| async move {
+                    if let Some(b) = first {
+                        return Some((Ok::<Bytes, std::io::Error>(b), (None, r)));
+                    }
                     match r.chunk().await {
-                        Ok(Some(b)) => Some((Ok::<Bytes, std::io::Error>(b), r)),
+                        Ok(Some(b)) => Some((Ok(b), (None, r))),
                         _ => None,
                     }
                 },

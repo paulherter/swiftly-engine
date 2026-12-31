@@ -17,6 +17,7 @@
   import { features } from '../state/features.svelte';
   import { noticeAge, noticeHref, noticePage, noticeText, type NoticePage } from '../notices';
   import { outAlbum, outArtist } from '../outside-music';
+  import { titleHref } from '../title/outside';
   import { t, lang } from '../i18n';
 
   let open = $state(false);
@@ -80,7 +81,7 @@
       case 'item': return resolve('/item/[id]', { id: at.id });
       case 'album': return resolve('/music/album/[id]', { id: at.id });
       case 'artist': return resolve('/music/artist/[id]', { id: at.id });
-      case 'request': return `${resolve('/requests/[kind]/[id]', { kind: at.kind, id: at.id })}?r=${at.request}`;
+      case 'request': return titleHref({ kind: at.kind, tmdbId: Number(at.id) }, at.request);
       default: return (at.page === 'outAlbum' ? outAlbum : outArtist)({ mbid: at.mbid, name: text(n.args.title), artist: text(n.args.artist) });
     }
   }

@@ -1295,6 +1295,9 @@ pub struct TitlePage {
     /// Directors first, then the cast in TMDB's order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<TitlePerson>,
+    /// Trailers on the net, the best one first, as in the detail of an item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remote_trailers: Vec<crate::NetTrailer>,
 }
 
 /// Somebody who made or plays in a title from outside the library. The same words as in

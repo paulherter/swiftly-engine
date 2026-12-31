@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use engine_db::{DbOptions, Store};
+use engine_domain::search_text::TitleScope;
 use engine_domain::*;
 
 fn node(library: Id, kind: ItemKind, title: &str, parent: Option<usize>) -> ItemUpsert {
@@ -213,6 +214,12 @@ fn the_search_ignores_accents_and_finds_a_song_by_its_guest() {
     // Two letters go another way than the index.
     assert_eq!(found(&st, "ge"), ["Geräusch"]);
     assert_eq!(found(&st, "bjork"), ["Zwei"]);
+    for scope in [TitleScope::Start("zw".into()), TitleScope::All] {
+        let rows = ItemRepo::titles_like(&st, &[Track], &scope).unwrap();
+        let song = rows.iter().find(|r| r.title == "Zwei").unwrap();
+        assert_eq!(song.artist.as_deref(), Some("Die Ärzte feat. Björk"));
+        assert_eq!(song.above, ["Geräusch", "Die Ärzte"]);
+    }
     // The album artist is found as such, not with every song of theirs that names nobody else.
     assert_eq!(found(&st, "arzte"), ["Die Ärzte", "Zwei"]);
 

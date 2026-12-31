@@ -249,6 +249,47 @@ async fn search_ranks_before_it_cuts() {
     assert_eq!(movies[0]["title"], "Gem", "exact title first: {movies:?}");
 }
 
+// The search finds what is meant, not only what is written the same; and it tells nobody more than before.
+#[tokio::test]
+async fn search_forgives_spelling_and_hides_the_same() {
+    let w = world();
+    let (alice, bob) = (w.login("alice").await, w.login("bob").await);
+    w.add_movies(&[
+        "Spider-Man".into(),
+        "Fast & Furious".into(),
+        "Die Straße".into(),
+        "Gladiator".into(),
+        "Schöne Bescherung".into(),
+    ]);
+    let first = async |q: &str, token: &str| -> String {
+        let r = w.send(get(&format!("/search?q={q}")).token(token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}");
+        r.json()["movies"][0]["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    for (q, title) in [
+        ("spider%20man", "Spider-Man"),
+        ("spiderman", "Spider-Man"),
+        ("fast%20and%20furious", "Fast & Furious"),
+        ("strasse", "Die Straße"),
+        ("schoene", "Schöne Bescherung"),
+        ("gladiater", "Gladiator"),
+    ] {
+        assert_eq!(first(q, &alice).await, title, "{q}");
+    }
+    // A film bob may not see stays hidden from every way of writing it.
+    for q in ["secret", "secrte", "sekret%20movie", "secret%20movie"] {
+        let r = w.send(get(&format!("/search?q={q}")).token(&bob)).await;
+        assert!(
+            !r.json().to_string().contains(&w.secret_movie.to_string()),
+            "{q}"
+        );
+    }
+    assert!(!first("secrte", &alice).await.is_empty(), "alice may");
+}
+
 fn set_policy(w: &World, user: Id, f: impl FnOnce(&mut Policy)) {
     use engine_domain::UserRepo;
     let mut p = UserRepo::get(&w.repos, user).unwrap().unwrap().policy;

@@ -1,5 +1,6 @@
 // English for the admin page Anfragen (Swiftly Wish settings; German text is the key).
 export const wishEn: Record<string, string> = {
+  "angefragt": "requested",
   "Anfrage löschen": "Delete request",
   "Löschen …": "Delete …",
   "Anfragen anderer": "Requests of others",
@@ -73,7 +74,7 @@ export const wishEn: Record<string, string> = {
   "TMDB": "TMDB",
   "TMDB-Schlüssel": "TMDB key",
   "Das ist kein TMDB-Schlüssel.": "That is not a TMDB key.",
-  "This product uses the TMDB API but is not endorsed or certified by TMDB.": "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+  "This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.": "This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.",
   "gleich": "soon",
   "{n} Std.": "{n} h",
   "{n} Tagen": "{n} days",

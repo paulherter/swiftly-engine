@@ -1,0 +1,40 @@
+{
+  "api": 1,
+  "name": "Swiftly",
+  "plugins": [
+    {
+      "api": 1,
+      "id": "milestones",
+      "name": "Milestones",
+      "version": "1.0.0",
+      "author": "Swiftly",
+      "about": "Sends a message at your 10th, 25th, 50th and every 100th film.",
+      "aboutDe": "Schickt eine Mitteilung beim 10., 25., 50. und jedem 100. Film.",
+      "events": [
+        "playback_stop"
+      ],
+      "rights": [
+        "notify"
+      ],
+      "file": "files/milestones-1.0.0.wasm",
+      "sha256": "b5814db906c9e3f8abcb61d4eed9e5e5b7f9b1ad2b732e5575a2bca722f83ad6"
+    },
+    {
+      "api": 1,
+      "id": "new-by-year",
+      "name": "New by year",
+      "version": "1.0.0",
+      "author": "Swiftly",
+      "about": "Puts every new film into a collection of its year, New in 2027 for example.",
+      "aboutDe": "Legt jeden neuen Film in eine Sammlung für das Jahr, zum Beispiel „New in 2027“.",
+      "events": [
+        "item_added"
+      ],
+      "rights": [
+        "collections"
+      ],
+      "file": "files/new-by-year-1.0.0.wasm",
+      "sha256": "c267dda3f8369ef53ccdc0efaeef4653c30e21b30281aed828ef47f3ea174940"
+    }
+  ]
+}

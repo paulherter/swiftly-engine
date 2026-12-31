@@ -7,7 +7,9 @@
 }
 
 .music-half.has-column {
-  padding-right: var(--p-376);
+  --column: var(--p-376);
+
+  padding-right: var(--column);
 }
 
 .music-half .topbar .s-top {
@@ -774,6 +776,223 @@
   }
 }
 
+/* ---- the page of an artist ----
+   The head is as high as the picture behind it, whatever that is; the page goes on in the dark it runs out into. */
+.s-star {
+  /* 36 of 100 of the page with the column beside it: a song that starts does not change the height */
+  --head: clamp(var(--p-340), 36cqw + 0.36 * var(--column, 0px), var(--p-480));
+
+  gap: var(--p-28);
+}
+
+/* it lies under the column at the right as well */
+.s-wide {
+  position: absolute;
+  inset: 0 calc(-1 * var(--column, 0px)) auto 0;
+  height: var(--head);
+  overflow: hidden;
+  pointer-events: none;
+  mask: linear-gradient(black, black) 0 0 / 100% 41% no-repeat, var(--gradient-edge-fall) 0 100% / 100% 60% no-repeat;
+}
+
+.s-wide > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+}
+
+/* faces are in the upper half */
+.s-wide > .s-own {
+  object-position: 50% 25%;
+}
+
+.s-wide > :is(i, .loaded) {
+  opacity: 1;
+  animation: s-fade var(--time-standard) var(--ease-spring);
+}
+
+.s-wide > .s-now {
+  animation: none;
+}
+
+/* the name is read on every picture, also on a white one */
+.s-wide::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--gradient-edge-rise), var(--black-28);
+}
+
+.s-star > header {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--p-24);
+  min-height: calc(var(--head) - var(--p-88) - env(safe-area-inset-top));
+}
+
+.s-name-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--p-24);
+}
+
+.s-name-row > .s-art {
+  flex: none;
+  width: var(--p-160);
+  aspect-ratio: 1;
+}
+
+.s-name-row > div {
+  flex: 1;
+}
+
+.s-star .s-name-row h1 {
+  font-size: var(--p-56);
+  line-height: var(--p-60);
+  letter-spacing: -1px;
+}
+
+.s-name-row p {
+  min-height: var(--p-20);
+  margin-top: var(--p-6);
+  font-size: var(--p-15);
+  line-height: var(--p-20);
+  color: var(--color-text-on-glass);
+}
+
+.s-name-row .s-name {
+  width: 60%;
+  height: var(--p-60);
+}
+
+.s-name-row .s-fact2 {
+  width: 35%;
+  height: var(--p-14);
+  margin: var(--p-9) 0 var(--p-3);
+}
+
+.s-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--p-10);
+  min-height: var(--p-52);
+}
+
+.s-acts > .s-press2 {
+  --r: var(--r-l);
+
+  width: var(--p-160);
+  height: var(--p-52);
+}
+
+.s-acts :is(.s-main-btn, .s-side-btn) {
+  flex: none;
+  width: auto;
+}
+
+.s-acts .s-col-btn {
+  --r: var(--r-l);
+
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--p-8);
+  padding: 0 var(--p-20);
+  background: var(--white-8);
+  font-size: var(--p-17);
+  font-weight: 600;
+  line-height: var(--p-21);
+}
+
+.s-acts .s-col-btn > span {
+  color: var(--color-text-primary);
+}
+
+.s-acts .s-cols {
+  gap: var(--p-10);
+}
+
+/* A phone, and a page beside the queue: the name stands below the picture, the row keeps its one line. */
+@container (max-width: 759px) {
+  .s-name-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--p-14);
+  }
+
+  .s-name-row > .s-art {
+    width: var(--p-112);
+  }
+
+  .s-star .s-name-row h1 {
+    font-size: var(--p-34);
+    line-height: var(--p-38);
+    letter-spacing: -0.4px;
+  }
+
+  .s-star > header {
+    gap: var(--p-16);
+  }
+
+  .s-acts {
+    flex-wrap: nowrap;
+    gap: var(--p-6);
+  }
+
+  /* What can be done about a request comes to the row: then it may need a second one. */
+  .s-acts:has(> .s-cols) {
+    flex-wrap: wrap;
+  }
+
+  .s-acts > .s-main-btn {
+    width: var(--p-52);
+    padding: 0;
+  }
+
+  .s-acts > .s-main-btn .s-w {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .s-acts .s-cols {
+    gap: 0;
+  }
+
+  .s-acts .s-col-btn {
+    display: grid;
+    gap: var(--p-5);
+    padding: 0 var(--p-8);
+    background: none;
+    font-size: var(--p-13);
+    font-weight: 400;
+    line-height: var(--p-16);
+  }
+
+  /* its words in two lines rather than the row in two */
+  .s-acts > .s-side-btn {
+    flex: 0 1 auto;
+    padding: 0 var(--p-10);
+    font-size: var(--p-15);
+    line-height: var(--p-18);
+    text-align: center;
+    text-wrap: balance;
+    white-space: normal;
+  }
+
+  .s-acts > .s-side-btn > .s-g {
+    display: none;
+  }
+}
+
 /* ---- tiles ---- */
 .track.cover {
   gap: var(--p-12);
@@ -832,6 +1051,19 @@
 .s-line {
   margin-top: var(--p-2);
   color: var(--color-text-secondary);
+}
+
+/* a name under a tile is a way of its own */
+.s-line a {
+  position: relative;
+}
+
+@media (hover: none) {
+  .s-line a::before {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * var(--p-6)) calc(-1 * var(--p-4)) calc(-1 * var(--p-10));
+  }
 }
 
 .s-mid {
@@ -895,6 +1127,22 @@
   height: var(--p-72);
   padding: 0 var(--p-8);
   transition: background-color var(--time-quick);
+}
+
+/* a row whose words hold a way of their own: the press on the rest goes to `.s-hit` */
+div.s-way {
+  position: relative;
+}
+
+.s-way > :not(.s-hit) {
+  position: relative;
+  pointer-events: none;
+}
+
+:is(.s-way, .s-qrow) .s-words a {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
 }
 
 .s-way .s-art {
@@ -1059,6 +1307,11 @@
   pointer-events: none;
 }
 
+/* over the picture of an artist, which can be white */
+.page:has(.s-wide) .s-side:not(.s-up) {
+  background: linear-gradient(var(--white-6), var(--white-6)), var(--black-67-5);
+}
+
 .s-side.s-up {
   background: linear-gradient(var(--white-6), var(--white-6)), var(--color-surface-base);
 }
@@ -1205,6 +1458,9 @@
   overscroll-behavior: contain;
   scrollbar-width: none;
   outline-offset: -2px;
+
+  /* the list is put in its place by the player; Safari would hold on to a gliding line and pull it back */
+  overflow-anchor: none;
 }
 
 /* rows and lines run out softly under the head and at the lower end (app: PaneEdge, QueueMetric.edge); the solid part laps 1px over both */
@@ -1829,7 +2085,7 @@
   }
 
   .s-librow:not([aria-current]):hover,
-  a.s-way:hover,
+  .s-way:hover,
   .s-qrow:hover {
     background: var(--color-overlay-hover);
   }
@@ -1849,7 +2105,7 @@
     opacity: 1;
   }
 
-  .s-song-row:hover .s-no > :not(.s-g) {
+  .s-song-row:not(.s-away):hover .s-no > :not(.s-g) {
     opacity: 0;
   }
 
@@ -1863,11 +2119,11 @@
     }
   }
 
-  .s-songs:not(.s-numbered) .s-song-row:hover .s-pic {
+  .s-songs:not(.s-numbered) .s-song-row:not(.s-away):hover .s-pic {
     filter: brightness(0.6);
   }
 
-  :is(.s-by, .s-from, .s-song, .s-side .s-head) a:hover,
+  :is(.s-by, .s-from, .s-line, .s-song, .s-side .s-head) a:hover,
   .s-bar-m .s-two button:hover {
     color: var(--color-text-primary);
     text-decoration: underline;
@@ -1894,6 +2150,11 @@
   .s-songs .s-from {
     display: block;
   }
+
+  /* A song that is not here has no plus; its album still begins where the others do. */
+  .s-away > .s-len {
+    margin-left: var(--p-40);
+  }
 }
 
 /* one row for filters and tools: before it would break, the sorting keeps only its sign */
@@ -1905,7 +2166,7 @@
 
 @media (max-width: 1039px) {
   .music-half.has-column {
-    padding-right: 0;
+    --column: 0px;
   }
 
   .s-side:not(.s-up) {
@@ -2061,6 +2322,11 @@
 
   .s-song-row .s-dots {
     order: 2;
+  }
+
+  /* Its name needs the room more than the length of a song that cannot be played yet. */
+  .s-away > .s-len {
+    display: none;
   }
 
   /* what follows the head stands closer; two actions stay a pair in the middle */

@@ -120,6 +120,8 @@ mod rows;
 mod seasons;
 mod seerr_support;
 mod sent;
+mod services;
+pub use services::{Service, Services};
 mod standard;
 mod stuck;
 mod take_back;
@@ -132,7 +134,8 @@ pub use live::Watching;
 pub use overrides::{MAX_RULES, OverrideRule, check as check_overrides};
 pub use released::{RELEASED, Released};
 pub use rows::{
-    DiscoverSettings, ItemStatus, RowItem, RowKind, Slider, TmdbStats, status_of, validate_sliders,
+    DiscoverSettings, ItemStatus, RowItem, RowKind, RowPage, Slider, TmdbStats, status_of,
+    validate_sliders,
 };
 pub use seasons::SeasonStatusView;
 pub use seerr_support::{QuotaView, TitleStatus};
@@ -142,6 +145,7 @@ pub use title_delete::{
 };
 pub use watchlist::{AutoOutcome, AutoRequestView, WatchAdded, WatchView};
 pub(crate) use wish::QUOTA_EXCEEDED;
+pub use wish::title_blocked;
 pub use wish::{ApproveOverrides, NewBlock};
 
 /// TMDB answers are reused for this long.
@@ -329,10 +333,13 @@ pub struct ArrOptions {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestRef {
-    /// Only for the owner and for managers: other users do not learn request ids.
+    /// Only for the owner and for who may see every request: other users do not learn request ids.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub state: RequestState,
+    /// Asked by the person who reads this.
+    #[serde(skip)]
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,6 +351,26 @@ pub struct Marked {
     /// On the asking person's own watchlist (never anyone else's).
     pub on_watchlist: bool,
     pub request: Option<RequestRef>,
+}
+
+impl Marked {
+    /// For somebody who may not open what the library has of it.
+    pub fn not_here(&mut self) {
+        self.in_library = false;
+        self.request = self.request.take().filter(open_or_own);
+    }
+}
+
+/// A fulfilled request of somebody else says that the title is here, also to who may see every request.
+fn open_or_own(r: &RequestRef) -> bool {
+    r.own || !is_here(r.state)
+}
+
+fn is_here(s: RequestState) -> bool {
+    matches!(
+        s,
+        RequestState::Available | RequestState::PartiallyAvailable
+    )
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2271,6 +2298,14 @@ impl Requests {
                         Ok(false) | Err(EngineError::NotFound) => {}
                         Err(e) => tracing::warn!(error = %e, "looking at a download failed"),
                     }
+                } else if r.state == RequestState::Failed
+                    && let Some(q) = q
+                {
+                    match self.goes_on(&r, q) {
+                        Ok(true) => changed += 1,
+                        Ok(false) | Err(EngineError::NotFound) => {}
+                        Err(e) => tracing::warn!(error = %e, "taking a request up again failed"),
+                    }
                 }
             }
             if let Some(mark) = mark {
@@ -2308,6 +2343,7 @@ impl Requests {
             .map(|r| RequestRef {
                 id: (r.user_id == a.id || manage).then(|| r.id.to_string()),
                 state: r.state,
+                own: r.user_id == a.id,
             });
         let on_watchlist = match &self.watchlist {
             Some(w) => w.get(a.id, c.kind, c.tmdb_id)?.is_some(),
@@ -2402,11 +2438,15 @@ impl Requests {
         {
             return Ok(d.clone());
         }
-        let d = self
-            .source()?
-            .detail(kind, id)
-            .await
-            .map_err(|e| tmdb_failed(&format!("{}/{id}", kind.as_str()), &e))?;
+        let d = match self.source()?.detail(kind, id).await {
+            Ok(d) => d,
+            // The page of a title stands with what was known of it.
+            Err(e) => {
+                let gone = tmdb_failed(&format!("{}/{id}", kind.as_str()), &e);
+                let old = self.rt().details.get(&key).map(|(_, d)| d.clone());
+                return old.ok_or(gone);
+            }
+        };
         self.learn_rating(kind, id, d.facts.rating.as_deref());
         let mut rt = self.rt();
         if rt.details.len() >= CACHE_MAX {
@@ -2425,11 +2465,25 @@ impl Requests {
     }
 
     pub async fn detail(&self, a: &Actor, kind: RequestKind, id: i64) -> Result<DetailView> {
+        self.detail_for(a, kind, id, false).await
+    }
+
+    /// `closed`: the library has the title where this person may not look. It then reads as one that is not here.
+    pub async fn detail_for(
+        &self,
+        a: &Actor,
+        kind: RequestKind,
+        id: i64,
+        closed: bool,
+    ) -> Result<DetailView> {
         self.need_request(a)?;
         self.throttle(a)?;
         let d = self.title(kind, id).await?;
-        let marked = self.mark(a, d.card.clone())?;
-        let have_raw = if kind == RequestKind::Tv {
+        let mut marked = self.mark(a, d.card.clone())?;
+        if closed {
+            marked.not_here();
+        }
+        let have_raw = if kind == RequestKind::Tv && !closed {
             self.c
                 .avail
                 .series_seasons(Some(id), d.tvdb_id)?
@@ -2446,11 +2500,19 @@ impl Requests {
             .collect();
         let options = self.request_options()?;
         let season_status = if kind == RequestKind::Tv {
-            let requests = self.active(kind, id, false)?;
+            let mut requests = self.active(kind, id, false)?;
             // What can be asked for: with a 4K server a season in 4K leaves the one in HD open.
-            let have = self
+            let mut have = self
                 .seasons_here(id, d.tvdb_id, false, false)?
                 .unwrap_or_default();
+            if closed {
+                have.clear();
+                requests.retain_mut(|r| {
+                    let whole = r.seasons.is_empty();
+                    r.seasons.retain(|s| !is_here(s.state));
+                    whole && !is_here(r.state) || !r.seasons.is_empty()
+                });
+            }
             seasons::season_status(&d, &have, &requests, &options, &rows::day_of(self.now()))
         } else {
             Vec::new()

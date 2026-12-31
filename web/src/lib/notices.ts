@@ -50,6 +50,8 @@ export function noticeText(n: Pick<Notice, 'event' | 'args'>, tr: Tr): { title: 
       const count = Number(n.args.count) || 0;
       return { title: count > 1 ? tr('{n} Personen brauchen einen Einladungslink', { n: count }) : tr('Eine Person braucht einen Einladungslink'), sub: text(n.args.names) };
     }
+    case 'plugin_message':
+      return { title: text(n.args.plugin), sub: text(n.args.text) };
     case 'test':
       return { title: tr('Mitteilungen sind an'), sub: tr('So sieht eine aus.') };
     default:

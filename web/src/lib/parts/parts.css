@@ -370,6 +370,7 @@ button.s-glass:active:not(:disabled)::before {
 
 .s-play-btn .s-done i {
   display: block;
+  width: 100%;
   height: 100%;
   background: var(--color-accent-base);
   transform-origin: 0 50%;
@@ -1872,6 +1873,7 @@ a.s-code {
 
 .s-wait .s-done i {
   display: block;
+  width: 100%;
   height: 100%;
   background: var(--color-accent-base);
   transform-origin: 0 50%;
@@ -2947,11 +2949,20 @@ a.s-glass {
     max-width: var(--size-press-width);
   }
 
-  .page .stand :is(p, dl, .s-res, .s-words) {
+  .page .stand :is(p, dl, .s-words) {
     max-width: var(--size-read-width);
   }
 
   .page .stand :is(.s-songs, .songs, ul.rows) {
     max-width: var(--size-list-width);
+  }
+
+  /* What stands at the end of a heading ends where the list below it ends. */
+  .page .stand :is(.rail-head, .s-res):has(+ .s-songs, + section > .s-songs) {
+    max-width: var(--size-list-width);
+  }
+
+  .page .stand .s-res:has(+ .s-lrows) {
+    max-width: calc(var(--p-700) - var(--p-8));
   }
 }

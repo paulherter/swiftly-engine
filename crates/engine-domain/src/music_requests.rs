@@ -376,7 +376,7 @@ pub trait MusicAvailabilityRepo: Send + Sync {
 }
 
 /// One artist found by the request search.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicArtistHit {
     pub mbid: String,
@@ -572,6 +572,199 @@ pub trait TopArtistCatalog: Send + Sync {
     fn top(&self) -> TopArtistsFut<'_>;
 }
 
+/// Somebody on a song, by MusicBrainz id: every one of them has a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutPerson {
+    /// `None` where only the name is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mbid: Option<String>,
+    pub name: String,
+}
+
+/// What brings a song: its single, or else an EP or album it is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongRelease {
+    /// Release group id: what a request for it carries.
+    pub mbid: String,
+    pub title: String,
+    /// `Single`, `EP` or `Album`.
+    pub primary_type: Option<String>,
+    pub year: Option<i32>,
+    /// How far it is from the plain official release, 0 is one; a live album, a sampler, remixes
+    /// and unofficial ones are further.
+    #[serde(default)]
+    pub grade: u8,
+}
+
+/// A song of the outside catalogues: from the charts, of an artist, or found by a search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutSong {
+    /// Recording id.
+    pub mbid: String,
+    pub title: String,
+    pub artists: Vec<OutPerson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// `None` until somebody looked it up ([`SongCatalog::song`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<SongRelease>,
+    /// The other release groups it is on: who asks for one of them gets the song, too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+}
+
+/// What the library knows of somebody without a MusicBrainz id, to tell who it is. It is compared
+/// here and never sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownBy {
+    /// Songs with their length in milliseconds.
+    pub songs: Vec<(String, Option<u64>)>,
+    pub albums: Vec<String>,
+}
+
+/// The time a chart counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartRange {
+    #[default]
+    Week,
+    Month,
+    Year,
+    AllTime,
+}
+
+impl ChartRange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChartRange::Week => "week",
+            ChartRange::Month => "month",
+            ChartRange::Year => "year",
+            ChartRange::AllTime => "all_time",
+        }
+    }
+}
+
+/// Songs outside the library: ListenBrainz says how much they are heard, MusicBrainz what they are.
+/// Answers are kept; an old one is given at once while a new one is fetched. `Busy`: it is on its
+/// way, ask again.
+pub trait SongCatalog: Send + Sync {
+    /// The most heard songs worldwide, most first, a few per artist at most.
+    fn charts(&self, range: ChartRange) -> CatalogAnswer<'_, Vec<OutSong>>;
+    /// The songs of an artist that are heard most.
+    fn popular(&self, artist: &str) -> CatalogAnswer<'_, Vec<OutSong>>;
+    /// Songs by free text, best first.
+    fn find(&self, text: &str) -> CatalogAnswer<'_, Vec<OutSong>>;
+    /// One song with what brings it. `None`: unknown.
+    fn song(&self, recording: &str) -> CatalogAnswer<'_, Option<OutSong>>;
+    /// Who is heard by the same people, closest first.
+    fn similar(&self, artist: &str) -> CatalogAnswer<'_, Vec<MusicArtistHit>>;
+    /// False: this server does not ask who is similar.
+    fn knows_similar(&self) -> bool {
+        true
+    }
+    /// The MusicBrainz id of `name`, told apart by what they made. `None`: nobody by that name made
+    /// it, or it is not sure who. Only the name goes out.
+    fn person(&self, name: &str, by: KnownBy) -> CatalogAnswer<'_, Option<String>>;
+}
+
+/// The same song under another spelling: without the guests in its title and the notes about a
+/// remaster or a clean, album or single version. A live or remixed one stays another song.
+pub fn song_key(title: &str) -> String {
+    let lower = title.to_lowercase();
+    let mut kept = String::new();
+    let mut rest = lower.as_str();
+    while !rest.is_empty() {
+        let Some(open) = rest.find(['(', '[']) else {
+            kept.push_str(&bare(rest));
+            break;
+        };
+        kept.push_str(&bare(&rest[..open]));
+        let (inner, after) = bracket(&rest[open + 1..]);
+        if !names_guests(inner) && !says_nothing_new(inner) {
+            kept.push(' ');
+            kept.push_str(inner);
+        }
+        kept.push(' ');
+        rest = after;
+    }
+    let k: String = kept.chars().filter(|c| c.is_alphanumeric()).collect();
+    if k.is_empty() { lower } else { k }
+}
+
+/// What stands in a bracket that is open, and what comes after it.
+fn bracket(s: &str) -> (&str, &str) {
+    let mut depth = 1;
+    for (at, c) in s.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return (&s[..at], &s[at + 1..]);
+        }
+    }
+    (s, "")
+}
+
+/// Words outside brackets without a guest clause and without " - Remastered 2011".
+fn bare(s: &str) -> String {
+    s.split(" - ")
+        .enumerate()
+        .filter(|(i, part)| *i == 0 || !says_nothing_new(part))
+        .map(|(_, part)| {
+            let cut = [" feat.", " feat ", " ft.", " ft ", " featuring "]
+                .iter()
+                .filter_map(|w| part.find(w))
+                .min();
+            match cut {
+                Some(at) if !part[..at].trim().is_empty() => &part[..at],
+                _ => part,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn names_guests(s: &str) -> bool {
+    let first = s.split_whitespace().next().unwrap_or_default();
+    ["feat.", "feat", "ft.", "ft", "featuring", "with"].contains(&first)
+}
+
+/// A note that makes no other song of it: "2011 Remaster", "Album Version", "Clean".
+fn says_nothing_new(s: &str) -> bool {
+    let words: Vec<&str> = s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let says = |l: &[&str]| words.iter().any(|w| l.contains(w));
+    (says(&["remaster", "remastered", "clean", "explicit"])
+        || (says(&["album", "single"]) && says(&["version"])))
+        && words.iter().all(|w| {
+            [
+                "remaster",
+                "remastered",
+                "clean",
+                "explicit",
+                "album",
+                "single",
+                "version",
+                "digital",
+                "digitally",
+                "original",
+                "mono",
+                "stereo",
+                "edition",
+                "anniversary",
+            ]
+            .contains(w)
+                || w.starts_with(|c: char| c.is_ascii_digit())
+        })
+}
+
 /// A cover picture the engine hands to the browser itself (the browser never talks to the
 /// cover archive: its content security policy keeps outside hosts out).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,6 +793,12 @@ pub trait ArtistPictureSource: Send + Sync {
     fn picture(&self, mbid: String) -> CoverFut<'_>;
 }
 
+/// The wide picture for the head of an artist's page, from the Lidarr the admin connected. The caller gives only the MusicBrainz id.
+pub trait ArtistWideSource: Send + Sync {
+    /// `Ok(None)` when there is none: no Lidarr, an artist it does not have, or one without such a picture.
+    fn wide(&self, mbid: String) -> CoverFut<'_>;
+}
+
 /// Most artist ids one `recent` call takes.
 pub const NEW_RELEASE_BATCH: usize = 20;
 
@@ -620,4 +819,44 @@ pub trait MusicIdentifier: Send + Sync {
     ) -> Result<()>;
     /// Looks the artist up first, then pins the id as a match by hand and takes the name.
     fn apply_artist(&self, item: Id, artist: &str) -> Result<()>;
+}
+
+#[cfg(test)]
+mod song_key_tests {
+    use super::song_key;
+
+    #[test]
+    fn guests_and_notes_go_what_makes_another_song_stays() {
+        for same in [
+            "Lied (feat. Jo)",
+            "LIED [ft. Jo & Pola]",
+            "Lied feat. Jo",
+            "Lied (with Jo)",
+            "Lied (Clean)",
+            "Lied (Album Version)",
+            "Lied (Remastered)",
+            "Lied (2011 Remaster)",
+            "Lied - Remastered 2011",
+            "Lied - 2009 Digital Remaster",
+            "Lied [Remastered 2015] (feat. Jo)",
+            "Lied (40th Anniversary Remaster)",
+        ] {
+            assert_eq!(song_key(same), "lied", "{same}");
+        }
+        for other in [
+            "Lied (feat. Jo) [Remix]",
+            "Lied (feat. Jo) (Live)",
+            "Lied feat. Jo (Remix)",
+            "Lied feat. Jo - Remix",
+            "Lied (Live)",
+            "Lied (Remastered Remix)",
+            "Lied (Taylor's Version)",
+            "Lied - Live 2011",
+            "Lied (2011)",
+        ] {
+            assert_ne!(song_key(other), "lied", "{other}");
+        }
+        assert_eq!(song_key("(Feat"), "(feat");
+        assert_eq!(song_key("!!!"), "!!!");
+    }
 }

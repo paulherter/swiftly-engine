@@ -244,11 +244,13 @@ fn quick_slice(
 }
 
 impl Core {
-    /// Subtitle files next to `f`, found in the video's folder (cached until the folder changes).
-    pub(crate) fn sidecars_of(&self, library: Id, f: &FileRow) -> Vec<Sidecar> {
-        let Ok(Some(dir)) = self.r().dirs.get(f.dir_id) else {
-            return Vec::new();
-        };
+    /// Subtitle files next to `f` in its folder `dir` (cached until the folder changes).
+    pub(crate) fn sidecars_in(
+        &self,
+        dir: &engine_domain::DirRow,
+        library: Id,
+        f: &FileRow,
+    ) -> Vec<Sidecar> {
         if dir.library != library {
             return Vec::new();
         }
@@ -427,16 +429,15 @@ impl Core {
 
     fn external_vtt(&self, sc: &Sidecar, roots: &[PathBuf]) -> Result<String> {
         let opened = open_inside(&sc.path, roots, Some(subs::MAX_SUB_BYTES))?;
+        let mut b = Vec::new();
+        opened
+            .file
+            .take(subs::MAX_SUB_BYTES)
+            .read_to_end(&mut b)
+            .map_err(|e| EngineError::Io(e.to_string()))?;
+        let language = sc.language.as_deref();
         match sc.format {
-            SubFormat::Srt | SubFormat::Vtt => {
-                let mut b = Vec::new();
-                opened
-                    .file
-                    .take(subs::MAX_SUB_BYTES)
-                    .read_to_end(&mut b)
-                    .map_err(|e| EngineError::Io(e.to_string()))?;
-                Ok(subs::srt_to_vtt(&b))
-            }
+            SubFormat::Srt | SubFormat::Vtt => Ok(subs::srt_to_vtt_in(&b, language)),
             SubFormat::Ass => {
                 let t = self.inner.transcoder.as_ref().ok_or_else(|| {
                     EngineError::invalid("subtitles", "not available without ffmpeg")
@@ -445,7 +446,7 @@ impl Core {
                     .cache()
                     .join("subs")
                     .join(format!("conv-{}", engine_auth::fresh_id()));
-                let r = subs::convert_ass(t.ffmpeg(), &opened.path, &work);
+                let r = subs::convert_ass(t.ffmpeg(), &subs::decode(&b, language), &work);
                 let _ = std::fs::remove_dir_all(&work);
                 r.ok_or(EngineError::NotFound)
             }
@@ -473,6 +474,34 @@ fn read_bytes_capped(p: &std::path::Path, cap: u64) -> Result<Vec<u8>> {
     Ok(b)
 }
 
+/// How the file `out` of a cache folder goes out: from the disk, whole or the part `range` names.
+fn cached_plan(
+    out: &std::path::Path,
+    folder: &PathBuf,
+    content_type: &'static str,
+    name: String,
+    range: Option<&str>,
+    slot: engine_hub::StreamSlot,
+) -> Result<crate::StreamPlan> {
+    use crate::range::{RangeResult, parse_range};
+    let cached = open_inside(out, std::slice::from_ref(folder), None)?;
+    let outcome = match parse_range(range, cached.size) {
+        RangeResult::Full => crate::StreamOutcome::Full,
+        RangeResult::Partial { start, end } => crate::StreamOutcome::Partial { start, end },
+        RangeResult::Unsatisfiable => crate::StreamOutcome::Unsatisfiable,
+    };
+    Ok(crate::StreamPlan {
+        content_type,
+        size: cached.size,
+        etag: format!("\"{:x}-{:x}\"", cached.size, cached.mtime_ns),
+        name,
+        mtime_ns: i64::try_from(cached.mtime_ns).unwrap_or(0),
+        file: cached.file,
+        outcome,
+        slot: Some(slot),
+    })
+}
+
 fn font_mime(codec: Option<&str>) -> &'static str {
     match codec.map(str::to_ascii_lowercase).as_deref() {
         Some("otf") => "font/otf",
@@ -482,22 +511,18 @@ fn font_mime(codec: Option<&str>) -> &'static str {
 }
 
 impl Core {
-    /// `GET /play/{id}/subs/{index}.ass|.sup?sig=`: the track of the session's own file for a
-    /// player that draws it (JASSUB, libpgs). `.ass` serves any text track as ASS (an ASS track
-    /// keeps its styles), `.sup` serves a PGS track as it is. Same signature rule as the file.
-    pub fn subtitle_raw_signed(
+    /// `GET /play/{id}/subs/{index}.ass?sig=`: the track of the session's own file for a player that
+    /// draws it (JASSUB). Serves any text track as ASS (an ASS track keeps its styles). Same signature
+    /// rule as the file.
+    pub fn subtitle_ass_signed(
         &self,
         play_session_id: &str,
         sig: &str,
         index: u32,
-        fmt: subs::RawFormat,
     ) -> Result<RawFile> {
         let (session, s) = self.verify_signed(play_session_id, sig)?;
         let (src, dir_path, roots, file) = self.signed_file(&s, &session)?;
-        let mime = match fmt {
-            subs::RawFormat::Ass => "text/x-ssa; charset=utf-8",
-            subs::RawFormat::Sup => "application/octet-stream",
-        };
+        let mime = "text/x-ssa; charset=utf-8";
         let base = external_base(src.info.as_ref());
         if index >= base {
             // A subtitle file next to the video: only a real ASS file goes out as `.ass`.
@@ -505,7 +530,7 @@ impl Core {
                 .external
                 .get((index - base) as usize)
                 .ok_or(EngineError::NotFound)?;
-            if fmt != subs::RawFormat::Ass || sc.format != SubFormat::Ass {
+            if sc.format != SubFormat::Ass {
                 return Err(EngineError::NotFound);
             }
             let opened = open_inside(
@@ -519,8 +544,54 @@ impl Core {
                 .take(subs::MAX_SUB_BYTES)
                 .read_to_end(&mut b)
                 .map_err(|e| EngineError::Io(e.to_string()))?;
-            return Ok(RawFile { bytes: b, mime });
+            // The player reads UTF-8 only.
+            let text = subs::decode(&b, sc.language.as_deref());
+            return Ok(RawFile {
+                bytes: text.into_bytes(),
+                mime,
+            });
         }
+        let fmt = subs::RawFormat::Ass;
+        let (out, _) = self.raw_track(&src, &dir_path, &roots, &file, index, fmt)?;
+        Ok(RawFile {
+            bytes: read_bytes_capped(&out, fmt.max_bytes())?,
+            mime,
+        })
+    }
+
+    /// `GET /play/{id}/subs/{index}.sup?sig=`: a PGS track as it is (libpgs draws it). It has up to
+    /// 128 MB, so it goes out from the cache file. Same signature rule as the file.
+    pub fn subtitle_sup_signed(
+        &self,
+        play_session_id: &str,
+        sig: &str,
+        index: u32,
+        range: Option<&str>,
+    ) -> Result<crate::StreamPlan> {
+        let (session, s) = self.verify_signed(play_session_id, sig)?;
+        let (src, dir_path, roots, file) = self.signed_file(&s, &session)?;
+        let fmt = subs::RawFormat::Sup;
+        let (out, folder) = self.raw_track(&src, &dir_path, &roots, &file, index, fmt)?;
+        cached_plan(
+            &out,
+            &folder,
+            "application/octet-stream",
+            format!("subtitle-{index}.sup"),
+            range,
+            self.running_item(&s, session.item),
+        )
+    }
+
+    /// The cache file of track `index` in `fmt`, made when it is not there, and its folder.
+    fn raw_track(
+        &self,
+        src: &SourceView,
+        dir_path: &std::path::Path,
+        roots: &[PathBuf],
+        file: &FileRow,
+        index: u32,
+        fmt: subs::RawFormat,
+    ) -> Result<(PathBuf, PathBuf)> {
         let info = src.info.as_ref().ok_or(EngineError::NotFound)?;
         let st = info
             .streams
@@ -542,7 +613,7 @@ impl Core {
             .transcoder
             .as_ref()
             .ok_or_else(|| EngineError::invalid("subtitles", "not available without ffmpeg"))?;
-        let opened = open_inside(&dir_path.join(&file.name), &roots, None)?;
+        let opened = open_inside(&dir_path.join(&file.name), roots, None)?;
         let folder = subs::cache_folder(
             t.cache(),
             &file.id.to_string(),
@@ -552,10 +623,7 @@ impl Core {
         let _slot = EXTRACTIONS.acquire(EXTRACT_WAIT)?;
         let out = subs::extract_raw(t.ffmpeg(), &opened.path, &folder, index, fmt)
             .ok_or_else(|| EngineError::Io("subtitle extraction failed".into()))?;
-        Ok(RawFile {
-            bytes: read_bytes_capped(&out, subs::MAX_SUB_BYTES)?,
-            mime,
-        })
+        Ok((out, folder))
     }
 
     /// `GET /play/{id}/audio/{index}?sig=`: audio track `index` of the session's own file copied
@@ -569,7 +637,6 @@ impl Core {
         index: u32,
         range: Option<&str>,
     ) -> Result<crate::StreamPlan> {
-        use crate::range::{RangeResult, parse_range};
         let (session, s) = self.verify_signed(play_session_id, sig)?;
         let (src, dir_path, roots, file) = self.signed_file(&s, &session)?;
         let info = src.info.as_ref().ok_or(EngineError::NotFound)?;
@@ -594,23 +661,14 @@ impl Core {
             engine_ffmpeg::audio::extract_audio(t.ffmpeg(), &opened.path, &folder, index)
                 .ok_or_else(|| EngineError::Io("audio extraction failed".into()))?
         };
-        let cached = open_inside(&out, std::slice::from_ref(&folder), None)?;
-        let etag = format!("\"{:x}-{:x}\"", cached.size, cached.mtime_ns);
-        let outcome = match parse_range(range, cached.size) {
-            RangeResult::Full => crate::StreamOutcome::Full,
-            RangeResult::Partial { start, end } => crate::StreamOutcome::Partial { start, end },
-            RangeResult::Unsatisfiable => crate::StreamOutcome::Unsatisfiable,
-        };
-        Ok(crate::StreamPlan {
-            content_type: "audio/x-matroska",
-            size: cached.size,
-            etag,
-            name: format!("audio-{index}.mka"),
-            mtime_ns: i64::try_from(cached.mtime_ns).unwrap_or(0),
-            file: cached.file,
-            outcome,
-            slot: Some(self.running_item(&s, session.item)),
-        })
+        cached_plan(
+            &out,
+            &folder,
+            "audio/x-matroska",
+            format!("audio-{index}.mka"),
+            range,
+            self.running_item(&s, session.item),
+        )
     }
 
     /// `GET /play/{id}/fonts/{index}?sig=`: a font attached to the session's own MKV.

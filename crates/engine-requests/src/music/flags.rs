@@ -71,10 +71,18 @@ pub struct ArtistPage {
 }
 
 /// What was asked for, by anybody, and still counts (not declined, not failed).
-struct Seen(HashMap<(MusicRequestKind, String), RequestRef>);
+pub(super) struct Seen(HashMap<(MusicRequestKind, String), (RequestRef, String)>);
 
 impl Seen {
-    fn of(&self, kind: MusicRequestKind, mbid: &str) -> Option<RequestRef> {
+    pub(super) fn of(&self, kind: MusicRequestKind, mbid: &str) -> Option<RequestRef> {
+        self.titled(kind, mbid).map(|(r, _)| r)
+    }
+    /// The same with the title of what was asked for.
+    pub(super) fn titled(
+        &self,
+        kind: MusicRequestKind,
+        mbid: &str,
+    ) -> Option<(RequestRef, String)> {
         self.0.get(&(kind, mbid.to_ascii_lowercase())).cloned()
     }
 }
@@ -84,7 +92,7 @@ const SEEN_MAX: u32 = 1000;
 const SEEN_PAGE: u32 = 200;
 
 impl MusicRequests {
-    fn seen(&self, a: &Actor) -> Seen {
+    pub(super) fn seen(&self, a: &Actor) -> Seen {
         let all = self.rights_unchecked(a).is_ok_and(|r| r.view_all());
         let mut m = HashMap::new();
         // Newest first: the first one per key wins.
@@ -103,10 +111,11 @@ impl MusicRequests {
                 if matches!(r.state, RequestState::Declined | RequestState::Failed) {
                     continue;
                 }
-                m.entry((r.kind, r.mbid)).or_insert(RequestRef {
+                let one = RequestRef {
                     id: (all || r.user_id == a.id).then(|| r.id.to_string()),
                     state: r.state.as_str(),
-                });
+                };
+                m.entry((r.kind, r.mbid)).or_insert((one, r.title));
             }
             if last {
                 break;
@@ -121,10 +130,10 @@ impl MusicRequests {
             .is_some_and(|v| v.artist_in_library(mbid).unwrap_or(false))
     }
     /// All of it: an album of which only some songs are there can still be asked for.
-    fn have_album(&self, mbid: &str) -> bool {
+    pub(super) fn have_album(&self, mbid: &str) -> bool {
         self.shelf_now(mbid) == Shelf::Whole
     }
-    fn have_track(&self, mbid: &str) -> bool {
+    pub(super) fn have_track(&self, mbid: &str) -> bool {
         self.avail
             .as_ref()
             .is_some_and(|v| v.track_in_library(mbid).unwrap_or(false))
@@ -142,7 +151,7 @@ impl MusicRequests {
         }
     }
     /// A request that ended says nothing about what is not here, or not whole (any more).
-    fn unless_over(&self, q: Option<RequestRef>, open: bool) -> Option<RequestRef> {
+    pub(super) fn unless_over(&self, q: Option<RequestRef>, open: bool) -> Option<RequestRef> {
         let over = open && self.avail.is_some();
         q.filter(|q| !over || q.state != RequestState::Available.as_str())
     }

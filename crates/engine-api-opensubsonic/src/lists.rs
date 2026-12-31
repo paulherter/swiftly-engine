@@ -403,17 +403,21 @@ pub(crate) async fn search(call: &Call, key: &'static str) -> Result<Out, Fail> 
                 library: lib,
                 kinds: vec![kinds],
                 recursive: true,
-                search: (!text.is_empty()).then(|| text.clone()),
                 start: offset,
                 ..ItemQuery::default()
             };
-            out.push(fetch_range(
-                c,
-                &s,
-                &q,
-                kind == "song",
-                count.min(SEARCH_MAX),
-            )?);
+            let count = count.min(SEARCH_MAX);
+            let songs = kind == "song";
+            out.push(if text.is_empty() {
+                fetch_range(c, &s, &q, songs, count)?
+            } else {
+                let q = ItemQuery {
+                    limit: count,
+                    skip_total: true,
+                    ..q
+                };
+                c.search_items(&s, q, &text, true, songs)?.items
+            });
         }
         Ok(out)
     })

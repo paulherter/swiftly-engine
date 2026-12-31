@@ -132,6 +132,33 @@ pub const SENTENCES: &[(&str, &str)] = &[
         "invite_gone",
         "Dieser Einladungslink wurde schon benutzt oder ist abgelaufen. Bitte um einen neuen.",
     ),
+    ("plugin_invalid", "Das ist kein gültiges Plugin."),
+    (
+        "plugin_too_new",
+        "Das Plugin braucht eine neuere Version von Swiftly Engine.",
+    ),
+    ("plugin_unreachable", "Die Quelle antwortet nicht."),
+    (
+        "plugin_no_list",
+        "Unter dieser Adresse gibt es keine Plugin-Liste.",
+    ),
+    (
+        "plugin_changed",
+        "Die Datei passt nicht zu dieser Version. Frag bei der Quelle nach.",
+    ),
+    ("plugin_no_address", "Diese Adresse ist nicht erreichbar."),
+    (
+        "plugin_other_source",
+        "Das Plugin ist schon aus einer anderen Quelle installiert. Entferne es zuerst.",
+    ),
+    (
+        "plugin_expired",
+        "Das hat zu lange gedauert. Wähl das Plugin noch mal aus.",
+    ),
+    (
+        "plugin_incomplete",
+        "Füll erst die Einstellungen des Plugins aus.",
+    ),
 ];
 
 /// The sentence for a code; `None` for a code nobody wrote one for (the test forbids that).

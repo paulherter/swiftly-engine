@@ -1,0 +1,16 @@
+{
+  "api": 1,
+  "id": "watched-films",
+  "name": "Watched films",
+  "version": "1.0.0",
+  "author": "Swiftly",
+  "about": "Sends every film somebody watched to the end to an address of your choice.",
+  "aboutDe": "Schickt jeden zu Ende gesehenen Film an eine Adresse deiner Wahl.",
+  "events": ["playback_stop"],
+  "hosts": ["setting:address"],
+  "settings": [
+    { "key": "address", "label": "Address", "labelDe": "Adresse", "kind": "url", "required": true },
+    { "key": "key", "label": "Key", "labelDe": "Schlüssel", "kind": "secret" },
+    { "key": "names", "label": "Send names", "labelDe": "Namen mitschicken", "kind": "switch" }
+  ]
+}

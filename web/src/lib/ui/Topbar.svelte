@@ -37,7 +37,7 @@
   });
   const music = $derived(inMusic());
   // A title page carries a way back instead of the search field (the search is one button away).
-  const onDetail = $derived(['/item/[id]', '/music/album/[id]', '/music/artist/[id]', '/music/playlist/[id]', '/music/mix/[id]', '/music/liked', '/playlist/[id]', '/collection/[id]', '/person/[id]', '/requests/[kind]/[id]', '/requests/person/[id]', '/issues'].includes(page.route.id ?? ''));
+  const onDetail = $derived(['/item/[id]', '/music/album/[id]', '/music/artist/[id]', '/music/playlist/[id]', '/music/mix/[id]', '/music/liked', '/music/charts', '/music/requests/artist/[id]', '/music/requests/album/[id]', '/playlist/[id]', '/collection/[id]', '/person/[id]', '/requests/person/[id]', '/issues'].includes(page.route.id ?? ''));
   const onSearch = $derived(page.route.id === '/search');
   // The way back stands on every page of a wide window; on the areas of the side bar it has nowhere to go and keeps its place.
   const rest = $derived(!onDetail && !onSearch && [...navRows(music).map((r) => r.id.replace(/^\/library\/.*/, '/library/[kind]')), '/watchlist', '/music/library'].includes(page.route.id ?? ''));

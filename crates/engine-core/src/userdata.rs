@@ -63,6 +63,7 @@ impl Core {
                 start: 0,
                 enable_resumable: true,
                 date_cutoff: None,
+                rewatching: false,
             },
         )?;
         let mut of: Vec<Id> = continue_watching

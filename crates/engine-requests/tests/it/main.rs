@@ -1,8 +1,10 @@
 mod arr;
 mod arr_flow;
 mod discover_rows;
+mod discover_services;
 mod issues;
 mod lidarr;
+mod lidarr_wide;
 mod music;
 mod one_place;
 mod real_arr;

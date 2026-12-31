@@ -9,7 +9,9 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use engine_domain::{Id, ItemKind, ItemQuery, Resolution, SeriesStatus, SortField, SortOrder};
+use engine_domain::{
+    Id, ItemKind, ItemQuery, Provider, Resolution, SeriesStatus, SortField, SortOrder,
+};
 
 use crate::ci::Q;
 use crate::dto;
@@ -31,6 +33,25 @@ fn only(iq: &mut ItemQuery, keep: impl Fn(ItemKind) -> bool) {
     if iq.kinds.is_empty() {
         nothing(iq);
     }
+}
+
+/// `tmdb.603`, as `AnyProviderIdEquals` writes it. `None` for a provider the engine does not know.
+fn provider_id(text: &str) -> Option<(Provider, String)> {
+    let (name, number) = text.trim().split_once('.')?;
+    let provider = match name.to_ascii_lowercase().as_str() {
+        "tmdb" => Provider::Tmdb,
+        "imdb" => Provider::Imdb,
+        "tvdb" => Provider::Tvdb,
+        "musicbrainz" => Provider::MusicBrainz,
+        "musicbrainzartist" => Provider::MusicBrainzArtist,
+        "musicbrainzalbum" => Provider::MusicBrainzAlbum,
+        "musicbrainzreleasegroup" => Provider::MusicBrainzReleaseGroup,
+        "musicbrainzalbumartist" => Provider::MusicBrainzAlbumArtist,
+        "musicbrainztrack" => Provider::MusicBrainzTrack,
+        "musicbrainzrecording" => Provider::MusicBrainzRecording,
+        _ => return None,
+    };
+    Some((provider, number.to_owned()))
 }
 
 /// Every kind a list shows (an extra belongs to its film).
@@ -88,6 +109,13 @@ pub(crate) fn read(iq: &mut ItemQuery, q: &Q) {
     let excluded = dto::item_kinds(&q.list("excludeitemtypes"));
     if !excluded.is_empty() {
         only(iq, |k| !excluded.contains(&k));
+    }
+    let numbers = q.list("anyprovideridequals");
+    if !numbers.is_empty() {
+        iq.filter.provider_ids = numbers.iter().filter_map(|n| provider_id(n)).collect();
+        if iq.filter.provider_ids.is_empty() {
+            nothing(iq);
+        }
     }
     let media = q.list("mediatypes");
     if !media.is_empty() {
@@ -307,6 +335,7 @@ const READ: &[&str] = &[
     "adjacentto",
     "albumartistids",
     "albumids",
+    "anyprovideridequals",
     "api_key",
     "apikey",
     "artistids",

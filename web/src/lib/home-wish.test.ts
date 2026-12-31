@@ -44,6 +44,11 @@ describe('what is under way', () => {
     const rows = [row('waits1', 'pending'), row('waits2', 'pending'), row('searched', 'approved'), row('runs0', 'processing'), row('loads', 'processing', { progress: 9 }), row('held', 'approved', { error: 'Radarr' }), row('gone', 'declined'), row('bad', 'failed'), row('here', 'available', { itemId: 'i' }), row('part', 'partially_available')];
     expect(ids(underWay(rows, NOW))).toBe('loads,runs0,searched,held,waits2,waits1');
   });
+  it('a title stands once, with what is furthest of it; 4K stands for itself', () => {
+    const show = { kind: 'tv', tmdbId: 9000 } as const;
+    const rows = [row('waits', 'pending', show), row('loads', 'processing', { ...show, progress: 9 }), row('searched', 'approved', show), row('4k', 'pending', { ...show, is4k: true }), row('film', 'approved', { tmdbId: 9000 })];
+    expect(ids(underWay(rows, NOW))).toBe('loads,film,4k');
+  });
   it('a fulfilled one stays until the library has it, not for ever', () => {
     const r = row('lands', 'available', { updatedAt: NOW - 1000 });
     expect(ids(underWay([r], NOW))).toBe('lands');

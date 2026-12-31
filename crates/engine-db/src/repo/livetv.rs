@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use engine_domain::{EngineError, Id, Result};
 use engine_livetv::xmltv::XmlChannel;
-use engine_livetv::{Channel, ChannelRow, GuideSource, Health, ProgramRow, Tuner};
+use engine_livetv::{Channel, ChannelRow, GuideSource, Health, ProgramRow, ProgramTime, Tuner};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ids::new_id;
@@ -384,6 +384,21 @@ pub fn channels(c: &Connection) -> Result<Vec<Channel>> {
         .db()
 }
 
+pub fn gone_channels(c: &Connection, tuner: Id) -> Result<Vec<Channel>> {
+    let mut st = c
+        .prepare_cached(concat!(
+            "SELECT ",
+            chan_cols!(),
+            " FROM live_channel WHERE tuner_id = ?1 AND NOT ",
+            there!()
+        ))
+        .db()?;
+    st.query_map([idb(&tuner)], chan)
+        .db()?
+        .collect::<std::result::Result<_, _>>()
+        .db()
+}
+
 pub fn channel(c: &Connection, id: Id) -> Result<Option<Channel>> {
     c.query_row(
         concat!(
@@ -576,6 +591,44 @@ fn prog(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProgramRow> {
     })
 }
 
+/// What the rules below need to know of a programme.
+trait Airing {
+    fn id(&self) -> Id;
+    fn source(&self) -> Id;
+    fn start(&self) -> i64;
+    fn end(&mut self) -> &mut i64;
+}
+
+impl Airing for ProgramRow {
+    fn id(&self) -> Id {
+        self.id
+    }
+    fn source(&self) -> Id {
+        self.source
+    }
+    fn start(&self) -> i64 {
+        self.start
+    }
+    fn end(&mut self) -> &mut i64 {
+        &mut self.end
+    }
+}
+
+impl Airing for (ProgramTime, Id) {
+    fn id(&self) -> Id {
+        self.0.id
+    }
+    fn source(&self) -> Id {
+        self.1
+    }
+    fn start(&self) -> i64 {
+        self.0.start
+    }
+    fn end(&mut self) -> &mut i64 {
+        &mut self.0.end
+    }
+}
+
 pub fn programs(
     c: &Connection,
     guide_ids: &[String],
@@ -583,40 +636,120 @@ pub fn programs(
     max_start: i64,
     limit: u32,
 ) -> Result<Vec<ProgramRow>> {
-    if guide_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+    let sql = concat!(
+        "SELECT ",
+        prog_cols!(),
+        " FROM live_program WHERE xml_channel = ?1 AND end_ms > ?2 AND start_ms < ?3 ORDER BY start_ms, source_id"
+    );
+    let time = (min_end, max_start);
+    Ok(soonest(c, sql, guide_ids, time, limit, false, |r, _| prog(r))?.1)
+}
+
+pub fn program_times(
+    c: &Connection,
+    guide_ids: &[String],
+    min_end: i64,
+    max_start: i64,
+    keep: u32,
+) -> Result<(Vec<usize>, Vec<ProgramTime>)> {
+    let sql = "SELECT id, source_id, start_ms, end_ms FROM live_program \
+               WHERE xml_channel = ?1 AND end_ms > ?2 AND start_ms < ?3 ORDER BY start_ms, source_id";
+    let time = (min_end, max_start);
+    let (counts, rows) = soonest(c, sql, guide_ids, time, keep, true, |r, guide| {
+        let t = ProgramTime {
+            id: get_id(r, 0)?,
+            guide,
+            start: r.get(2)?,
+            end: r.get(3)?,
+        };
+        Ok((t, get_opt_id(r, 1)?.unwrap_or_default()))
+    })?;
+    Ok((counts, rows.into_iter().map(|(t, _)| t).collect()))
+}
+
+/// The soonest `limit` programmes of the guide ids in `time` (after the first, before the second), and how
+/// many every id has. Without `all` an id is read only as far as needed, then its number is no total.
+fn soonest<T: Airing>(
+    c: &Connection,
+    sql: &str,
+    guide_ids: &[String],
+    (min_end, max_start): (i64, i64),
+    limit: u32,
+    all: bool,
+    row: impl Fn(&rusqlite::Row<'_>, usize) -> rusqlite::Result<T>,
+) -> Result<(Vec<usize>, Vec<T>)> {
+    let limit = limit as usize;
     // One query per id: the index (xml_channel, start_ms) answers each; a few hundred ids at most.
-    let mut st = c
-        .prepare_cached(concat!(
-            "SELECT ",
-            prog_cols!(),
-            " FROM live_program WHERE xml_channel = ?1 AND end_ms > ?2 AND start_ms < ?3 ORDER BY start_ms, source_id"
-        ))
-        .db()?;
-    let mut out = Vec::new();
-    for g in guide_ids {
-        let rows = st.query_map(params![g, min_end, max_start], prog).db()?;
+    let mut st = c.prepare_cached(sql).db()?;
+    // Too many: the soonest of every channel stay, not all of the first channels.
+    let cut = |out: &mut Vec<T>| {
+        out.sort_by_key(|p| (p.start(), p.id()));
+        out.truncate(limit);
+    };
+    let mut out: Vec<T> = Vec::new();
+    let mut counts = Vec::with_capacity(guide_ids.len());
+    for (i, g) in guide_ids.iter().enumerate() {
+        let rows = st
+            .query_map(params![g, min_end, max_start], |r| row(r, i))
+            .db()?;
+        let first = out.len();
+        let mut count = 0;
         // Two guides may know the same channel: what overlaps the other one's programme is left out,
         // else everything stands there twice.
         let mut last: Option<(Id, i64)> = None;
         for r in rows {
-            let p = r.db()?;
-            if last.is_some_and(|(source, end)| source != p.source && p.start < end) {
+            let mut p = r.db()?;
+            let (source, start, end) = (p.source(), p.start(), *p.end());
+            if last.is_some_and(|(other, end)| other != source && start < end) {
                 continue;
             }
-            last = Some((p.source, p.end));
-            out.push(p);
-            if out.len() >= limit as usize {
-                break;
+            // One that runs into the next of its own guide ends where that starts.
+            if let Some((_, before)) = last
+                && before > start
+                && start <= min_end
+            {
+                // It is over already: it was the last one that counted.
+                count -= 1;
+                out.truncate(first + count.min(limit + 1));
+            } else if out.len() - first == count
+                && count > 0
+                && let Some(before) = out.last_mut()
+                && *before.end() > start
+            {
+                *before.end() = start;
             }
+            last = Some((source, end));
+            // One more than asked for: the last one's end depends on the next.
+            if count > limit {
+                if !all {
+                    break;
+                }
+            } else {
+                out.push(p);
+            }
+            count += 1;
         }
-        if out.len() >= limit as usize {
-            break;
+        counts.push(count);
+        if out.len() > limit.saturating_mul(4) {
+            cut(&mut out);
         }
     }
-    out.sort_by_key(|p| (p.start, p.id));
-    Ok(out)
+    cut(&mut out);
+    Ok((counts, out))
+}
+
+pub fn programs_by_id(c: &Connection, ids: &[Id]) -> Result<Vec<ProgramRow>> {
+    let mut st = c
+        .prepare_cached(concat!(
+            "SELECT ",
+            prog_cols!(),
+            " FROM live_program WHERE id = ?1"
+        ))
+        .db()?;
+    ids.iter()
+        .filter_map(|id| st.query_row([idb(id)], prog).optional().transpose())
+        .collect::<std::result::Result<_, _>>()
+        .db()
 }
 
 pub fn program(c: &Connection, id: Id) -> Result<Option<ProgramRow>> {

@@ -56,6 +56,32 @@ pub fn get(c: &Connection, id: Id) -> Result<Option<DirRow>> {
     .db()
 }
 
+/// Many folders by their id, one statement per chunk of 500.
+pub fn get_many(c: &Connection, ids: &[Id]) -> Result<std::collections::HashMap<Id, DirRow>> {
+    let mut out = std::collections::HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let mut stmt = c
+            .prepare_cached(&format!(
+                // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+                "SELECT {} FROM dir WHERE id IN ({marks})",
+                cols!()
+            ))
+            .db()?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(chunk.iter().map(|i| idb(i).to_vec())),
+                map,
+            )
+            .db()?;
+        for row in rows {
+            let d = row.db()?;
+            out.insert(d.id, d);
+        }
+    }
+    Ok(out)
+}
+
 pub fn list(c: &Connection, library: Id) -> Result<Vec<DirRow>> {
     let mut stmt = c
         .prepare_cached(concat!(

@@ -37,6 +37,8 @@ pub struct PlaySession {
     pub item: Id,
     pub file: Id,
     pub created_at: i64,
+    /// The last report of its player (at first: when it was opened).
+    pub seen_at: i64,
     pub expires_at: i64,
     /// What the newest plan of this session chose (`None`: prepared, not planned yet).
     pub method: Option<PlayMethod>,
@@ -48,6 +50,14 @@ pub struct PlaySession {
 }
 
 impl PlaySession {
+    /// The lowest one makes room for a new session. What was opened and never played goes first (a
+    /// minute is left for its first report), then what was silent the longest: never the film that
+    /// runs, however long ago it began.
+    fn keep_rank(&self, now: i64) -> (bool, i64) {
+        let begun = self.started || now - self.created_at < 60_000;
+        (begun, self.seen_at)
+    }
+
     /// The method in the words of `/Sessions`, the history and the overview. A film whose sound alone is converted counts
     /// as converted. What needs another player gets the file as it is.
     fn shown_method(&self) -> &'static str {
@@ -727,6 +737,7 @@ impl Core {
             item,
             file: source.file.id,
             created_at: now,
+            seen_at: now,
             expires_at: now + runtime + SIGNED_URL_EXTRA_MS,
             method: None,
             started: false,
@@ -805,7 +816,7 @@ impl Core {
             && let Some(old) = m
                 .values()
                 .filter(|s| s.user == user)
-                .min_by_key(|s| s.created_at)
+                .min_by_key(|s| s.keep_rank(now))
                 .map(|s| s.id.clone())
         {
             m.remove(&old);
@@ -815,7 +826,7 @@ impl Core {
             if m.len() >= MAX_SESSIONS
                 && let Some(old) = m
                     .values()
-                    .min_by_key(|s| s.created_at)
+                    .min_by_key(|s| s.keep_rank(now))
                     .map(|s| s.id.clone())
             {
                 m.remove(&old);
@@ -1045,6 +1056,9 @@ impl Core {
         extra: PlayExtra,
     ) -> Result<()> {
         let p = self.play_session(s, play_session_id)?;
+        if let Some(live) = self.inner.plans.sessions().get_mut(&p.id) {
+            live.seen_at = self.now();
+        }
         let extra = PlayExtra {
             begins: kind == ProgressKind::Progress && !extra.paused && self.begins_now(&p.id),
             sound_by_itself: self.sound_by_itself(&p.id, extra.audio_index),

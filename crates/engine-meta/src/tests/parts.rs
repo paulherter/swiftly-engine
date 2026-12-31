@@ -123,7 +123,7 @@ async fn a_title_tmdb_refuses_as_a_whole_is_put_together_from_its_parts() {
     assert_eq!(film.card.title, "Vampyr");
     assert_eq!(film.facts.rating.as_deref(), Some("PG-13"));
     assert_eq!(film.facts.keywords, [3133]);
-    assert_eq!(odd.asked(), 6, "the whole, the title alone, four parts");
+    assert_eq!(odd.asked(), 7, "the whole, the title alone, five parts");
 
     let show = c.discover_detail(RequestKind::Tv, 779).await.unwrap();
     assert_eq!((show.tvdb_id, show.seasons.len()), (Some(4242), 1));
@@ -188,12 +188,15 @@ async fn while_tmdb_is_down_a_title_costs_one_call() {
 #[tokio::test]
 async fn a_title_that_seems_away_or_garbled_is_there_when_it_answers_alone() {
     for status in [404, 200, 500] {
-        let odd = Odd::new(status, &["credits,external_ids,keywords,release_dates"]);
+        let odd = Odd::new(
+            status,
+            &["credits,external_ids,keywords,release_dates,videos"],
+        );
         let c = odd.client();
         let film = c.discover_detail(RequestKind::Movie, 779).await.unwrap();
         assert_eq!(film.card.title, "Vampyr", "{status}");
         assert_eq!(film.facts.rating.as_deref(), Some("PG-13"), "{status}");
-        assert_eq!(odd.asked(), 6, "{status}");
+        assert_eq!(odd.asked(), 7, "{status}");
 
         // The Seerr-compatible page gets everything it asked for, or the error.
         let q = [("append_to_response", "credits,external_ids")];

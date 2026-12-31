@@ -280,6 +280,132 @@ async fn a_redirected_channel_plays() {
     w.app.close();
 }
 
+/// The address says nothing about it and the provider calls it text: the first line does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_nobody_announces_is_still_a_playlist() {
+    let p = Provider::start().await;
+    let list = b"\xef\xbb\xbf#EXTM3U\n#EXTINF:2,\ns0.ts\n".to_vec();
+    p.on("/live/1", Answer::Bytes("text/plain", list.clone()));
+    p.on("/live/2", Answer::Bytes("application/octet-stream", list));
+    p.on("/live/s0.ts", Answer::Bytes("video/mp2t", TS.to_vec()));
+    p.on("/live/3", Answer::Bytes("text/plain", TS.to_vec()));
+    let w = engine(
+        &p,
+        false,
+        &[
+            ("text", p.url("127.0.0.1", "/live/1")),
+            ("bytes", p.url("127.0.0.1", "/live/2")),
+            ("stream", p.url("127.0.0.1", "/live/3")),
+        ],
+    )
+    .await;
+    for id in &w.ids[..2] {
+        for url in w.open(id).await {
+            let (st, b) = w.bytes(&url).await;
+            assert_eq!(st, StatusCode::OK, "{url}");
+            let seg = segment_lines(&b).remove(0);
+            assert_ne!(seg, "s0.ts", "the line leads through the engine");
+            let (st, b) = w.bytes(&seg).await;
+            assert_eq!((st, b.as_slice()), (StatusCode::OK, TS), "{seg}");
+        }
+    }
+    // A real stream loses none of its bytes.
+    for url in w.open(&w.ids[2]).await {
+        let (st, b) = w.bytes(&url).await;
+        assert_eq!((st, b.as_slice()), (StatusCode::OK, TS), "{url}");
+    }
+    w.app.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guide_can_be_read_in_pages() {
+    let p = Provider::start().await;
+    p.on("/1.ts", Answer::Bytes("video/mp2t", TS.to_vec()));
+    let url = p.url("127.0.0.1", "/1.ts");
+    let chans = [
+        ("a", url.clone()),
+        ("b", url.clone() + "?2"),
+        ("c", url + "?3"),
+    ];
+    let w = engine(&p, false, &chans).await;
+    let page = async |query: &str| {
+        let uri = format!("/LiveTv/Programs?{query}");
+        let (st, v) = call(&w.app.router, Method::GET, &uri, Some(&w.t), None).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let ids: Vec<String> = v["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{}{}", p["Id"], p["ChannelId"]))
+            .collect();
+        assert_eq!(v["TotalRecordCount"], 3, "{v}");
+        (v["StartIndex"].as_u64().unwrap(), ids)
+    };
+    let (_, all) = page("Limit=10").await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(page("Limit=2").await, (0, all[..2].to_vec()));
+    assert_eq!(page("StartIndex=2&Limit=2").await, (2, all[2..].to_vec()));
+    w.app.close();
+}
+
+/// A week of short programmes: more than one answer holds, all of them can be paged to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guide_of_more_than_five_thousand_programmes_is_counted_and_paged_to_its_end() {
+    let p = Provider::start().await;
+    let url = p.url("127.0.0.1", "/1.ts");
+    let chans = [("a", url.clone()), ("b", url + "?2")];
+    let w = engine(&p, false, &chans).await;
+    let from = now_ms() - now_ms() % 3_600_000 + 2 * 3_600_000;
+    let mut xml = "<tv>".to_owned();
+    for (c, name) in ["a", "b"].iter().enumerate() {
+        for i in 0..3000 {
+            let at = from + i * 180_000 + c as i64 * 1000;
+            xml.push_str(&format!(
+                "<programme start=\"{}\" stop=\"{}\" channel=\"{name}.de\"><title>{name}{i}</title></programme>",
+                xmltv_stamp(at),
+                xmltv_stamp(at + 180_000)
+            ));
+        }
+    }
+    xml.push_str("</tv>");
+    p.on("/big.xml", Answer::Bytes("text/xml", xml.into_bytes()));
+    let (st, b) = call(
+        &w.app.router,
+        Method::POST,
+        "/swiftly/v1/admin/livetv/guides",
+        Some(&w.v1),
+        Some(json!({"name": "Big", "source": p.url("127.0.0.1", "/big.xml")})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    wait_for(&w.app.router, "/swiftly/v1/admin/livetv", &w.v1, |v| {
+        v["guides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["programs"] == 6000)
+    })
+    .await;
+    let page = async |query: &str| {
+        let uri = format!("/LiveTv/Programs?MaxStartDate=2099-01-01T00:00:00Z&{query}");
+        let (st, v) = call(&w.app.router, Method::GET, &uri, Some(&w.t), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["TotalRecordCount"], 6002);
+        let items = v["Items"].as_array().unwrap().iter();
+        items
+            .map(|p| p["Name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(page("").await.len(), 5000);
+    assert_eq!(page("StartIndex=2&Limit=3").await, ["a0", "b0", "a1"]);
+    assert_eq!(
+        page("StartIndex=5999&Limit=10").await,
+        ["b2998", "a2999", "b2999"]
+    );
+    assert!(page("StartIndex=6002").await.is_empty());
+    w.app.close();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redirect_to_a_private_address_is_refused() {
     let p = Provider::start().await;

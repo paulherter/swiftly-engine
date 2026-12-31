@@ -68,7 +68,7 @@ fn stand_in_and_real_episode_do_not_merge() {
 }
 
 #[test]
-fn unnumbered_specials_take_the_next_free_number_of_season_zero() {
+fn unnumbered_specials_get_no_number_that_belongs_to_another() {
     let r = scan(&[
         "Show/Show - S01E01 - Pilot.mkv",
         "Show/Show - OVA 01 - First.mkv",
@@ -78,14 +78,8 @@ fn unnumbered_specials_take_the_next_free_number_of_season_zero() {
     ]);
     assert_eq!(row(&r, "First"), (Some(0), Some(1), None, false));
     assert_eq!(row(&r, "Four"), (Some(0), Some(4), None, false));
-    // File name order fills the free numbers: OAD before OVA.
-    let mut got: Vec<_> = items(&r, ItemKind::Episode)
-        .into_iter()
-        .filter(|e| e.title.starts_with("Episode "))
-        .map(|e| e.numbers.unwrap().episode.unwrap())
-        .collect();
-    got.sort_unstable();
-    assert_eq!(got, [2, 3]);
+    assert_eq!(row(&r, "OVA"), (Some(0), None, None, false));
+    assert_eq!(row(&r, "OAD"), (Some(0), None, None, false));
     let specials: Vec<_> = items(&r, ItemKind::Season)
         .into_iter()
         .filter(|s| s.numbers.unwrap().season == Some(0))
@@ -309,6 +303,21 @@ fn a_real_episode_and_a_stand_in_never_share_a_place() {
 }
 
 #[test]
+fn a_double_episode_holds_both_of_its_places() {
+    use engine_domain::ItemRepo;
+    let r = Real::new(&["Show/Show - S02E01-E02.mkv", "Show/[G] Show - 14.mkv"]);
+    let s = r.stand_in(14);
+    assert!(!r.store.map_abs_episode(s.id, 2, 2).unwrap());
+    assert!(r.store.map_abs_episode(s.id, 2, 3).unwrap());
+    let r = Real::new(&["Show/[G] Show - 14.mkv"]);
+    let s = r.stand_in(14);
+    assert!(r.store.map_abs_episode(s.id, 2, 2).unwrap());
+    r.t.file("Show/Show - S02E01-E02.mkv", b"y");
+    r.scan();
+    assert_eq!(r.store.abs_state(s.id).unwrap(), Some(false));
+}
+
+#[test]
 fn hidden_children_do_not_keep_a_stand_in_season_alive() {
     use engine_domain::ItemRepo;
     let r = Real::new(&["Show/Show - S01E01 - Gone.mkv", "Show/[G] Show - 02.mkv"]);
@@ -325,7 +334,7 @@ fn hidden_children_do_not_keep_a_stand_in_season_alive() {
 }
 
 #[test]
-fn unnumbered_special_keeps_its_key_when_the_number_shifts() {
+fn unnumbered_special_keeps_its_key_when_others_come() {
     let r = rig();
     let t = Tmp::new("anime-key");
     t.file("Show/Show - OVA.mkv", b"x");
@@ -337,7 +346,7 @@ fn unnumbered_special_keeps_its_key_when_the_number_shifts() {
         "{}",
         before.content_key
     );
-    assert_eq!(before.numbers.unwrap().episode, Some(1));
+    assert_eq!(before.numbers.unwrap().episode, None);
     t.file("Show/Show - OVA 01 - First.mkv", b"y");
     r.scanner.scan_all().remove(0).unwrap();
     let after = items(&r, ItemKind::Episode)
@@ -345,11 +354,82 @@ fn unnumbered_special_keeps_its_key_when_the_number_shifts() {
         .find(|e| e.id == before.id)
         .unwrap();
     assert_eq!(after.content_key, before.content_key);
-    assert_eq!(after.numbers.unwrap().episode, Some(2));
+    assert_eq!(after.numbers.unwrap().episode, None);
 }
 
 #[test]
 fn a_year_is_not_an_absolute_number() {
     let r = scan(&["Reihe/Reihe - 2019.mkv"]);
     assert!(items(&r, ItemKind::Episode).is_empty());
+}
+
+/// A file without any number in a season folder is an episode of that season with its name; it takes
+/// no number that belongs to another one.
+#[test]
+fn a_file_without_a_number_in_a_season_folder_is_listed_by_its_name() {
+    let r = Real::new(&[
+        "Show/Season 1/Show - S01E01.mkv",
+        "Show/Season 1/Show - Lost Episode.mkv",
+        "Show/Season 1/Pilot 1080p.mkv",
+        "Show/Specials/Show - Making of.mkv",
+    ]);
+    let mut all: Vec<_> = r
+        .live(ItemKind::Episode)
+        .into_iter()
+        .map(|e| {
+            let n = e.numbers.unwrap();
+            (n.season.unwrap(), n.episode, e.title)
+        })
+        .collect();
+    all.sort();
+    let s = |t: &str| t.to_owned();
+    assert_eq!(
+        all,
+        [
+            (0, None, s("Making of")),
+            (1, None, s("Lost Episode")),
+            (1, None, s("Pilot")),
+            (1, Some(1), s("Episode 1")),
+        ]
+    );
+    assert_eq!(r.live(ItemKind::Series).len(), 1);
+}
+
+#[test]
+fn only_the_whole_name_of_the_show_is_cut_off() {
+    let r = Real::new(&[
+        "Dark/Season 1/Darkness Falls.mkv",
+        "Dark/Season 1/Dark - Lost Tape.mkv",
+        "Dark/Season 1/Dark.mkv",
+    ]);
+    let mut all: Vec<_> = (r.live(ItemKind::Episode).into_iter())
+        .map(|e| e.title)
+        .collect();
+    all.sort();
+    assert_eq!(all, ["Dark", "Darkness Falls", "Lost Tape"]);
+}
+
+#[test]
+fn adverts_and_samples_beside_episodes_stay_out() {
+    let r = Real::new(&[
+        "Show/Season 1/Show - S01E01.mkv",
+        "Show/Season 1/RARBG.com.mp4",
+        "Show/Season 1/www.site.to.mp4",
+        "Show/Season 1/Downloaded from best-site.net.mp4",
+        "Show/Season 1/show-sample.mkv",
+        "Show/Season 1/Bonus.mkv",
+        "Show/Season 1/Season 1 Recap.mkv",
+        "Show/Season 1/The.Way.To.mkv",
+    ]);
+    let mut all: Vec<_> = (r.live(ItemKind::Episode).into_iter())
+        .map(|e| (e.numbers.unwrap().episode, e.title))
+        .collect();
+    all.sort();
+    let named: Vec<_> = all
+        .iter()
+        .filter(|e| e.0.is_none())
+        .map(|e| e.1.as_str())
+        .collect();
+    assert_eq!(named, ["Bonus", "Season 1 Recap", "The Way To"]);
+    assert_eq!(all.len(), 4);
 }

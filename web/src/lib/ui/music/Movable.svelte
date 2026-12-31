@@ -5,6 +5,8 @@
   import { trackArtist } from '../../music-rules';
   import Sign from '../../parts/Sign.svelte';
   import Cover from './Cover.svelte';
+  import Names from './Names.svelte';
+  import { people } from './song-menu';
 
   // Songs whose order one may change: what follows in the queue, a playlist while it is edited. The handle moves a row (pulled, or with
   // the arrow keys); a press plays it (`onplay`); "…" and the right click open its menu, or the minus takes it out (`onremove`).
@@ -63,7 +65,7 @@
         {#if onremove}<button type="button" class="s-dots s-warn" aria-label={t('{title} entfernen', { title: e.track.title })} onclick={() => onremove(e.id)}><Sign n="minus" s={20} /></button>{/if}
         {#if onplay}<button type="button" class="s-hit" aria-label={t('{title} abspielen', { title: e.track.title })} onclick={() => onplay(e.id)}></button>{/if}
         <span class="s-art s-c"><Cover cover={e.track.cover} name={e.track.title} width={96} /></span>
-        <span class="s-words"><b>{e.track.title}</b><span>{trackArtist(e.track)}</span></span>
+        <span class="s-words"><b>{e.track.title}</b><span class="s-by"><Names people={people(e.track)} or={trackArtist(e.track)} /></span></span>
         {#if onmenu}<button type="button" class="s-dots" aria-label={t('Mehr zu {title}', { title: e.track.title })} aria-haspopup="menu" aria-expanded="false" onclick={(ev) => onmenu(ev.currentTarget, e)}><Sign n="dots" s={20} /></button>{/if}
         <button
           type="button"

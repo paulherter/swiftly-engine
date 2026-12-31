@@ -22,6 +22,8 @@ pub enum PictureSize {
     Person,
     /// The picture of an episode.
     Still,
+    /// The square sign of a streaming service.
+    Logo,
 }
 
 pub trait DiscoverSource: Send + Sync {
@@ -33,6 +35,10 @@ pub trait DiscoverSource: Send + Sync {
     /// The language the next answers come in, as the settings say right now. It is part of every
     /// cache key: after the server's language changed nobody gets answers in the old one.
     fn language(&self) -> String {
+        String::new()
+    }
+    /// The country (`DE`) whose streaming services count. Empty: not known, then there are none.
+    fn region(&self) -> String {
         String::new()
     }
     /// One poster (`path` like `/abc.jpg`, already checked) at a fixed small size, for clients that

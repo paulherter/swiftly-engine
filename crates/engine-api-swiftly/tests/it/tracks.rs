@@ -305,6 +305,34 @@ async fn a_choice_is_remembered_for_the_series_in_every_app() {
     assert_eq!(both(&w, &t, w.ep1).await, (Some(3), Some(5)));
 }
 
+#[tokio::test]
+async fn the_track_for_the_deaf_stays_chosen_for_the_series() {
+    let w = world();
+    let t = w.login("alice").await;
+    let mut both_kinds = streams();
+    both_kinds[4].is_default = false;
+    both_kinds[6].is_forced = false;
+    both_kinds[6].is_hi = true;
+    set_streams(&w, w.ep1, both_kinds.clone());
+    // The next episode has the two the other way round.
+    both_kinds[5].is_hi = true;
+    both_kinds[6].is_hi = false;
+    set_streams(&w, w.ep2, both_kinds);
+    configure(
+        &w,
+        json!({"SubtitleLanguagePreference": "de", "SubtitleMode": "Always",
+               "AudioLanguagePreference": "de", "RememberSubtitleSelections": true}),
+    );
+    assert_eq!(both(&w, &t, w.ep1).await.1, Some(5));
+    report(&w, &t, w.ep1, 3, Some(6)).await;
+    assert_eq!(both(&w, &t, w.ep1).await.1, Some(6));
+    assert_eq!(both(&w, &t, w.ep2).await.1, Some(5));
+    // And back to the plain one.
+    report(&w, &t, w.ep2, 3, Some(6)).await;
+    assert_eq!(both(&w, &t, w.ep2).await.1, Some(6));
+    assert_eq!(both(&w, &t, w.ep1).await.1, Some(5));
+}
+
 /// German is wished for, but this player reads no DTS and nothing converts: the plan starts the
 /// English sound. The player names it in every report; that is no choice.
 #[tokio::test]

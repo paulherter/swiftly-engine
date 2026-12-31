@@ -224,3 +224,114 @@ async fn a_stop_counts_by_the_length_of_the_version_that_played() {
     let item = w.send(get(&format!("/Items/{id}")).token(&t)).await.json();
     assert_eq!(item["MediaSources"][0]["Name"], "1080p");
 }
+
+/// A film in a folder of its own with one file that is really there.
+fn film_in(w: &World, folder: &str, tmdb: Option<&str>, imdb: Option<&str>) -> Id {
+    let path = w.root.join("movies").join(folder);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join(format!("{folder}.mkv")), b"a film").unwrap();
+    let dir = DirRef {
+        library: w.lib_movies,
+        abs_path: path,
+    };
+    DirRepo::upsert(&w.repos, &dir, None, 0, 0, 0, 1).unwrap();
+    let ids = [(Provider::Tmdb, tmdb), (Provider::Imdb, imdb)];
+    let up = ItemUpsert {
+        library: w.lib_movies,
+        kind: ItemKind::Movie,
+        parent: None,
+        existing: None,
+        logical_key: folder.into(),
+        content_key: format!("name:movie:{folder}"),
+        title: folder.into(),
+        original_title: None,
+        sort_title: folder.to_lowercase(),
+        year: Some(2009),
+        premiere_at: None,
+        numbers: None,
+        confidence: Confidence::Strict,
+        provider_ids: (ids.into_iter())
+            .filter_map(|(p, id)| id.map(|i| (p, i.to_owned())))
+            .collect(),
+        files: vec![FileUpsert {
+            dir,
+            name: format!("{folder}.mkv"),
+            size: 6,
+            mtime_ns: 5,
+            created_ms: Some(1),
+            inode: None,
+            kind: FileKind::Video,
+            part_no: None,
+            version_label: None,
+            probe_tier: 0,
+            media: None,
+            existing_file: None,
+        }],
+    };
+    ItemRepo::upsert_batch(&w.repos, vec![up]).unwrap()[0]
+}
+
+async fn sources(w: &World, t: &str, id: Id) -> Vec<String> {
+    let v = w.send(get(&format!("/Items/{id}")).token(t)).await.json();
+    let all = v["MediaSources"].as_array().unwrap().iter();
+    all.map(|s| s["Path"].as_str().unwrap_or_default().to_owned())
+        .map(|p| p.rsplit('/').next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn two_folders_with_one_number_are_one_film_with_two_versions() {
+    let w = world_that_deletes();
+    let a = film_in(&w, "Der Film", Some("4711"), None);
+    let b = film_in(&w, "The Film", Some("4711"), Some("tt5"));
+    let c = film_in(&w, "Film by IMDb", None, Some("tt5"));
+    let other = film_in(&w, "Another Film", Some("4712"), None);
+    set_admin(&w);
+    let t = w.login("alice").await;
+    // The same versions in the same order, whichever entry is opened.
+    for id in [a, b, c] {
+        let all = sources(&w, &t, id).await;
+        assert_eq!(all, ["Der Film.mkv", "Film by IMDb.mkv", "The Film.mkv"]);
+    }
+    assert_eq!(sources(&w, &t, other).await, ["Another Film.mkv"]);
+    let all = list(
+        &w,
+        &t,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&Fields=MediaSources",
+    )
+    .await;
+    let shown = |id: Id| all.iter().filter(|i| i["Id"] == id.to_string()).count();
+    assert_eq!(shown(a) + shown(b) + shown(c), 1, "{all:?}");
+    assert_eq!(shown(other), 1);
+    // The file of the other entry plays under this one.
+    let of_b = ItemRepo::by_id(&w.repos, b).unwrap().unwrap().files[0].id;
+    let uri = |id: Id| format!("/Videos/{a}/stream?static=true&MediaSourceId={id}");
+    let r = w.send(get(&uri(of_b)).token(&t)).await;
+    assert_eq!(r.status, axum::http::StatusCode::OK);
+    let of_other = ItemRepo::by_id(&w.repos, other).unwrap().unwrap().files[0].id;
+    let r = w.send(get(&uri(of_other)).token(&t)).await;
+    assert_ne!(
+        r.status,
+        axum::http::StatusCode::OK,
+        "another film is no version"
+    );
+    // Deleting one entry takes its own file only.
+    let r = w
+        .send(get(&format!("/Items/{a}")).method(Method::DELETE).token(&t))
+        .await;
+    assert_eq!(r.status, axum::http::StatusCode::NO_CONTENT);
+    let movies = w.root.join("movies");
+    assert!(!movies.join("Der Film/Der Film.mkv").exists());
+    assert!(movies.join("The Film/The Film.mkv").exists());
+    assert_eq!(
+        sources(&w, &t, b).await,
+        ["Film by IMDb.mkv", "The Film.mkv"]
+    );
+}
+
+fn set_admin(w: &World) {
+    let mut p = UserRepo::get(&w.repos, w.alice).unwrap().unwrap().policy;
+    p.is_administrator = true;
+    p.enable_content_deletion = true;
+    UserRepo::set_policy(&w.repos, w.alice, p).unwrap();
+}

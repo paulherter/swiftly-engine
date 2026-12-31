@@ -16,6 +16,7 @@
   import { marks } from '../state/marks.svelte';
   import { keepShown, loading, recall, remember, settle, type Load } from '../state/load';
   import { news } from '../state/library-news.svelte';
+  import { renewed, settled, type Rows } from '../state/renewed';
   import { shelf } from '../state/shelf.svelte';
   import Glow from './Glow.svelte';
   import LetterRail from './LetterRail.svelte';
@@ -55,20 +56,45 @@
   const gone = $derived(view.kind === 'ready' ? view.data.items.length - shown.length : 0);
   const nothing = $derived(view.kind === 'empty' || (view.kind === 'ready' && !narrowed && gone > 0 && !shown.length && !view.data.next));
 
+  let renewing: Promise<unknown> | undefined;
+  // What the rest of the list turned out to be, read behind it, until it is in the list.
+  let late: ((d: Data) => Data) | undefined;
+  /** Shows the list and keeps it. */
+  function put(d: Data) {
+    const data = late?.(d) ?? d;
+    late = undefined;
+    view = { kind: 'ready', data };
+    remember(key, view);
+  }
+  async function settleRest(k: string, was: Item[], read: () => Promise<Rows<Item>>) {
+    const fresh = await read().catch(() => undefined);
+    if (!fresh || k !== key || view.kind !== 'ready') return;
+    const mine = view.data;
+    // The same list opened once more since may have been read further than this one.
+    const known = recall<Data>(k);
+    if (known?.kind !== 'ready' || known.data.items !== mine.items || !settled(mine, was, fresh)) return;
+    late = (d) => ({ ...d, ...settled(d, was, fresh) });
+    // The next page is on its way: both go in together.
+    if (mine.tail !== 'loading') put(mine);
+  }
   async function load() {
     const k = key;
+    late = undefined;
     // Seen before: there at once, fresh behind it. Another order or filter keeps the old posters until its own are here.
     const known = recall<Data>(k);
     view = known ?? (shownPlace === place && view.kind === 'ready' ? view : loading);
     shownPlace = place;
-    const had = known?.kind === 'ready' ? known.data.items.length : 0;
-    // As many as were there: a shorter list would throw the way back from a title to another place.
-    if (had > 500) return;
-    const r = await settle(() => v1.items({ ...query, limit: Math.max(100, had) }), (p) => p.items.length === 0 && !narrowed);
+    const old: Rows<Item> = known?.kind === 'ready' ? known.data : { items: [], total: -1, next: undefined };
+    const q = query;
+    const limit = Math.min(500, Math.max(100, old.items.length));
+    const asked = (renewing = settle(() => renewed(old, (cursor) => v1.items({ ...q, limit, cursor })), (p) => p.items.length === 0 && !narrowed));
+    const r = await asked;
+    if (renewing === asked) renewing = undefined;
     if (k !== key) return;
-    const next: Load<Data> = r.kind === 'ready' ? { kind: 'ready', data: { items: r.data.items, total: r.data.total, next: r.data.nextCursor, tail: 'idle' } } : r;
+    const next: Load<Data> = r.kind === 'ready' ? { kind: 'ready', data: { items: r.data.items, total: r.data.total, next: r.data.next, tail: 'idle' } } : r;
     remember(k, next);
     view = keepShown(view, next);
+    if (r.kind === 'ready' && r.data.rest) void settleRest(k, r.data.items, r.data.rest);
   }
   $effect(() => {
     void key;
@@ -77,9 +103,14 @@
 
   let wanted = 0; // the place in the list a jump is on its way to
   /** The next page, or on a jump every page up to its title: laid out once at the end. */
-  async function more() {
+  async function more(): Promise<void> {
     if (view.kind !== 'ready' || !view.data.next || view.data.tail === 'loading') return;
     const k = key;
+    // What stands is being asked for anew: more of it goes behind that answer, not behind the old one.
+    if (renewing) {
+      await renewing;
+      return k === key ? more() : undefined;
+    }
     const d = view.data;
     view = { kind: 'ready', data: { ...d, tail: 'loading' } };
     let { total, next } = d;
@@ -91,15 +122,18 @@
         items.push(...p.items);
         ({ total, nextCursor: next } = p);
       } while (next && items.length <= wanted);
-      view = { kind: 'ready', data: { items, total, next, tail: 'idle' } };
-      remember(k, view);
+      put({ items, total, next, tail: 'idle' });
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
       if (k === key) view = { kind: 'ready', data: { items, total, next, tail: 'stuck' } };
     }
   }
   let sentinel: HTMLElement | undefined = $state();
+  const follows = $derived(view.kind === 'ready' ? view.data.next : undefined);
   $effect(() => {
+    // Watched anew behind every page: whoever is at the new end before the next picture never had it outside the window, and an
+    // observer only tells what changes.
+    void follows;
     if (!sentinel) return;
     const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && void more(), { rootMargin: '900px' });
     io.observe(sentinel);

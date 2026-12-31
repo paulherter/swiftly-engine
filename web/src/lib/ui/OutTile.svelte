@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { resolve } from '$app/paths';
   import type { RequestStateName } from '../api/types';
   import { hold } from '../parts/hold';
-  import Sign from '../parts/Sign.svelte';
-  import { hueOf, kindWord, markOf, TONES } from '../requests';
+  import { hueOf, kindWord, markOf } from '../requests';
+  import { meetOutside, titleHref } from '../title/outside';
+  import AskBadge from './AskBadge.svelte';
   import { poster } from './poster';
   import { wordEm } from './word-em.svelte';
 
@@ -13,14 +13,14 @@
   let { title: c, here = false, request, menu }: Props = $props();
   const st = $derived(request ? markOf(request) : null);
   const part = $derived(request?.state === 'processing' && request.progress ? Math.min(100, request.progress) / 100 : 0);
-  const href = $derived(resolve('/requests/[kind]/[id]', { kind: c.kind, id: String(c.tmdbId) }) + (request?.id ? `?r=${request.id}` : ''));
+  const href = $derived(titleHref(c, request?.id));
 </script>
 
 <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-<a class="tile" {href} aria-label={[c.title, request?.is4k && '4K', st?.text].filter(Boolean).join(', ')} use:hold={(el) => menu?.(el)}>
+<a class="tile" {href} aria-label={[c.title, request?.is4k && '4K', st?.text].filter(Boolean).join(', ')} onclick={() => meetOutside({ ...c, inLibrary: here })} use:hold={(el) => menu?.(el)}>
   <div class="pic s-c out" use:poster={c.poster}>
     <span class="plate" style:background="linear-gradient(hsl({hueOf(c.tmdbId)} 55% 36%), hsl({hueOf(c.tmdbId)} 55% 20%))"><span class="line" style:--em={wordEm(c.title)}>{c.title}</span></span>
-    {#if st}<span class="s-badge s-c"><i style:--dot={TONES[st.tone]}></i>{st.text}</span>{:else if !here}<span class="s-badge s-c"><Sign n="plus" /></span>{/if}
+    {#if st || !here}<AskBadge mark={st} />{/if}
     {#if part}<div class="bar"><i style="transform: scaleX({part})"></i></div>{/if}
   </div>
   <div class="tt"><b>{c.title}</b><span>{[c.year, kindWord({ kind: c.kind, is4k: request?.is4k })].filter(Boolean).join(' · ')}</span></div>
@@ -63,20 +63,5 @@
 
   .out:global(.has-art) .plate {
     display: none;
-  }
-
-  .s-badge {
-    white-space: nowrap;
-  }
-
-  /* The longest word ("fehlgeschlagen") fits the tile of a phone. */
-  @media (max-width: 759px) {
-    .s-badge {
-      top: var(--p-5);
-      right: var(--p-5);
-      gap: var(--p-4);
-      padding: 0 var(--p-5);
-      font-size: var(--p-12);
-    }
   }
 </style>

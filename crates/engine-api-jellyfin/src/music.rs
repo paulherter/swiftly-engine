@@ -55,7 +55,8 @@ pub async fn artists(
     if a.query.u32("limit")?.is_none() {
         query.limit = u32::MAX;
     }
-    let term = query.search.take().map(|t| t.to_lowercase());
+    let term = query.search.take();
+    let sorted = !query.sort.is_empty();
     let start = query.start as usize;
     let desc = a
         .query
@@ -70,7 +71,7 @@ pub async fn artists(
     let s = a.session.clone();
     let t = term.clone();
     let (slots, total, has_guests) = blocking(&st.core, move |c| {
-        c.artists_page(&s, query, t.as_deref(), desc)
+        c.artists_page(&s, query, t.as_deref(), sorted, desc)
     })
     .await?;
     if !has_guests {
@@ -274,17 +275,25 @@ pub(crate) fn genres_of(
     Ok(names)
 }
 
-/// `GET /MusicGenres`.
+/// `GET /MusicGenres` (`ParentId`, `SearchTerm`, `SortOrder`, `StartIndex`, `Limit`); with
+/// `Fields=ItemCounts` each genre says how many albums and songs it has.
 pub async fn music_genres(
     State(st): State<AppState>,
     mut a: Authed,
-) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
+) -> ApiResult<Json<QueryResult<Value>>> {
     a.check_user(a.query.id("userid")?).await?;
     let term = a
         .query
         .get("searchterm")
         .filter(|t| !t.is_empty())
         .map(str::to_lowercase);
+    let fields = a.query.list("fields");
+    let counted = fields.iter().any(|f| f.eq_ignore_ascii_case("itemcounts"));
+    let of = ItemQuery {
+        parent: a.query.id("parentid")?.filter(|p| *p != dto::root_id()),
+        kinds: vec![ItemKind::Track],
+        ..ItemQuery::default()
+    };
     let desc = a
         .query
         .list("sortorder")
@@ -293,8 +302,18 @@ pub async fn music_genres(
     let start = a.query.u32("startindex")?.unwrap_or(0) as usize;
     let limit = a.query.u32("limit")?.map_or(usize::MAX, |l| l as usize);
     let s = a.session;
-    let mut names = blocking(&st.core, move |c| genre_names(c, &s, ItemQuery::default())).await?;
-    names.retain(|n| term.as_ref().is_none_or(|t| n.to_lowercase().contains(t)));
+    let mut names: Vec<(String, Option<(u64, u64)>)> = blocking(&st.core, move |c| {
+        if let Some(all) = c.music_genre_counts(&s, of.clone())? {
+            let all = all.into_iter();
+            return Ok(all
+                .map(|(n, songs, albums)| (n, Some((songs, albums))))
+                .collect());
+        }
+        let names = genre_names(c, &s, of)?.into_iter();
+        Ok(names.map(|n| (n, None)).collect())
+    })
+    .await?;
+    names.retain(|(n, _)| term.as_ref().is_none_or(|t| n.to_lowercase().contains(t)));
     if desc {
         names.reverse();
     }
@@ -304,7 +323,14 @@ pub async fn music_genres(
         .iter()
         .skip(start)
         .take(limit)
-        .filter_map(|n| dto::music_genre_dto(server, n))
+        .filter_map(|(n, counts)| {
+            let mut d = serde_json::to_value(dto::music_genre_dto(server, n)?).ok()?;
+            if let Some((songs, albums)) = counts.filter(|_| counted) {
+                d["SongCount"] = songs.into();
+                d["AlbumCount"] = albums.into();
+            }
+            Some(d)
+        })
         .collect();
     Ok(Json(QueryResult {
         items,

@@ -53,4 +53,12 @@ describe('the socket', () => {
     f.stop();
     expect(ears.size).toBe(0);
   });
+  it('tells which one was taken back in another window', () => {
+    const ears = new Map<string, (m: Said) => void>();
+    const gone = vi.fn();
+    const f = followMusic({ look: async () => {}, now: () => [], told: () => {}, gone }, { up: true, hold: () => () => {}, on: (type, hear) => (ears.set(type, hear), () => ears.delete(type)), onLink: () => () => {} });
+    ears.get('request_removed')?.({ type: 'request_removed', id: 'aa0b' });
+    expect(gone).toHaveBeenCalledWith('aa0b');
+    f.stop();
+  });
 });

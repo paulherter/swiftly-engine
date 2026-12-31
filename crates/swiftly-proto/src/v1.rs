@@ -428,6 +428,10 @@ pub struct MediaFile {
     pub container: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// The entry this file belongs to when it is not the one asked for: a version of the film in a
+    /// folder of its own. Matching it again names this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<Id>,
     /// Whole-file bitrate in bits per second (probed). Only the detail call fills it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate: Option<i64>,
@@ -574,6 +578,33 @@ pub struct LatestRow {
     pub items: Vec<Item>,
 }
 
+/// `GET /items/{id}/next`: where a series goes on, or what follows an episode that is playing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct NextEpisode {
+    /// Absent when nothing follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<Item>,
+    /// Only for a series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<NextMode>,
+    /// Only for a series: every episode of the season `episode` stands in, in order. Absent when
+    /// there are more than 200; `GET /items?parentId=` has them page by page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub season: Vec<Item>,
+}
+
+/// Why a series goes on with this episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum NextMode {
+    Start,
+    Resume,
+    Next,
+}
+
 /// `GET /home`: continue watching, next up and the latest items per library.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -659,6 +690,14 @@ pub struct DiscoverRow {
     pub media: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<DiscoverItem>>,
+    /// `GET /discover/rows/{id}` only: the `page` where the row goes on, absent at its end. Take this
+    /// number, do not count: one answer may hold several pages, and one may have no titles and go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+    /// `GET /discover/rows/{id}` only: send it along with `nextPage`, so that all pages belong to the
+    /// same state of the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<i64>,
 }
 
 /// How a tile is marked; one rule on the server, the apps only draw it.
@@ -709,6 +748,12 @@ pub struct DiscoverItem {
     pub status: DiscoverStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_library_item_id: Option<String>,
+    /// The request behind `status`, only for who may open it (`GET /requests/{id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// `true` = on the viewer's watchlist; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_watchlist: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4322,3 +4322,109 @@ fn a_429_of_tmdb_is_told_in_words_the_requests_know() {
     let e = TmdbError::RateLimited { retry_after: None };
     assert!(e.to_string().contains("rate limited"), "{e}");
 }
+
+/// The first episode was deleted; the others lie in a folder of another name.
+#[tokio::test(flavor = "multi_thread")]
+async fn series_art_is_looked_for_beside_an_episode_that_is_there() {
+    let f = Fix::new();
+    let gone = f.movie_dir("Adults (old)/Season 2");
+    let here = f.movie_dir("Adults (2025)/Season 2");
+    tiny(here.parent().unwrap(), "poster.jpg");
+    let series = f.item(ItemKind::Series, None, "sg", "Adults", None, None);
+    let sn = Numbers {
+        season: Some(2),
+        ..Default::default()
+    };
+    let season = f.item(
+        ItemKind::Season,
+        Some(series),
+        "seg",
+        "Season 2",
+        Some(sn),
+        None,
+    );
+    let episode = |n: u32, title: &str, dir: &Path| {
+        let ep = Numbers {
+            season: Some(2),
+            episode: Some(n),
+            ..Default::default()
+        };
+        let name = format!("Adults - S02E0{n}.mkv");
+        let at = Some((dir, name.as_str()));
+        let key = format!("eg{n}");
+        f.item(ItemKind::Episode, Some(season), &key, title, Some(ep), at)
+    };
+    let first = episode(1, "A first one", &gone);
+    episode(2, "B second one", &here);
+    let file = f.row(first).files[0].id;
+    engine_domain::FileRepo::mark_missing(&f.store, file, NOW).unwrap();
+    ItemRepo::mark_missing(&f.store, &[first], NOW).unwrap();
+    run_all(&f, &[series]).await;
+    assert!(has_poster(&f, series));
+}
+
+/// A power cut left an empty file under the name of the poster.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_picture_file_is_fetched_again() {
+    let f = Fix::new();
+    let id = add_matrix(&f);
+    let at = f.dir.path().join("cache/tmdb/original");
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("poster603.jpg"), b"").unwrap();
+    MetaJob::new(f.env(), Some(client(&tmdb_mock())))
+        .run_item(id)
+        .await
+        .unwrap();
+    assert!(has_poster(&f, id));
+}
+
+/// Takes a moment for every picture and counts how many are asked for at the same time.
+#[derive(Clone)]
+struct SlowPictures {
+    inner: Arc<MockTransport>,
+    /// Now, and the most so far.
+    open: Arc<std::sync::Mutex<(usize, usize)>>,
+}
+
+impl HttpTransport for SlowPictures {
+    async fn send(&self, r: HttpRequest) -> Result<HttpResponse, swiftly_net::ErrorKind> {
+        if !r.url.path().starts_with("/t/p/") {
+            return self.inner.send(r).await;
+        }
+        {
+            let mut o = self.open.lock().unwrap();
+            o.0 += 1;
+            o.1 = o.1.max(o.0);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        self.open.lock().unwrap().0 -= 1;
+        self.inner.send(r).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pictures_of_a_title_are_fetched_side_by_side() {
+    let f = Fix::new();
+    let id = add_matrix(&f);
+    let t = SlowPictures {
+        inner: tmdb_mock(),
+        open: Arc::default(),
+    };
+    let c = TmdbClient::with_rate(
+        t.clone(),
+        Secret::new("eyJsecret.key.123"),
+        "en-US",
+        "US",
+        1000,
+    );
+    MetaJob::new(f.env(), Some(c)).run_item(id).await.unwrap();
+    assert!(has_poster(&f, id));
+    let kinds = ImageRepo::list(&f.store, ImageOwner::Item, id).unwrap();
+    assert_eq!(kinds.len(), 3, "poster, backdrop, logo");
+    let people = f.store.people(id).unwrap();
+    let keanu = people.iter().find(|p| p.name == "Keanu Reeves").unwrap();
+    let person = keanu.person_id;
+    let face = ImageRepo::list(&f.store, ImageOwner::Person, person).unwrap();
+    assert_eq!(face.len(), 1);
+    assert_eq!(t.open.lock().unwrap().1, 4, "all four at the same time");
+}

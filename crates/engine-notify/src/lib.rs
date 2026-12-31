@@ -25,7 +25,9 @@ pub use relay::{
     engine_id, proof_of_work, sign_request,
 };
 pub use send::{Outcome, client as http_client, post_json};
-pub use service::{Notify, NotifyConfig, TargetInput, TargetPatch, TargetView, TestResult};
+pub use service::{
+    Listener, Notify, NotifyConfig, TargetInput, TargetPatch, TargetView, TestResult,
+};
 pub use words::{Lang, Words, words};
 pub use worker::{
     IssueBrief, ItemBrief, Lookup, RequestBrief, RequestExtra, Schedule, group_added,

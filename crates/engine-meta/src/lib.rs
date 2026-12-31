@@ -27,8 +27,10 @@ pub mod openlibrary;
 pub mod opf;
 pub mod sanitize;
 pub mod search_rank;
+pub mod songs;
 pub mod tmdb;
 pub mod trailers;
+pub mod wide_pictures;
 
 pub use artist_pictures::ArtistPictures;
 pub use artist_profile::ArtistProfileJob;
@@ -41,7 +43,9 @@ pub use lost::LostPictures;
 pub use music_identify::{BlockingMusicIdentifier, MusicIdentity};
 pub use musicbrainz::{MbPass, MusicBrainzClient, MusicBrainzJob, MusicSearch, NewReleases};
 pub use nfo::{Nfo, NfoError, NfoKind};
+pub use songs::Songs;
 pub use tmdb::{ImageKind, TmdbClient, TmdbError, is_v4_token};
+pub use wide_pictures::WidePictures;
 
 /// The environment variable that holds the TMDB key.
 pub const TMDB_KEY_ENV: &str = "SWIFTLY_TMDB_KEY";

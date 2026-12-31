@@ -132,6 +132,35 @@ impl Core {
         })
     }
 
+    /// The people a search means with a credit on something the user may see, the closest first.
+    pub fn find_persons(
+        &self,
+        s: &Session,
+        search: &engine_domain::search_text::TitleSearch,
+        typos: bool,
+        limit: usize,
+    ) -> Result<Vec<engine_domain::search_text::PersonName>> {
+        let Some(m) = &self.inner.meta else {
+            return Ok(Vec::new());
+        };
+        let mut hits: Vec<(u32, engine_domain::search_text::PersonName)> = m
+            .names_like(&search.scope(typos))?
+            .into_iter()
+            .filter_map(|p| Some((search.name(&p.name, typos)?, p)))
+            .collect();
+        hits.sort_by(|(a, x), (b, y)| (a, &x.name, x.id).cmp(&(b, &y.name, y.id)));
+        let mut kept = Vec::new();
+        for (_, p) in hits.into_iter().take(PERSON_SCAN as usize) {
+            if kept.len() >= limit {
+                break;
+            }
+            if self.person_visible(s, m.as_ref(), p.id)? {
+                kept.push(p);
+            }
+        }
+        Ok(kept)
+    }
+
     fn person_visible(&self, s: &Session, m: &dyn engine_domain::MetaRepo, id: Id) -> Result<bool> {
         let ids = m.person_items(id)?;
         if ids.is_empty() {

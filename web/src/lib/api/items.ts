@@ -1,6 +1,7 @@
 // Browsing: libraries, home, items, people, pictures.
 import { api, call, qs, root, together } from './core';
-import type { DeleteAnswer, DeletePreview, Extra, GenreCount, LetterIndex, Home, Item, ItemPage, ItemsQuery, Library, Person, PersonDetail, UserData, UserDataPatch } from './types';
+import type { SeriesRef } from '../home-rules';
+import type { DeleteAnswer, DeletePreview, Extra, GenreCount, LetterIndex, Home, Item, ItemPage, ItemsQuery, Library, NextEpisode, Person, PersonDetail, UserData, UserDataPatch } from './types';
 
 /** The films and series of the tiles on the way: the page of one can then ask for all it needs together, before the title itself answers. */
 const met = new Map<string, Met>();
@@ -33,12 +34,14 @@ export const itemsApi = {
   /** Members of a collection (box set), paged like `items`. */
   collectionItems: (collection: string, q: Pick<ItemsQuery, 'cursor' | 'limit'> = {}) => call<ItemPage>('GET', `/items${qs({ collection, ...q })}`).then(notedPage),
   similar: (id: string, limit = 18) => call<ItemPage>('GET', `/items/${id}/similar?limit=${limit}`).then((r) => noted(r.items)),
+  /** Where a series goes on, or what follows the episode that plays. The server decides, for every page the same. */
+  next: (id: string) => call<NextEpisode>('GET', `/items/${id}/next`),
   extras: (id: string) => call<{ items: Extra[] }>('GET', `/items/${id}/extras`).then((r) => r.items),
   people: (id: string) => call<{ people: Person[] }>('GET', `/items/${id}/people`).then((r) => r.people),
   person: (id: string) => call<PersonDetail>('GET', `/persons/${id}`),
   /** Movies, series, episodes and people in one go (the engine's /search); `signal` cancels a lookup that typing has overtaken. */
   search: (q: string, signal?: AbortSignal) =>
-    call<{ movies: Item[]; series: Item[]; episodes: Item[]; people: { id: string; name: string; imageTag?: string; tmdbId?: number }[] }>('GET', `/search${qs({ q, kinds: 'movie,series,episode,person', limit: 30 })}`, undefined, {}, signal).then((r) => (noted(r.movies), noted(r.series), r)),
+    call<{ movies: Item[]; series: Item[]; episodes: Item[]; people: { id: string; name: string; imageTag?: string; tmdbId?: number }[]; episodeSeries?: Record<string, SeriesRef> }>('GET', `/search${qs({ q, kinds: 'movie,series,episode,person', limit: 30 })}`, undefined, {}, signal).then((r) => (noted(r.movies), noted(r.series), r)),
   item: (id: string) => call<Item>('GET', `/items/${id}`),
   /** Whether anybody could delete this title: only then its page shows "Löschen". */
   deleteOffer: (id: string) => call<{ offered: boolean }>('GET', `/items/${id}/delete-offer`).then((r) => r.offered),
@@ -62,8 +65,8 @@ export function imageUrl(id: string, kind: ImageKind, maxWidth: number, of?: Mar
 /** The still of an episode: its primary picture (the engine keeps no `thumb` for one). Empty = it has none, so none is asked for. */
 export const stillUrl = (e: Pick<Item, 'id' | 'rev' | 'images'>, maxWidth = 600): string => (e.images?.primary ? imageUrl(e.id, 'primary', maxWidth, e) : '');
 
-/** `wide` for the top of a page, `person` for a round picture, `still` for an episode; without one the size of a tile. */
-export type OutsideSize = 'wide' | 'person' | 'still';
+/** `wide` for the top of a page, `person` for a round picture, `still` for an episode, `logo` for a streaming service; without one the size of a tile. */
+export type OutsideSize = 'wide' | 'person' | 'still' | 'logo';
 const posters = new Map<string, Promise<string | null>>();
 /** The engine gives one person 240 posters a minute (POSTERS_PER_MINUTE in engine-requests). Beyond this many they wait, the name stands in for them. */
 const POSTERS_A_MINUTE = 200;

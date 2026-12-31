@@ -80,6 +80,40 @@ async fn the_newest_come_first_and_the_order_turns() {
     assert_eq!(back, named);
 }
 
+/// A new season yesterday puts a series that is there for years in front of last week's film.
+#[tokio::test]
+async fn a_series_with_a_new_season_is_among_the_newest() {
+    let w = world();
+    const DAY: i64 = 86_400_000;
+    let at = |id: Id, day: i64| {
+        let set = |i: &mut engine_domain::ItemRow| i.added_at = 5_000_000_000_000 + day * DAY;
+        w.repos.edit_item(id, set).unwrap();
+    };
+    // The film came between the first and the newest episode of "Show".
+    let film = item(
+        w.lib_shows,
+        ItemKind::Movie,
+        "Film",
+        "movie:f",
+        None,
+        None,
+        vec![],
+    );
+    let film = ItemRepo::upsert_batch(&w.repos, vec![film]).unwrap()[0];
+    for (id, day) in [(w.series, 0), (w.ep1, 0), (film, 50), (w.ep2, 99)] {
+        at(id, day);
+    }
+    w.core.hub().poke();
+    let t = w.login("alice").await;
+    let base = format!(
+        "/items?kind=movie,series&recursive=true&libraryId={}&sort=latest",
+        w.lib_shows
+    );
+    assert_eq!(titles(&w, &t, &base).await, ["Show", "Film"]);
+    let back = titles(&w, &t, &format!("{base}&order=asc")).await;
+    assert_eq!(back, ["Film", "Show"]);
+}
+
 #[tokio::test]
 async fn pages_of_an_order_neither_repeat_nor_miss_a_title() {
     let (w, _) = shelf();

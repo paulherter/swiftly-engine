@@ -256,6 +256,38 @@ async fn an_add_whose_answer_was_lost_is_called_off_too() {
     assert_eq!(w.movies.values().next().unwrap()["monitored"], false);
 }
 
+/// A server that ends right after the request was deleted: from then on nothing is written any more.
+struct Ends(Store);
+impl SettingRepo for Ends {
+    fn get(&self, key: &str) -> engine_domain::Result<Option<Value>> {
+        SettingRepo::get(&self.0, key)
+    }
+    fn set(&self, key: &str, v: Value, now: i64) -> engine_domain::Result<()> {
+        SettingRepo::set(&self.0, key, v, now)
+    }
+    fn list(&self) -> engine_domain::Result<Vec<(String, Value)>> {
+        SettingRepo::list(&self.0)
+    }
+    fn remove(&self, _: &str) -> engine_domain::Result<()> {
+        Err(EngineError::Io("the server ended".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_ends_right_after_the_delete_still_calls_it_off() {
+    let r = rig();
+    let a = person(&r, "ann");
+    let q = r.svc.create(&a, film(1)).unwrap();
+    r.round().await;
+    let n = r.get(q.id).arr_id.unwrap();
+    let ends = with_settings(&r.store, &r.world, &r.now, Arc::new(Ends(r.store.clone())));
+    assert!(ends.take_back(&a, q.id).await.is_err());
+    assert!(gone(&r, q.id));
+    // The next start.
+    told(&r).await;
+    assert_eq!(r.world.lock().unwrap().movies[&n]["monitored"], false);
+}
+
 /// Who is still to be told that it is here.
 fn news(r: &Rig, id: Id) -> Vec<Id> {
     engine_requests::arrived_for(&r.store, &r.get(id)).unwrap()

@@ -39,5 +39,16 @@ export const musicEn: Record<string, string> = {
   'Die Zip-Datei lässt sich nicht lesen.': 'The zip file cannot be read.', 'Zu viele Dateien in der Zip-Datei.': 'Too many files in the zip file.', 'Konnte nicht gespeichert werden.': 'Could not be saved.',
   'Das ist mehr als der Server annimmt ({mb} MB).': 'That is more than the server takes ({mb} MB).', '{n} Dateien angenommen': '{n} files accepted', 'Der Server liest sie jetzt ein. Sie tauchen in Kürze unter Musik auf.': 'The server is reading them now. They show up under Music shortly.',
   'Noch keine Musikbibliothek': 'No music library yet', 'Lege unter Mediatheken zuerst einen Musikordner an.': 'First add a music folder under Libraries.',
-  'Live & Sammlungen': 'Live & compilations', 'Angefragt · {n} %': 'Requested · {n}%', 'Teilweise vorhanden': 'Partly on your server', 'Was davon gerade lädt, wird abgebrochen.': 'Whatever of it is loading right now is stopped.'
+  'Live & Sammlungen': 'Live & compilations', 'Angefragt · {n} %': 'Requested · {n}%', 'Teilweise vorhanden': 'Partly on your server', 'Was davon gerade lädt, wird abgebrochen.': 'Whatever of it is loading right now is stopped.',
+  Charts: 'Charts', Woche: 'Week', Monat: 'Month', 'Aller Zeiten': 'All time',
+  'Die Charts sind gerade nicht zu erreichen': 'The charts cannot be reached right now',
+  'Das könnte dir gefallen': 'You might like', 'Wie {name}': 'Like {name}',
+  'Neueste Veröffentlichung': 'Latest release', 'Mehr anzeigen': 'Show more',
+  '{title}, nicht auf deinem Server': '{title}, not on your server',
+  'Song anfragen': 'Request song', 'Single anfragen': 'Request single', 'EP anfragen': 'Request EP', 'Album anfragen': 'Request album',
+  'Nur ein Teil der Playlist ist in der Warteschlange': 'Only part of the playlist is in the queue',
+  'Der Song kommt schon mit {name}. Das ist angefragt.': 'The song already comes with {name}. That has been requested.',
+  'Einzeln gibt es den Song nicht. Er kommt mit {name}.': 'The song is not out on its own. It comes with {name}.',
+  'Das Album dazu ist auf deinem Server.': 'Its album is on your server.', 'Der Song ist jetzt auf deinem Server.': 'The song is on your server now.',
+  'Zu diesem Song ist keine Single und kein Album bekannt.': 'No single and no album is known for this song.',
 };

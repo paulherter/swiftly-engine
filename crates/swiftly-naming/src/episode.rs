@@ -63,7 +63,7 @@ fn chain(l: &[char], pos: usize, xn: bool) -> (Option<u32>, usize) {
         let mut k = skip_spaces(l, p);
         let spaces_before = k - p;
         let mut dash = false;
-        if k < l.len() && l[k] == '-' {
+        if k < l.len() && (l[k] == '-' || (l[k] == '+' && l.get(k + 1) == Some(&'e'))) {
             dash = true;
             k += 1;
         }
@@ -442,6 +442,17 @@ fn dash_number(l: &[char], min_name: usize) -> Option<EpMatch> {
         {
             j = j2;
         }
+        // `Show - 01-02`: a second, higher number right behind the first is the end of a double.
+        let mut last = None;
+        if l.get(j) == Some(&'-')
+            && let Some((m, j2)) = read_digits(l, j + 1, 4)
+            && m > n
+            && m - n < 10
+            && l.get(j2).is_none_or(|c| matches!(c, ' ' | '[' | '('))
+        {
+            last = Some(m);
+            j = j2;
+        }
         let ok = j >= l.len() || matches!(l[j], ' ' | '[' | '(' | '.' | '_' | '-');
         if !ok || matches!(l.get(j), Some('p' | 'i')) {
             continue;
@@ -454,6 +465,7 @@ fn dash_number(l: &[char], min_name: usize) -> Option<EpMatch> {
             start: s,
             end: j,
             abs: Some(n),
+            ep_end: last,
             ..EpMatch::default()
         });
     }

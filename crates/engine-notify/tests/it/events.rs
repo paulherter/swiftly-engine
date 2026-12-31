@@ -248,3 +248,104 @@ async fn a_playback_stop_body_names_user_item_ids_and_progress() {
     assert_eq!(p["DeviceName"], "iPhone");
     assert_eq!(p["ClientName"], "Swiftly");
 }
+
+#[derive(Default)]
+struct Ear(std::sync::Mutex<Vec<(Option<Id>, String)>>);
+
+impl engine_notify::Listener for Ear {
+    fn wants(&self, e: engine_domain::NotifyEvent) -> bool {
+        e == engine_domain::NotifyEvent::ItemAdded
+    }
+    fn hear(
+        &self,
+        _: engine_domain::NotifyEvent,
+        _: Option<Id>,
+        item: Option<Id>,
+        body: serde_json::Value,
+    ) {
+        let name = body["ItemName"].as_str().unwrap_or_default().to_owned();
+        self.0.lock().unwrap().push((item, name));
+    }
+}
+
+/// People get one line for many new films, a plugin hears of every one.
+#[tokio::test]
+async fn a_listener_hears_of_every_new_film_by_itself() {
+    let r = rig();
+    let ear = std::sync::Arc::new(Ear::default());
+    r.notify.listen(std::sync::Arc::<Ear>::clone(&ear));
+    let mut films = Vec::new();
+    for n in 0..20 {
+        let title = format!("Film {n}");
+        let id = r.lookup.add(engine_domain::ItemKind::Movie, &title, None);
+        films.push((Some(id), title));
+    }
+    let ids = films.iter().filter_map(|f| f.0).collect();
+    r.hub
+        .send(Event::LibraryChanged {
+            added: ids,
+            removed: vec![],
+            updated: vec![],
+        })
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(*ear.0.lock().unwrap(), films);
+}
+
+/// Takes one at a time and loses what comes while it is busy.
+#[derive(Default)]
+struct Slow(std::sync::Mutex<(Option<tokio::time::Instant>, usize, usize)>);
+
+impl engine_notify::Listener for Slow {
+    fn wants(&self, e: engine_domain::NotifyEvent) -> bool {
+        e == engine_domain::NotifyEvent::ItemAdded
+    }
+    fn room(&self, _: engine_domain::NotifyEvent) -> bool {
+        let busy = self.0.lock().unwrap().0;
+        busy.is_none_or(|t| t.elapsed().as_millis() > 20)
+    }
+    fn hear(
+        &self,
+        e: engine_domain::NotifyEvent,
+        _: Option<Id>,
+        _: Option<Id>,
+        _: serde_json::Value,
+    ) {
+        let room = self.room(e);
+        let mut s = self.0.lock().unwrap();
+        if room {
+            s.1 += 1;
+            s.0 = Some(tokio::time::Instant::now());
+        } else {
+            s.2 += 1;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_large_scan_waits_for_a_slow_listener_and_nothing_is_lost() {
+    let r = rig();
+    let ear = std::sync::Arc::new(Slow::default());
+    r.notify.listen(std::sync::Arc::<Slow>::clone(&ear));
+    let added = (0..40)
+        .map(|n| {
+            let title = format!("Film {n}");
+            r.lookup.add(engine_domain::ItemKind::Movie, &title, None)
+        })
+        .collect();
+    r.hub
+        .send(Event::LibraryChanged {
+            added,
+            removed: vec![],
+            updated: vec![],
+        })
+        .unwrap();
+    for _ in 0..200 {
+        if ear.0.lock().unwrap().1 == 40 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let s = ear.0.lock().unwrap();
+    assert_eq!((s.1, s.2), (40, 0));
+}

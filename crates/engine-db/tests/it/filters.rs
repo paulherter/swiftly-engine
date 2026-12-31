@@ -102,7 +102,10 @@ where
             premiere_at: (title == "Boot").then_some(500),
             numbers,
             confidence: Confidence::Strict,
-            provider_ids: vec![],
+            provider_ids: (title == "Boot")
+                .then(|| (Provider::Tmdb, "603".to_owned()))
+                .into_iter()
+                .collect(),
             files: media
                 .into_iter()
                 .map(|m| FileUpsert {
@@ -195,6 +198,21 @@ fn the_real_store_and_the_fake_filter_and_sort_alike() {
             "exclude ids",
             filter(|f, i| f.exclude_ids = i[1..].to_vec()),
             &["Ärger"],
+        ),
+        (
+            "number at a provider",
+            filter(|f, _| {
+                f.provider_ids = vec![
+                    (Provider::Imdb, "603".into()),
+                    (Provider::Tmdb, "603".into()),
+                ];
+            }),
+            &["Boot"],
+        ),
+        (
+            "number at another provider",
+            filter(|f, _| f.provider_ids = vec![(Provider::Imdb, "603".into())]),
+            &[],
         ),
         (
             "among",

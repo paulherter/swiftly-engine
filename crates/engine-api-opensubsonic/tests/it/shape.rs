@@ -194,7 +194,7 @@ async fn search_and_random_songs() {
     let j = w.call("alice", "search3?query=song").await;
     assert_eq!(
         names(&j["searchResult3"]["song"]),
-        ["Secret Song", "Song One", "Song Two"]
+        ["Song One", "Song Two", "Secret Song"]
     );
     let j = w.call("alice", "search3?query=Band").await;
     assert_eq!(names(&j["searchResult3"]["artist"]), ["Band"]);
@@ -214,6 +214,29 @@ async fn search_and_random_songs() {
         xml.contains("<searchResult3>") && xml.contains("<song "),
         "{xml}"
     );
+}
+
+/// The song that is called like this comes first, whatever the alphabet says, and a small mistake
+/// finds it too.
+#[tokio::test]
+async fn search_puts_the_closest_first() {
+    let w = world();
+    w.add_songs("Later", 2001, &["A Boot", "Boot", "Schöne Welt"], "x.flac");
+    for e in ["search2", "search3"] {
+        let key = format!("searchResult{}", &e[6..]);
+        let j = w
+            .call("alice", &format!("{e}?query=boot&songCount=1"))
+            .await;
+        assert_eq!(names(&j[&key]["song"]), ["Boot"], "{e}");
+        let j = w
+            .call("alice", &format!("{e}?query=boot&songCount=1&songOffset=1"))
+            .await;
+        assert_eq!(names(&j[&key]["song"]), ["A Boot"], "{e}");
+        for q in ["schoene", "schonne%20welt"] {
+            let j = w.call("alice", &format!("{e}?query={q}")).await;
+            assert_eq!(names(&j[&key]["song"]), ["Schöne Welt"], "{e} {q}");
+        }
+    }
 }
 
 #[tokio::test]

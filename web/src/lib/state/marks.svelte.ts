@@ -1,6 +1,7 @@
 import { v1 } from '../api/client';
 import type { Item, UserData, UserDataPatch } from '../api/types';
 import { bookmarks } from './bookmarks.svelte';
+import { reload } from './reload';
 
 /** What this person changed on a title since the page was loaded: every tile of it shows it at once, wherever it stands. */
 class Marks {
@@ -23,3 +24,4 @@ class Marks {
   }
 }
 export const marks = new Marks();
+reload.now = (id) => marks.of({ id });

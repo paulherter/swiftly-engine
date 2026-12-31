@@ -2,7 +2,7 @@
 import type { MusicRequest, RequestRef } from './api/music';
 import { t } from './i18n';
 import { ask } from './parts/ask';
-import type { Tone } from './requests';
+import { type Mark, markOf, type Tone } from './requests';
 
 /** What a page knows of a request; only its own list knows more than the state. */
 export type Asked = Pick<RequestRef, 'state'> & Partial<Pick<MusicRequest, 'progress' | 'errorCode'>>;
@@ -28,6 +28,9 @@ export function askedWord(r: Asked): { text: string; tone: Tone } {
       return { text: t('Fehlgeschlagen'), tone: 'bad' };
   }
 }
+
+/** The same on a tile, in the short words the films have there. */
+export const askedMark = (r: Asked): Mark => (foundNone(r) ? { text: t('nichts gefunden'), tone: 'wait' } : markOf({ state: r.state, progress: r.progress }));
 
 type Row = Pick<MusicRequest, 'state' | 'userId' | 'errorCode'>;
 export type Who = { id?: string; manage?: boolean };

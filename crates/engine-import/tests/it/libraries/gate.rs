@@ -1052,7 +1052,7 @@ fn scanned_again(store: &Store, host: &Host) -> (SrcDb, Id) {
 
 fn sql(store: &Store, text: &'static str) {
     let run = store.db().write_blocking(move |tx| {
-        tx.conn().execute(text, []).unwrap();
+        tx.conn().execute_batch(text).unwrap();
         Ok(())
     });
     run.unwrap();
@@ -1078,8 +1078,13 @@ fn a_second_scan_without_anything_new_holds_nobody_up() {
 #[test]
 fn nothing_to_parse_is_no_proof_that_a_library_is_read() {
     for (why, text) in [
-        // A first scan that has found nothing so far.
-        ("first", "UPDATE library SET last_scan_at = NULL"),
+        // A first scan that did not note all folders: "Musik" has one more than is known.
+        (
+            "first",
+            "UPDATE library SET last_scan_at = NULL; \
+             UPDATE dir SET num_subdirs = 2 WHERE path LIKE '%/Musik'; \
+             UPDATE dir SET parent_id = (SELECT id FROM dir WHERE path LIKE '%/Musik') WHERE path LIKE '%/Musik/B'",
+        ),
         // A folder that was added, or was not there, is not noted yet.
         ("folder", "DELETE FROM dir WHERE path LIKE '%/Musik'"),
         (
@@ -1094,11 +1099,6 @@ fn nothing_to_parse_is_no_proof_that_a_library_is_read() {
         (
             "again",
             "UPDATE dir SET fingerprint = 0 WHERE path LIKE '%/Musik/B'",
-        ),
-        // Songs whose tags nobody could read yet: playlists and favourites would miss them.
-        (
-            "tags",
-            "UPDATE file SET probe_tier = 0 WHERE name = 'Two.mp3'",
         ),
     ] {
         let host = Host::new(&["Musik", "Serien"]);
@@ -1125,5 +1125,51 @@ fn songs_that_are_being_read_are_waited_for() {
     ] {
         LibraryRepo::set_state(&store, music, &s).unwrap();
         assert!(waits_for_scan(&store).unwrap(), "{s:?}");
+    }
+}
+
+/// A song that cannot be read keeps `probe_tier` 0 for good. Its title stands since the scan tried, and
+/// another try does not change it: it holds up nobody, like any other file that failed.
+#[test]
+fn a_song_nobody_can_read_holds_nobody_up() {
+    let host = Host::new(&["Musik", "Serien"]);
+    let store = Store::new();
+    let (src, _) = scanned_again(&store, &host);
+    sql(
+        &store,
+        "UPDATE file SET probe_tier = 0 WHERE name = 'Two.mp3'",
+    );
+    assert!(!waits_for_scan(&store).unwrap());
+    let r = run_source(&store, &Ready(src), &opts(), None).unwrap();
+    assert!(!said(&r, "kid").contains(&"not_read"), "{r:?}");
+}
+
+/// The first scan never came to its end, but all it had to store is there: an empty library waits for
+/// the files of the others only to say so, and after a hard stop the titles are stored already.
+#[test]
+fn a_first_scan_that_has_everything_holds_nobody_up() {
+    for (why, text) in [
+        (
+            "empty",
+            "DELETE FROM file WHERE kind = 'audio'; DELETE FROM track; \
+             DELETE FROM item WHERE kind = 'track'; DELETE FROM dir WHERE path LIKE '%/Musik/B'",
+        ),
+        (
+            "stopped",
+            "UPDATE dir SET num_subdirs = 1 WHERE path LIKE '%/Musik'; \
+             UPDATE dir SET parent_id = (SELECT id FROM dir WHERE path LIKE '%/Musik') WHERE path LIKE '%/Musik/B'",
+        ),
+    ] {
+        let host = Host::new(&["Musik", "Serien"]);
+        let store = Store::new();
+        let (src, _) = scanned_again(&store, &host);
+        sql(&store, "UPDATE library SET last_scan_at = NULL");
+        sql(&store, text);
+        assert!(!waits_for_scan(&store).unwrap(), "{why}");
+        let r = run_source(&store, &Ready(src), &opts(), None).unwrap();
+        assert!(!said(&r, "kid").contains(&"not_read"), "{why}: {r:?}");
+        // The folder itself is not noted before everything in it is stored.
+        sql(&store, "DELETE FROM dir WHERE path LIKE '%/Musik'");
+        assert!(waits_for_scan(&store).unwrap(), "{why}");
     }
 }

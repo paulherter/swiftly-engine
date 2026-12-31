@@ -183,7 +183,69 @@ fn find_or_make_collection(
 
 pub fn apply(tx: &mut Tx<'_>, item: Id, p: &MetaPatch, now: i64) -> Result<Vec<String>> {
     let lock = locked(tx.conn(), item)?;
+    let own = values(tx.conn(), item, PLUGIN_TAG)?;
+    if let Some(tags) = p.tags.as_ref().filter(|_| !own.is_empty())
+        && !lock.iter().any(|l| l == field::TAGS)
+    {
+        // The tags of the plugins stay beside the ones that come in; one that comes in as well is
+        // no longer the plugin's.
+        let own: Vec<String> = own
+            .into_iter()
+            .filter(|o| !tags.iter().any(|t| same_tag(t, o)))
+            .collect();
+        set_values(tx, item, PLUGIN_TAG, &own)?;
+        let mut p = p.clone();
+        p.tags = Some(tags.iter().cloned().chain(own).collect());
+        return apply_with(tx, item, &p, now, &lock);
+    }
     apply_with(tx, item, p, now, &lock)
+}
+
+/// Kind of the values that say which tags of an item a plugin added.
+const PLUGIN_TAG: &str = "plugin_tag";
+
+fn same_tag(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// A tag of a plugin, on or off, without a lock.
+pub fn plugin_tag(tx: &mut Tx<'_>, item: Id, tag: &str, on: bool) -> Result<bool> {
+    locked(tx.conn(), item)?;
+    let mut own = values(tx.conn(), item, PLUGIN_TAG)?;
+    let mut all = values(tx.conn(), item, "tag")?;
+    let there = |l: &[String]| l.iter().any(|t| same_tag(t, tag));
+    if if on { there(&all) } else { !there(&own) } {
+        return Ok(false);
+    }
+    for l in [&mut own, &mut all] {
+        if on {
+            l.push(tag.trim().to_owned());
+        } else {
+            l.retain(|t| !same_tag(t, tag));
+        }
+    }
+    set_values(tx, item, PLUGIN_TAG, &own)?;
+    set_values(tx, item, "tag", &all)?;
+    tx.touch_item(item);
+    Ok(true)
+}
+
+/// Somebody added these tags by hand: they are no longer a plugin's, and the list is locked like
+/// after every edit. Returns whether one was a plugin's.
+pub fn claim_tags(tx: &mut Tx<'_>, item: Id, tags: &[String]) -> Result<bool> {
+    let mut own = values(tx.conn(), item, PLUGIN_TAG)?;
+    let before = own.len();
+    own.retain(|o| !tags.iter().any(|t| same_tag(t, o)));
+    if own.len() == before {
+        return Ok(false);
+    }
+    set_values(tx, item, PLUGIN_TAG, &own)?;
+    let mut lock = locked(tx.conn(), item)?;
+    if !lock.iter().any(|l| l == field::TAGS) {
+        lock.push(field::TAGS.to_owned());
+    }
+    set_locked(tx, item, &lock)?;
+    Ok(true)
 }
 
 /// A hand edit (one transaction): the fields the patch names are written even when locked, then
@@ -192,6 +254,13 @@ pub fn edit(tx: &mut Tx<'_>, item: Id, p: &MetaPatch, now: i64) -> Result<Vec<St
     let was = locked(tx.conn(), item)?;
     let named = engine_domain::patch_fields(p);
     let open: Vec<String> = was.iter().filter(|l| !named.contains(l)).cloned().collect();
+    if let Some(tags) = &p.tags {
+        // A list by hand often has everything in it that was there. What stays in it stays what it
+        // was; only a tag that is added belongs to a person ([`claim_tags`]).
+        let mut own = values(tx.conn(), item, PLUGIN_TAG)?;
+        own.retain(|o| tags.iter().any(|t| same_tag(t, o)));
+        set_values(tx, item, PLUGIN_TAG, &own)?;
+    }
     let w = apply_with(tx, item, p, now, &open)?;
     let mut all = was;
     for n in named {
@@ -377,6 +446,9 @@ fn apply_with(
                 params![idb(&item), prov.as_str(), ext, now],
             )
             .db()?;
+    }
+    if !p.provider_ids.is_empty() {
+        crate::repo::versions::settle(tx, item)?;
     }
     if let Some(col) = &p.collection {
         let lib: Id = tx

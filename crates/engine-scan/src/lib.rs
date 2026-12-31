@@ -4,10 +4,14 @@
 //!
 //! The scanner knows only the repository traits and ports of `engine-domain`.
 
+mod drives;
+mod forget;
 mod keys;
+mod mounts;
 mod pipeline;
 mod plan;
 mod queue;
+mod reach;
 mod restore;
 mod state;
 mod walk;
@@ -24,10 +28,12 @@ use engine_domain::{
 };
 use engine_media::Thumbnailer;
 
+pub use drives::Drives;
 pub use keys::{norm, sort_title};
+pub use reach::FirstLook;
 pub use state::legal as legal_transition;
 pub use walk::holds_nothing;
-pub use watch::{PollSchedule, WatchHandle, WatchHealth, on_network_mount};
+pub use watch::{DayLook, FolderLook, PollSchedule, WatchHandle, WatchHealth, on_network_mount};
 // `FullScanGate` is defined below, next to `Scanner`.
 
 /// The repositories a scanner writes to. Build it from one object that implements all of them
@@ -74,11 +80,16 @@ pub struct ScanConfig {
     /// The rescan interval where file events cannot be trusted (network share) while a
     /// download is expected.
     pub poll_expecting: Duration,
+    /// By day, where file events do not arrive: how often the dates of the folders are looked at,
+    /// as long as somebody uses the server.
+    pub look_interval: Duration,
     pub thumbnails: bool,
     /// A file modified within this window is re-checked before it is ingested (SCAN-15).
     pub stable_window: Duration,
     /// Wait between the two size checks; zero turns the check off.
     pub stable_interval: Duration,
+    /// A library folder that gives no answer for this long counts as offline.
+    pub answer_within: Duration,
 }
 
 impl ScanConfig {
@@ -92,9 +103,11 @@ impl ScanConfig {
             debounce: Duration::from_secs(2),
             poll_interval: Duration::from_secs(300),
             poll_expecting: Duration::from_secs(30),
+            look_interval: Duration::from_secs(900),
             thumbnails: true,
             stable_window: Duration::from_secs(10),
             stable_interval: Duration::from_secs(5),
+            answer_within: Duration::from_secs(20),
         }
     }
 }
@@ -108,6 +121,10 @@ pub struct ScanReport {
     pub offline: bool,
     pub cancelled: bool,
     pub skipped_symlinks: u64,
+    /// Folders with a file that still grew and waits for the next scan (SCAN-15).
+    pub growing: Vec<PathBuf>,
+    /// Folders of a small scan that were not read: their drive is away, or the scan was stopped.
+    pub missed: Vec<PathBuf>,
     /// Files with a name that no rule could place (kept out of the library, not an error).
     pub unmatched: u64,
     pub extras_skipped: u64,
@@ -129,6 +146,9 @@ impl EventSink for NullEvents {
 
 /// See [`Scanner::with_expecting`].
 pub type ExpectingFlag = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// See [`Scanner::with_used_since`].
+pub type UsedSince = Arc<dyn Fn(i64) -> bool + Send + Sync>;
 
 /// See [`Scanner::with_full_scan_gate`].
 pub type FullScanGate = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -155,12 +175,26 @@ pub struct Scanner {
     /// Audio files an embedded-cover read was tried on since the start: a file without a
     /// picture is not asked again on every scan.
     pub(crate) cover_tried: Mutex<std::collections::HashSet<std::path::PathBuf>>,
+    /// How often since the start a video without any picture was asked for a frame again: one that
+    /// gives none is not read on every scan.
+    pub(crate) still_tried: Mutex<std::collections::HashMap<std::path::PathBuf, u8>>,
     /// Files that could not be read since the start (no rights, a broken disk): the catch-up
     /// of a scan takes them after all others, so many of them never hold up the rest.
     pub(crate) probe_failed: Mutex<std::collections::HashSet<std::path::PathBuf>>,
+    /// Music files whose tags could not be read once since the start: their folder is read again
+    /// one time, not by every scan.
+    pub(crate) tags_failed: Mutex<std::collections::HashSet<std::path::PathBuf>>,
     /// Pictures made from media files that are gone from the cache (see `restore.rs`); none
     /// while thumbnails are off.
     pub(crate) lost: Option<engine_meta::LostPictures>,
+    /// Every first touch of a library folder goes through here: a drive may hang.
+    pub(crate) reach: Arc<reach::Reach>,
+    /// Whether somebody used the server since a time (Unix ms); none: nobody can say.
+    pub(crate) used_since: Option<UsedSince>,
+    /// See [`Scanner::without_file_events`].
+    pub(crate) file_events: bool,
+    /// Drives mounted inside a library folder.
+    pub(crate) mounts: mounts::Mounts,
 }
 
 impl Scanner {
@@ -169,6 +203,8 @@ impl Scanner {
             .thumbnails
             .then(|| engine_meta::LostPictures::new(cfg.cache_dir.join("thumbs")));
         Scanner {
+            reach: Arc::new(reach::Reach::new(cfg.answer_within)),
+            mounts: mounts::Mounts::new(&cfg.cache_dir),
             lost,
             repos,
             probe,
@@ -178,9 +214,13 @@ impl Scanner {
             cfg,
             full_scan_gate: None,
             expecting: None,
+            used_since: None,
+            file_events: true,
             cancel: AtomicBool::new(false),
             trust_stable: Mutex::new(std::collections::HashSet::new()),
             probe_failed: Mutex::new(std::collections::HashSet::new()),
+            tags_failed: Mutex::default(),
+            still_tried: Mutex::new(std::collections::HashMap::new()),
             run_lock: Mutex::new(()),
             queue: Mutex::new(queue::Queue::default()),
             cover_tried: Mutex::new(std::collections::HashSet::new()),
@@ -198,6 +238,37 @@ impl Scanner {
     /// `poll_expecting` instead of every `poll_interval`.
     pub fn with_expecting(mut self, flag: ExpectingFlag) -> Self {
         self.expecting = Some(flag);
+        self
+    }
+
+    /// By day the folders without file events are looked at only when `used` says that somebody used
+    /// the server since the last look: a disk nobody needs may sleep until the night.
+    pub fn with_used_since(mut self, used: UsedSince) -> Self {
+        self.used_since = Some(used);
+        self
+    }
+
+    /// Called with the library folder before every look at it, and with every folder before it is
+    /// listed, in the thread that may hang there (tests put a drive that does not answer in its
+    /// place).
+    pub fn with_first_look(mut self, look: FirstLook) -> Self {
+        if let Some(r) = Arc::get_mut(&mut self.reach) {
+            r.first = Some(look);
+        }
+        self
+    }
+
+    /// Drives count as mounted on these folders, whatever the system says (tests).
+    pub fn with_drives(mut self, drives: Vec<PathBuf>) -> Self {
+        if let Some(r) = Arc::get_mut(&mut self.reach) {
+            r.fix_drives(drives);
+        }
+        self
+    }
+
+    /// The watcher gets no file events, as on a system that has no watcher left to give (tests).
+    pub fn without_file_events(mut self) -> Self {
+        self.file_events = false;
         self
     }
 
@@ -228,8 +299,12 @@ impl Scanner {
         let libs = self.repos.libraries.list().unwrap_or_default();
         libs.iter().all(|l| {
             l.roots.iter().filter(|r| folder.starts_with(r)).all(|r| {
-                let known = self.repos.dirs.list(l.id).unwrap_or_default();
-                !(self.held_something(r, &known) && walk::holds_nothing(r, &known).unwrap_or(true))
+                let known = Arc::new(self.repos.dirs.list(l.id).unwrap_or_default());
+                let (root, rows) = (r.clone(), Arc::clone(&known));
+                let empty = self
+                    .reach
+                    .ask(r, move || walk::holds_nothing(&root, &rows).unwrap_or(true));
+                !(self.held_something(r, &known) && empty.unwrap_or(true))
             })
         })
     }
@@ -295,12 +370,34 @@ impl Scanner {
         self.scan_paths_locked(paths)
     }
 
+    /// Scans folders in which something came or went ([`FolderLook::changed`]): each by itself and
+    /// what is new below it, never a whole tree again because of one new folder at its top.
+    pub fn scan_folders(&self, folders: &[PathBuf]) -> Result<Vec<ScanReport>> {
+        let _guard = self.guard();
+        self.scan_scopes(|lib| {
+            let known = self.repos.dirs.list(lib.id)?;
+            Ok(pipeline::scope_for_folders(
+                &self.reach,
+                lib,
+                folders,
+                &known,
+            ))
+        })
+    }
+
     fn scan_paths_locked(&self, paths: &[PathBuf]) -> Result<Vec<ScanReport>> {
+        self.scan_scopes(|lib| Ok(pipeline::scope_for_paths(&self.reach, lib, paths)))
+    }
+
+    fn scan_scopes(
+        &self,
+        scope_of: impl Fn(&engine_domain::Library) -> Result<Option<pipeline::Scope>>,
+    ) -> Result<Vec<ScanReport>> {
         self.cancel.store(false, Ordering::SeqCst);
         let libs = self.repos.libraries.list()?;
         let mut reports = Vec::new();
         for lib in libs {
-            let Some(scope) = pipeline::scope_for_paths(&lib, paths) else {
+            let Some(scope) = scope_of(&lib)? else {
                 continue;
             };
             match pipeline::run(self, lib.id, scope) {
@@ -348,7 +445,8 @@ impl Scanner {
 /// Version of the naming and planning rules. Raise it whenever they change what an existing
 /// folder would produce (titles, types, numbering): every library is then read again once,
 /// by itself, on its next scan. 1: group tags and placeholder titles of episodes, mixed folders.
-pub const SCAN_RULES: u32 = 1;
+/// 2: files without a number, double episodes, season folders with release words.
+pub const SCAN_RULES: u32 = 2;
 
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()

@@ -6,6 +6,7 @@ import { forgetQc } from './qc-code';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { startOver } from './leave';
+import { reload } from './reload';
 
 const USER_KEY = 'swiftly.user';
 function storedUser(): User | null {
@@ -62,6 +63,7 @@ class Session {
     const other = this.user !== null && this.user.id !== user.id;
     keepUser(user);
     if (other) await startOver('/');
+    reload.signedIn();
     this.user = user;
   }
   /** The user signs out, or makes room for the next person: the server ends the session and clears the cookies. */

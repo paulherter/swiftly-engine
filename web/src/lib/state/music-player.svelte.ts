@@ -27,6 +27,7 @@ const RATE = 'swiftly.books.rate';
 /** The next song is asked for this long before the end: its signed address stays fresh, and a long song does not hold two files in memory. */
 const PRELOAD_AHEAD_SEC = 30;
 const SAVE_EVERY_MS = 3000;
+const KEEPALIVE_TRACKS = 1400;
 /** What did not reach the server is sent again after this. */
 const RETRY_MS = 5000;
 /** A queue the server did not get for this long is old: what the server has counts. */
@@ -468,6 +469,7 @@ class MusicPlayer {
   /** Replace the queue with `tracks` and play from `start`. `shuffle` plays them in random order. */
   playTracks(tracks: TrackRow[], start: number | undefined = 0, shuffle = false, source = ''): void {
     if (tracks.length === 0) return;
+    this.started++;
     this.source = source;
     this.leaveBook();
     this.radio = null;
@@ -578,6 +580,21 @@ class MusicPlayer {
     if (left !== this.left) return;
     if (shuffle) this.shuffleTracks(tracks, source);
     else this.playTracks(tracks, 0, false, source);
+  }
+
+  /** Counts the lists that were started: what belongs to one of them does not land behind the next. */
+  private started = 0;
+  /** The songs behind the list that has just started; they join the queue when they are here. Somebody who chose something else or
+   *  emptied the queue meanwhile does not get them. */
+  async followWith(rest: Promise<TrackRow[]>): Promise<void> {
+    const of = this.started;
+    const tracks = await rest;
+    if (of !== this.started || !this.active || tracks.length === 0) return;
+    const mixed = this.queue.shuffled;
+    if (mixed) this.queue = Q.setShuffle(this.queue, false);
+    this.queue = Q.addToEnd(this.queue, tracks);
+    if (mixed) this.queue = Q.setShuffle(this.queue, true);
+    this.queueChanged();
   }
 
   async startRadio(seed: string): Promise<boolean> {
@@ -880,6 +897,7 @@ class MusicPlayer {
     this.queueChanged();
   }
   clearUpcoming(): void {
+    this.started++;
     this.queue = Q.clearUpcoming(this.queue);
     this.queueChanged();
   }
@@ -1008,6 +1026,8 @@ class MusicPlayer {
     this.lastSave = Date.now();
     if (this.isApart(whole)) return;
     if (this.restored && !whole) return; // paused since the reload: nothing changed
+    // A request that outlives the page takes 64 KB. A longer queue goes the usual way: a hidden page still gets it there.
+    if (whole && this.queue.entries.length > KEEPALIVE_TRACKS) return void this.save(true);
     if (whole) {
       v1.putMusicQueueKeepalive({ ...Q.toServer(this.queue), positionMs: this.positionMs });
       // Nobody hears whether it got there. The last one did not, and the page may only be hidden.

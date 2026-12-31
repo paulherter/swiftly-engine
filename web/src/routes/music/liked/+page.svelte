@@ -13,7 +13,7 @@
   import PagedSongs from '#lib/ui/music/PagedSongs.svelte';
 
   // The liked songs, the last one first.
-  const list = new Pager<TrackRow>((cursor) => v1.musicTracks({ favorite: true, cursor, limit: 100 }));
+  const list = new Pager<TrackRow>((cursor) => v1.musicTracks({ favorite: true, cursor, limit: 100 }), 'liked');
   void list.load();
   stands(() => ({ kind: 'heart' }));
   frame.title = t('Lieblingssongs');

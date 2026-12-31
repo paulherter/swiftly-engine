@@ -14,6 +14,8 @@ const TVMAZE_HOST: &str = "api.tvmaze.com";
 const MUSICBRAINZ_HOST: &str = engine_meta::musicbrainz::MB_HOST;
 /// Keyless sitewide top artists for the "Beliebte Künstler" row (ListenBrainz).
 const LISTENBRAINZ_HOST: &str = engine_meta::listenbrainz::LB_HOST;
+/// Keyless similar artists (a data set of ListenBrainz).
+const LISTENBRAINZ_LABS_HOST: &str = engine_meta::songs::LB_LABS_HOST;
 /// Artist pictures for the "Beliebte Künstler" row: Wikidata names the file, Commons serves it.
 const WIKIDATA_HOST: &str = engine_meta::artist_pictures::WIKIDATA_HOST;
 const COMMONS_HOST: &str = engine_meta::artist_pictures::COMMONS_HOST;
@@ -35,7 +37,7 @@ fn allowed_cap(url: &swiftly_net::Url) -> Option<usize> {
         Some(API_HOST | TVMAZE_HOST | MUSICBRAINZ_HOST | ACOUSTID_HOST | LISTENBRAINZ_HOST) => {
             Some(MAX_JSON)
         }
-        Some(WIKIDATA_HOST | COMMONS_HOST) => Some(MAX_JSON),
+        Some(LISTENBRAINZ_LABS_HOST | WIKIDATA_HOST | COMMONS_HOST) => Some(MAX_JSON),
         // The text of library artists: Wikipedia in the allowed languages only.
         Some(h) if engine_meta::artist_pictures::wikipedia_host_ok(h) => Some(MAX_JSON),
         Some(IMAGE_HOST | WIKIMEDIA_UPLOAD_HOST | WIKIMEDIA_THUMB_HOST) => Some(MAX_IMAGE),

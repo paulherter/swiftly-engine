@@ -23,7 +23,8 @@ pub struct Page<T> {
 pub enum SortField {
     SortName,
     DateCreated,
-    /// A series: the newest of its own and its episodes' `added_at`; anything else as `DateCreated`.
+    /// A series: when its newest episode that is there came, an artist: the newest song; anything else
+    /// as `DateCreated`.
     DateLastContentAdded,
     PremiereDate,
     CommunityRating,
@@ -95,7 +96,11 @@ pub struct ItemQuery {
     pub kinds: Vec<ItemKind>,
     /// With `parent`: all descendants instead of the direct children.
     pub recursive: bool,
+    /// At most [`ItemQuery::MAX_ASKED`], or [`ItemQuery::MAX_IDS`] with `own_ids`.
     pub ids: Vec<Id>,
+    /// The server worked out `ids` itself (the hits of a search, the titles of a collection):
+    /// there may be more of them than an app may name. Never set for ids out of a request.
+    pub own_ids: bool,
     /// Search-as-you-type, case-insensitive (ARCHITECTURE.md 2.2): fewer than 3 characters
     /// match as a PREFIX of `sort_title`; 3 or more match as a substring of `title` or
     /// `original_title`.
@@ -125,6 +130,10 @@ pub struct ItemQuery {
     pub hide_missing: bool,
     /// The caller does not read `total`: the store skips the count and answers the page length.
     pub skip_total: bool,
+    /// The caller shows no pictures: none are read or looked for on the disk.
+    pub no_pictures: bool,
+    /// The caller does not show what was seen or liked: it is not read for the page.
+    pub no_user_data: bool,
 }
 
 /// The finer filters of a listing; `Default` filters nothing.
@@ -133,6 +142,8 @@ pub struct ItemFilter {
     /// Kinds that are left out (on top of `ItemQuery::kinds`).
     pub exclude_kinds: Vec<ItemKind>,
     pub exclude_ids: Vec<Id>,
+    /// Known at one of these providers under this number (TMDB 603).
+    pub provider_ids: Vec<(Provider, String)>,
     /// Only these stored items: the members of a collection, the credits of a person. The engine fills it with ids it
     /// read itself, so unlike `ItemQuery::ids` it has no upper limit; an empty list finds nothing.
     pub among: Option<Vec<Id>>,
@@ -202,6 +213,10 @@ pub const LIKED_RATING: f64 = 6.5;
 /// A name as the letter bar compares it: lower case without accents, so "Ärger" is under A.
 pub fn fold_name(s: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    // Most names are plain, and a search folds every one of them.
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.nfd()
         .filter(|c| !is_combining_mark(*c))
         .flat_map(char::to_lowercase)
@@ -230,7 +245,21 @@ pub enum Distinct {
 }
 
 impl ItemQuery {
+    /// How many `ids` this query may have.
+    #[must_use]
+    pub fn ids_allowed(&self) -> usize {
+        if self.own_ids {
+            Self::MAX_IDS
+        } else {
+            Self::MAX_ASKED
+        }
+    }
+
     pub const MAX_LIMIT: u32 = 1000;
+    /// The most `ids` an app may name in one query.
+    pub const MAX_ASKED: usize = 500;
+    /// The most `ids` of one query with `own_ids`.
+    pub const MAX_IDS: usize = 10_000;
 
     /// The order of the answer: the caller's `sort`, else the natural order of what is listed.
     /// Episodes and seasons come in season, episode number, then premiere date, then name; the
@@ -273,6 +302,7 @@ impl Default for ItemQuery {
             kinds: Vec::new(),
             recursive: false,
             ids: Vec::new(),
+            own_ids: false,
             search: None,
             genres: Vec::new(),
             studios: Vec::new(),
@@ -289,6 +319,8 @@ impl Default for ItemQuery {
             filter: ItemFilter::default(),
             hide_missing: false,
             skip_total: false,
+            no_pictures: false,
+            no_user_data: false,
         }
     }
 }

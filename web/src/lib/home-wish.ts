@@ -1,5 +1,6 @@
 import { t } from './i18n';
 import type { RequestRow } from './api/types';
+import { titleKey } from './request-cards';
 
 // What the requests of a person add to the start page: the rules of the Player (crates/swiftly-vm seerr_lists.rs).
 
@@ -30,12 +31,13 @@ export const arrivals = (b: Pick<WishBlock, 'rows' | 'closed' | 'since'>, now: n
 /** Fulfilled a moment ago, the library does not have it yet. */
 export const landing = (r: RequestRow, now: number): boolean => r.state === 'available' && !r.itemId && now - (r.updatedAt ?? 0) < LANDING;
 
-/** "Meine Anfragen": what is under way. What loads comes first, then what is searched, then what waits for a yes. */
+/** "Meine Anfragen": what is under way. What loads comes first, then what is searched, then what waits for a yes. A title stands once, with its request that is furthest. */
 export function underWay(rows: RequestRow[], now: number): RequestRow[] {
   const rank = (r: RequestRow) => (landing(r, now) || (r.state === 'processing' && r.progress) ? 0 : r.state === 'processing' || (r.state === 'approved' && !r.error) ? 1 : r.state === 'approved' || r.state === 'pending' ? 2 : 3);
-  return byAge(rows)
+  const l = byAge(rows)
     .filter((r) => rank(r) < 3)
     .sort((a, b) => rank(a) - rank(b));
+  return l.filter((r, i) => l.findIndex((x) => titleKey(x) === titleKey(r)) === i);
 }
 
 /** The line of a manager: "3 Anfragen · 1 Problem". Null when nothing waits. */

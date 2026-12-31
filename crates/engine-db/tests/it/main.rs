@@ -21,10 +21,13 @@ mod live_health;
 mod livetv_preset;
 mod music_affinity;
 mod music_genres;
+mod named_episodes;
 #[path = "../../../engine-testkit/tests/it/notice_contract.rs"]
 mod notice_contract;
 mod notices;
 mod notify;
+mod search_perf;
 mod security;
 mod similar;
 mod tags;
+mod versions;

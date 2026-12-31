@@ -198,3 +198,37 @@ async fn the_trailer_of_the_nfo_stands_before_the_online_ones() {
         .unwrap();
     assert_eq!(links(&f, id), all);
 }
+
+/// The page of a title that is not here offers the same ones, out of the one answer it asks for.
+#[tokio::test]
+async fn a_title_that_is_not_here_has_its_trailers_too() {
+    let m = movie_with(VIDEOS);
+    let film = german_client(&m)
+        .discover_detail(engine_domain::requests::RequestKind::Movie, 603)
+        .await
+        .unwrap();
+    let j = serde_json::to_value(film).unwrap();
+    let first = serde_json::json!({
+        "url": "https://www.youtube.com/watch?v=trailer_de1", "name": "TrailerDeutsch", "language": "de"
+    });
+    assert_eq!(j["remoteTrailers"][0], first);
+    assert_eq!(j["remoteTrailers"].as_array().unwrap().len(), 4);
+    let asked = seen(&m);
+    assert_eq!(asked.len(), 1, "one request per title: {asked:?}");
+    assert!(
+        asked[0].contains("include_video_language=de%2Cen%2Cnull"),
+        "{asked:?}"
+    );
+    // Without one the answer says nothing of them.
+    let none = movie_with("[]");
+    let film = german_client(&none)
+        .discover_detail(engine_domain::requests::RequestKind::Movie, 603)
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_value(film)
+            .unwrap()
+            .get("remoteTrailers")
+            .is_none()
+    );
+}

@@ -611,6 +611,116 @@ async fn two_guides_with_the_same_channel_show_each_programme_once() {
     );
 }
 
+/// The list has a new token in every address and leaves a channel out once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_that_was_missing_once_is_the_same_one_at_its_new_address() {
+    let s = store();
+    let (port, routes) = serve().await;
+    let list = |token: &str, names: &[&str]| {
+        let mut m = "#EXTM3U\n".to_owned();
+        for n in names {
+            m += &format!("#EXTINF:-1,{n}\nhttp://tv.example/{n}.ts?token={token}\n");
+        }
+        m
+    };
+    let tid = Id::from_bytes(rand_bytes());
+    s.add_tuner(Tuner {
+        id: tid,
+        name: "own".into(),
+        source: format!("http://127.0.0.1:{port}/l.m3u"),
+        allow_private: true,
+        allow_overlay: false,
+        refresh_minutes: 720,
+        last_ok: None,
+        last_error: None,
+        channel_count: 0,
+        preset: None,
+    })
+    .unwrap();
+    let read = async |text: String| -> HashMap<String, Id> {
+        set(&routes, "/l.m3u", 200, &text);
+        refresh_tuner(&s, tid, &[], NOW).await.unwrap();
+        let all = s.channels().unwrap();
+        all.into_iter().map(|c| (c.name, c.id)).collect()
+    };
+    let first = read(list("1", &["Eins", "Zwei", "Drei"])).await;
+    let without = read(list("2", &["Eins", "Drei"])).await;
+    assert_eq!(without.len(), 2);
+    assert_eq!(read(list("3", &["Eins", "Zwei", "Drei"])).await, first);
+    // Another one of the same name does not change who is who.
+    let twice = read(list("4", &["Eins", "Zwei", "Drei", "Eins"])).await;
+    assert_eq!(twice["Zwei"], first["Zwei"]);
+}
+
+/// `(channel, start, end)` in hours from now, each with its place in the list as the title.
+async fn stored_guide(rows: &[(&str, i64, i64)]) -> Arc<dyn LiveTvStore> {
+    let s = store();
+    let (port, routes) = serve().await;
+    let mut xml = "<tv><channel id=\"c0.de\"><display-name>c0</display-name></channel>".to_owned();
+    for (i, (ch, from, to)) in rows.iter().enumerate() {
+        xml.push_str(&format!(
+            "<programme start=\"{}\" stop=\"{}\" channel=\"{ch}\"><title>{i}</title></programme>",
+            stamp(NOW + from * H),
+            stamp(NOW + to * H)
+        ));
+    }
+    xml.push_str("</tv>");
+    set(&routes, "/g.xml", 200, &xml);
+    let g = add_guide(&s, port, "/g.xml", None, 0, 1);
+    refresh_guide_auto(&s, g, &[], NOW).await.unwrap();
+    s
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_guide_is_cut_by_time_and_not_after_the_first_channels() {
+    let s = stored_guide(&[
+        ("a", 0, 1),
+        ("a", 1, 2),
+        ("a", 2, 3),
+        ("b", 0, 1),
+        ("b", 1, 2),
+        ("b", 2, 3),
+    ])
+    .await;
+    let ids = ["a".to_owned(), "b".to_owned()];
+    let got = |limit| -> Vec<(String, i64)> {
+        let rows = s.programs(&ids, NOW, NOW + 24 * H, limit).unwrap();
+        let mut v: Vec<_> = rows
+            .into_iter()
+            .map(|p| (p.xml_channel, (p.start - NOW) / H))
+            .collect();
+        v.sort();
+        v
+    };
+    let both = |hours: i64| -> Vec<(String, i64)> {
+        let of = |c: &str| (0..hours).map(|h| (c.to_owned(), h)).collect::<Vec<_>>();
+        [of("a"), of("b")].concat()
+    };
+    assert_eq!(got(4), both(2));
+    assert_eq!(got(6), both(3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn programmes_of_one_guide_do_not_lie_over_each_other() {
+    // The first one runs into the second; the third lies after a gap, which stays.
+    let s = stored_guide(&[("c0.de", -1, 2), ("c0.de", 1, 3), ("c0.de", 5, 6)]).await;
+    let ids = ["c0.de".to_owned()];
+    let got = |from: i64, to: i64| -> Vec<(String, i64, i64)> {
+        let rows = s.programs(&ids, NOW + from, NOW + to, 10).unwrap();
+        rows.into_iter()
+            .map(|p| (p.title, (p.start - NOW) / H, (p.end - NOW) / H))
+            .collect()
+    };
+    let row = |t: &str, a, b| (t.to_owned(), a, b);
+    assert_eq!(
+        got(0, 24 * H),
+        [row("0", -1, 1), row("1", 1, 3), row("2", 5, 6)]
+    );
+    // On air in an hour and a half: one programme.
+    let at = H + H / 2;
+    assert_eq!(got(at, at + 1), [row("1", 1, 3)]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_guide_with_the_ids_of_the_playlist_takes_over_from_a_removed_one() {
     let s = store();

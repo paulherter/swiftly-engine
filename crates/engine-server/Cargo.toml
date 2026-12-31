@@ -44,6 +44,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 engine-scan = { path = "../engine-scan" }
 engine-requests = { path = "../engine-requests" }
 engine-notify = { path = "../engine-notify" }
+engine-plugins = { path = "../engine-plugins" }
 engine-update = { path = "../engine-update" }
 engine-subtitles = { path = "../engine-subtitles" }
 engine-hub.workspace = true
@@ -78,6 +79,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 http-body-util.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std", "alloc"] }
 engine-api-swiftly = { path = "../engine-api-swiftly", features = ["test-peer"] }
+wat = "1"
 
 [lints]
 workspace = true

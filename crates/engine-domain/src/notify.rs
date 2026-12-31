@@ -69,6 +69,8 @@ pub enum NotifyEvent {
     /// People who came from another server wait for their first password (inbox only, for
     /// administrators, written by the update that closed their accounts). Not a setting.
     PasswordNeeded,
+    /// A plugin tells somebody something. Not a setting: the switch is the plugin's.
+    PluginMessage,
     /// The test notice a person sends to their own phone. Not a setting.
     Test,
 }
@@ -99,11 +101,15 @@ impl NotifyEvent {
         Self::NOTICE_EVENTS.into_iter().find(|k| k.as_str() == s)
     }
 
-    /// The event of a stored row: every notice event, and the two nobody can switch off.
+    /// The event of a stored row: every notice event, and the three nobody can switch off.
     pub fn parse_stored(s: &str) -> Option<NotifyEvent> {
-        Self::parse_notice(s).or([NotifyEvent::PasswordNeeded, NotifyEvent::Test]
-            .into_iter()
-            .find(|k| k.as_str() == s))
+        Self::parse_notice(s).or([
+            NotifyEvent::PasswordNeeded,
+            NotifyEvent::PluginMessage,
+            NotifyEvent::Test,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s))
     }
 
     /// Does this event raise an alert (a local notification in the app) unless the person
@@ -118,6 +124,7 @@ impl NotifyEvent {
                 | NotifyEvent::IssueResolved
                 | NotifyEvent::NewEpisode
                 | NotifyEvent::NewAlbum
+                | NotifyEvent::PluginMessage
                 | NotifyEvent::Test
         )
     }
@@ -171,6 +178,7 @@ impl NotifyEvent {
             NotifyEvent::NewAlbum => "new_album",
             NotifyEvent::UpdateAvailable => "update_available",
             NotifyEvent::PasswordNeeded => "password_needed",
+            NotifyEvent::PluginMessage => "plugin_message",
             NotifyEvent::Test => "test",
         }
     }

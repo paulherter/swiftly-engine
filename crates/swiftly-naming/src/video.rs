@@ -205,7 +205,12 @@ fn episode(
         clean_title(&name_src, &movie_opts())
     };
     let (dt, dy, dids) = dir_title(dirs, ctx);
-    if name.title.is_empty() {
+    // `Show/Season 1/Folge 5.mkv`: the word in front of the number is no name of a show.
+    let word_only = matches!(
+        name.title.to_lowercase().as_str(),
+        "folge" | "teil" | "episode" | "episodio" | "épisode" | "aflevering" | "avsnitt" | "afsnit"
+    );
+    if name.title.is_empty() || (word_only && !dt.is_empty()) {
         out.title = dt;
         out.year = dy;
     } else {

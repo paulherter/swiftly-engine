@@ -53,6 +53,12 @@ export function versionLabel(f: MediaFile, index: number): string {
   return [pictureWord(v?.width, v?.height), hdrWord(v?.hdrType) && 'HDR'].filter(Boolean).join(' · ') || versionName(f, index);
 }
 
+/** The file of another episode that is the same version as `f` was; none when nothing says so. */
+export function sameVersion(f: MediaFile, files: MediaFile[]): MediaFile | undefined {
+  const want = versionLabel(f, 0);
+  return files.length > 1 ? files.find((x, i) => versionLabel(x, i) === want) : undefined;
+}
+
 /** The rows under "Datei"; a row the server knows nothing about is left out. */
 export function fileRows(f: MediaFile): [string, string][] {
   const of = (kind: string) => (f.streams ?? []).filter((s) => s.kind === kind);

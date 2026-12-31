@@ -9,7 +9,7 @@ use engine_db::Store;
 use engine_domain::requests::{
     ArrKind, ArrService, AvailabilityRepo, Request, RequestKind, RequestState,
 };
-use engine_domain::{EngineError, Event, EventSink, Id};
+use engine_domain::{EngineError, Event, EventSink, Id, SettingRepo};
 use engine_requests::arr::{ArrApi, ArrConnector, ArrError};
 use engine_requests::crypto::Seal;
 use engine_requests::{
@@ -819,13 +819,22 @@ fn use_cases(store: &Store, world: &Shared, now: &Arc<Mutex<i64>>) -> Requests {
 
 /// The use cases as a server builds them.
 fn bare(store: &Store, world: &Shared, now: &Arc<Mutex<i64>>) -> Requests {
+    with_settings(store, world, now, Arc::new(store.clone()))
+}
+
+fn with_settings(
+    store: &Store,
+    world: &Shared,
+    now: &Arc<Mutex<i64>>,
+    settings: Arc<dyn SettingRepo>,
+) -> Requests {
     let clock = Arc::clone(now);
     let s = || Arc::new(store.clone());
     Requests::new(RequestsConfig {
         repo: s(),
         arr: s(),
         avail: s(),
-        settings: s(),
+        settings,
         users: s(),
         sink: Arc::new(NoSink),
         clock: Arc::new(move || *clock.lock().unwrap()),
@@ -1753,6 +1762,36 @@ async fn a_failure_from_before_the_send_does_not_fail_the_new_download() {
     r.later(180_000);
     r.svc.poll_queue().await.unwrap();
     assert_eq!(r.state(q.id), RequestState::Failed);
+}
+
+// Radarr looks on after a failure and finds another release hours later: the request loads again, and says so.
+#[tokio::test]
+async fn a_download_that_starts_after_the_request_failed_is_on_its_way_again() {
+    let r = rig();
+    let q = r.film(603);
+    r.round().await;
+    r.svc.poll_queue().await.unwrap();
+    let id = r.get(q.id).arr_id.unwrap();
+    r.world.lock().unwrap().history = vec![film_failure(9, id, "first")];
+    r.svc.poll_queue().await.unwrap();
+    r.later(180_000);
+    r.svc.poll_queue().await.unwrap();
+    assert_eq!(r.state(q.id), RequestState::Failed);
+    r.later(6 * 3_600_000);
+    r.svc.poll_queue().await.unwrap();
+    assert_eq!(r.state(q.id), RequestState::Failed);
+    r.world.lock().unwrap().queue = vec![film_row(id, 603, "second")];
+    r.svc.poll_queue().await.unwrap();
+    let now = r.get(q.id);
+    assert_eq!(
+        (now.state, now.error, now.progress),
+        (RequestState::Processing, None, Some(60))
+    );
+    // It left the queue without a file: the old failure is over, and the wait begins anew.
+    r.world.lock().unwrap().queue.clear();
+    r.later(600_000);
+    r.svc.poll_queue().await.unwrap();
+    assert_eq!(r.state(q.id), RequestState::Processing);
 }
 
 // ---- deleting ----

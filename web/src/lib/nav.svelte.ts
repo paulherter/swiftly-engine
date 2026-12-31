@@ -36,7 +36,7 @@ export function navRows(music: boolean): NavRow[] {
 }
 
 /** The page of a film or a series, here or outside: on a phone it has no bar of the areas, as in the app. */
-export const onTitle = (): boolean => page.route.id === '/item/[id]' || page.route.id === '/requests/[kind]/[id]';
+export const onTitle = (): boolean => page.route.id === '/item/[id]';
 
 /** The music half is open: its own pages, and a search that was started there. */
 export const inMusic = (): boolean => features.musicPages && ((page.route.id ?? '').startsWith('/music') || (page.route.id === '/search' && queryParam(page.url, 'in') === 'music'));

@@ -17,7 +17,7 @@ export interface PictureCredit { author?: string; license: string; sourceUrl: st
 export interface ArtistPage { artist: ArtistCard; overview?: string; overviewSource?: OverviewSource; pictureCredit?: PictureCredit; genres: string[]; albums: AlbumCard[]; totalDurationMs: number; topTracks?: TrackRow[]; trackCount?: number }
 export interface PlaylistCard { id: string; name: string; trackCount: number; durationMs: number; cover?: MusicCover; updatedAt: number }
 /** `tracks[i]` stands at the place `entryIds[i]` names. */
-export interface MusicPlaylist { playlist: PlaylistCard; tracks: TrackRow[]; entryIds: string[] }
+export interface MusicPlaylist { playlist: PlaylistCard; tracks: TrackRow[]; entryIds: string[]; /** there are more behind this entry */ nextAfter?: string }
 /** Every rail of Start in one answer. */
 export interface MusicHome { summary: MusicSummary; recentlyHeard: AlbumCard[]; recentlyPlayed: AlbumCard[]; added: AlbumCard[]; frequent: AlbumCard[]; random: AlbumCard[]; playlists: PlaylistCard[]; favourites: { total: number; tracks: TrackRow[] }; genres: string[]; mixes: MixCard[] }
 export interface AlbumPage { album: AlbumCard; overview?: string; genres: string[]; tracks: TrackRow[]; discs: { number: number; trackCount: number; durationMs: number }[]; discCount: number; trackCount: number; totalDurationMs: number; lossless: boolean }
@@ -39,7 +39,7 @@ export type MusicRequestKind = 'artist' | 'album' | 'track';
 export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; /** how far the download of an album is, under the name films use (`withProgress`) */ progress?: number; approvedBy?: string; error?: string; /** why nothing comes; unknown codes are ignored */ errorCode?: string; createdAt: number; updatedAt: number }
 export interface MusicRights { perm: number; request: boolean; autoApprove: boolean; manage: boolean; view: boolean; quotaAlbums?: number | null; quotaDays?: number; quotaInherit?: boolean }
 export interface MbArtist { mbid: string; name: string; disambiguation?: string; country?: string }
-export interface MbAlbum { mbid: string; title: string; artist?: string; artistMbid?: string; primaryType?: string; /** `Live`, `Compilation`, `Soundtrack`, ...; missing for a plain studio release */ secondaryTypes?: string[]; year?: number; coverUrl: string }
+export interface MbAlbum { mbid: string; title: string; artist?: string; artistMbid?: string; primaryType?: string; /** `Live`, `Compilation`, `Soundtrack`, ...; missing for a plain studio release */ secondaryTypes?: string[]; year?: number; /** the whole day, where it is known; may lie ahead */ releaseDate?: string; coverUrl: string }
 
 /** `id` is missing where somebody else asked: only that and how it stands is known. */
 export interface RequestRef { id?: string; state: RequestStateName }
@@ -50,6 +50,18 @@ export interface OutAlbumPage { album: OutAlbum; tracks: { disc: number; number:
 /** `partial`: only the best known albums, the source that knows all of them did not answer. */
 export interface OutArtistPage { artist: OutArtist; albums: OutAlbum[]; partial?: boolean }
 export interface OutSearch { artists: OutArtist[]; albums: OutAlbum[] }
+
+/** Somebody on a song that is not here: `libraryArtistId` leads to their page here, `mbid` to the one outside. */
+export interface OutPerson { mbid?: string; name: string; libraryArtistId?: string }
+/** What the button of a song asks for: the song itself, or the release it is on. */
+export interface SongAsk { kind: MusicRequestKind; mbid: string; title: string; artist?: string; type?: string; year?: number }
+/** A song of the charts, of an artist or of the search. `track`: it is here and plays. Without `ask` nobody looked yet what brings it (`outSong`). */
+export interface OutSong { mbid: string; title: string; artists: OutPerson[]; durationMs?: number; coverUrl?: string; track?: TrackRow; ask?: SongAsk; requested?: RequestRef | null; /** another release with it was asked for already */ coming?: { title: string; state: RequestStateName }; libraryAlbumId?: string }
+/** A row from outside. `available` false: switched off. `away`: nobody answers. `retryAfterSecs`: on its way, ask again. */
+export interface OutRow<T> { available: boolean; away?: boolean; retryAfterSecs?: number; items: T[] }
+/** `because`: whom of the person's artists this one is close to. */
+export interface NearArtist { mbid: string; name: string; disambiguation?: string; inLibrary: boolean; libraryArtistId?: string; cover?: MusicCover; pictureUrl?: string; because?: { id: string; name: string } }
+export type ChartRange = 'week' | 'month' | 'year' | 'all_time';
 
 export interface DropResult { library: string; folder: string; accepted: { name: string; bytes: number }[]; refused: { name: string; reason: string }[]; scanStarted: boolean }
 
@@ -75,7 +87,8 @@ export const musicApi = {
   musicPlaylists: () => call<{ playlists: PlaylistCard[] }>('GET', '/music/playlists').then((r) => r.playlists),
   /** Who sounds alike, and the albums of others the artist is heard on. */
   musicRelated: (id: string) => call<{ similar: ArtistCard[]; appearsOn: AlbumCard[] }>('GET', `/music/artists/${id}/related`),
-  musicPlaylist: (id: string) => call<MusicPlaylist>('GET', `/music/playlists/${id}`),
+  /** All of it, or a part: `limit` songs, or those behind the entry `after`. */
+  musicPlaylist: (id: string, part: { limit?: number; after?: string } = {}) => call<MusicPlaylist>('GET', `/music/playlists/${id}${qs(part)}`),
   musicSummary: () => call<MusicSummary>('GET', '/music'),
   musicArtists: (q: { sort?: string; q?: string; genre?: string; cursor?: string; limit?: number } = {}) => call<MusicPage<ArtistCard>>('GET', `/music/artists${qs(q)}`),
   musicArtist: (id: string) => call<ArtistPage>('GET', `/music/artists/${id}`),
@@ -87,11 +100,11 @@ export const musicApi = {
   musicGenres: () => call<{ genres: string[] }>('GET', '/music/genres').then((r) => r.genres),
   musicSearch: (q: string, signal?: AbortSignal, limit = 10) => call<MusicSearch>('GET', `/music/search${qs({ q, limit })}`, undefined, {}, signal),
   musicQueue: () => call<QueueState>('GET', '/music/queue'),
-  putMusicQueue: (b: { trackIds: string[]; index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => call<QueueState>('PUT', '/music/queue', b),
-  patchMusicQueue: (b: { index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => call<QueueState>('PATCH', '/music/queue', b),
+  putMusicQueue: (b: { trackIds: string[]; index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => call<QueueState>('PUT', '/music/queue?tracks=false', b),
+  patchMusicQueue: (b: { index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => call<QueueState>('PATCH', '/music/queue?tracks=false', b),
   /** The same saves, sent so they survive a closing page. */
-  putMusicQueueKeepalive: (b: { trackIds: string[]; index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => sendKeepalive('PUT', '/music/queue', b),
-  patchMusicQueueKeepalive: (b: { index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => sendKeepalive('PATCH', '/music/queue', b),
+  putMusicQueueKeepalive: (b: { trackIds: string[]; index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => sendKeepalive('PUT', '/music/queue?tracks=false', b),
+  patchMusicQueueKeepalive: (b: { index?: number; positionMs?: number; shuffle?: boolean; repeat?: RepeatMode }) => sendKeepalive('PATCH', '/music/queue?tracks=false', b),
   clearMusicQueue: () => call<void>('DELETE', '/music/queue'),
   /** Direct Play or "needs another player": the server never converts music. */
   trackPlan: (id: string, startMs = 0) => call<AudioPlan>('POST', `/music/tracks/${id}/plan`, { startMs }),
@@ -111,6 +124,15 @@ export const musicApi = {
 
   outAlbum: (mbid: string) => call<OutAlbumPage>('GET', `/music-requests/albums/${mbid}`),
   outArtist: (mbid: string) => call<OutArtistPage>('GET', `/music-requests/artists/${mbid}`),
+
+  outCharts: (range: ChartRange = 'week', limit = 50) => call<OutRow<OutSong>>('GET', `/music-requests/charts${qs({ range, limit })}`),
+  outSuggestions: () => call<OutRow<NearArtist>>('GET', '/music-requests/suggestions'),
+  outSongs: (q: string, signal?: AbortSignal) => call<OutRow<OutSong>>('GET', `/music-requests/songs${qs({ q })}`, undefined, {}, signal),
+  outSong: (mbid: string) => call<OutSong>('GET', `/music-requests/songs/${mbid}`),
+  outPopular: (mbid: string) => call<OutRow<OutSong>>('GET', `/music-requests/artists/${mbid}/songs`),
+  outSimilar: (mbid: string) => call<OutRow<NearArtist>>('GET', `/music-requests/artists/${mbid}/similar`),
+  /** Who an artist of the library or a guest is outside. */
+  outPerson: (id: string) => call<{ mbid: string | null }>('GET', `/music-requests/people/${id}`),
 
   /** Music apps may sign in with the normal password (a sealed copy is kept; off deletes all copies). */
   appsPassword: () => call<{ enabled: boolean }>('GET', '/admin/music/apps-password'),

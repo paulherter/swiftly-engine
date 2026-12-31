@@ -148,6 +148,8 @@ export const placeEn: Record<string, string> = {
   'Keine gesperrten Tags': 'No blocked tags',
   'Alle Tags erlaubt': 'All tags allowed',
   'Uhrzeit wie 16:00.': 'A time like 16:00.',
+  Nachtfenster: 'Night window',
+  '„Von“ und „Bis“ sind gleich.': '“From” and “Until” are the same.',
   '„Bis“ muss nach „Von“ liegen.': '“Until” must be after “From”.',
   'Uhrzeit des Servers: {zone}': 'Time of the server: {zone}',
   'Die Adresse beginnt mit http:// oder https://.': 'The address starts with http:// or https://.',

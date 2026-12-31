@@ -12,7 +12,7 @@ use engine_domain::music_requests::{
     AlbumTrackLine, CatalogAnswer, CatalogFut, MusicAlbumDetail, MusicAlbumHit, MusicArtistDetail,
     MusicArtistHit, MusicAvailabilityRepo, MusicCatalog, MusicSearchResult, MusicTrackHit,
 };
-use engine_domain::{LibraryKind, LibraryRepo, NewLibrary};
+use engine_domain::{Id, LibraryKind, LibraryRepo, NewLibrary};
 use engine_requests::{MusicRequests, MusicRequestsConfig};
 use serde_json::json;
 
@@ -113,7 +113,7 @@ impl MusicCatalog for Catalog {
 }
 
 /// The library holds the first song and the artist (the album as a whole is not there).
-struct Have;
+struct Have(Id);
 impl MusicAvailabilityRepo for Have {
     fn album_in_library(&self, _: &str) -> engine_domain::Result<bool> {
         Ok(false)
@@ -124,8 +124,8 @@ impl MusicAvailabilityRepo for Have {
     fn track_in_library(&self, r: &str) -> engine_domain::Result<bool> {
         Ok(r == SONG_A)
     }
-    fn artist_item(&self, a: &str) -> engine_domain::Result<Option<engine_domain::Id>> {
-        Ok((a == ARTIST).then(|| engine_domain::Id::from_bytes([7; 16])))
+    fn artist_item(&self, a: &str) -> engine_domain::Result<Option<Id>> {
+        Ok((a == ARTIST).then_some(self.0))
     }
 }
 
@@ -135,6 +135,8 @@ fn wish_world(on: bool) -> World {
 
 /// `songs`: slskd is connected too, the one that brings single songs.
 fn wish_world_with(on: bool, songs: bool) -> World {
+    let mut w = world();
+    let artist = crate::music_api::add_music(&w).artist_a;
     let store = Store::new();
     if on {
         store
@@ -156,15 +158,14 @@ fn wish_world_with(on: bool, songs: bool) -> World {
         users: Arc::new(store.clone()),
         clock: Arc::new(|| 1_764_633_600_000),
     })
-    .with_availability(Arc::new(Have));
+    .with_availability(Arc::new(Have(artist)));
     let music = crate::common::with_connected_lidarr(music, &store);
     let music = if songs {
-        crate::common::with_connected_slskd(music, &store, Arc::new(Have))
+        crate::common::with_connected_slskd(music, &store, Arc::new(Have(artist)))
     } else {
         music
     };
     let catalog: Arc<dyn MusicCatalog> = Arc::new(Catalog);
-    let mut w = world();
     w.app = w
         .app
         .clone()
@@ -304,7 +305,13 @@ async fn the_artist_page_lists_albums() {
     assert_eq!(r.json()["artist"]["inLibrary"], true);
     assert_eq!(r.json()["albums"][0]["mbid"], ALBUM);
     assert_eq!(r.json()["albums"][0]["releaseDate"], "1997-05-21");
-    assert!(r.json()["artist"]["libraryArtistId"].is_string());
+    // Bob has no right to the music library: the page does not lead him into it. Alice has.
+    assert!(r.json()["artist"].get("libraryArtistId").is_none());
+    let alice = w.login("alice").await;
+    let hers = w
+        .send(get(&format!("/music-requests/artists/{ARTIST}")).token(&alice))
+        .await;
+    assert!(hers.json()["artist"]["libraryArtistId"].is_string());
     // The album is not in the library: no library id, so the page shows "Album holen".
     assert!(r.json()["albums"][0].get("libraryAlbumId").is_none());
 }

@@ -272,6 +272,11 @@ pub(crate) fn bytes_read(pid: u32) -> Option<u64> {
         .ok()
 }
 
+/// True where the system tells what a process reads, so that background work can be slowed down.
+pub fn can_pace() -> bool {
+    bytes_read(std::process::id()).is_some()
+}
+
 /// The mount `path` lies on, by the text of `/proc/self/mountinfo` (empty where there is none). Only
 /// the names are compared: asking the file itself would hang with its share.
 pub(crate) fn mount_of(mountinfo: &str, path: &Path) -> std::path::PathBuf {

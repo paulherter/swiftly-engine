@@ -76,6 +76,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0058_title_rating.sql"),
     include_str!("../migrations/0059_live_channel_gone.sql"),
     include_str!("../migrations/0060_track_album.sql"),
+    include_str!("../migrations/0061_newest_episode.sql"),
 ];
 /// Writer channel capacity (ARCHITECTURE.md 5). A full channel is back-pressure.
 pub const WRITER_QUEUE: usize = 1024;
