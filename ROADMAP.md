@@ -23,7 +23,6 @@ One table, one line per entry. The website and GitHub read this file.
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SE-057 | bug | building | 0.1.0 Beta 6 | Docker | Changing the quality a second time stops playback | The old conversion still takes up the slot. | the team |
-| SE-051 | feature | building | 0.1.0 Beta 6 | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
 | SE-050 | change | building | 0.1.0 Beta 6 | Docker | The setting for live transcoding is called that | Today it says Convert, which sounds as if your files were changed. | Fix.IT |
 | SE-049 | feature | building | 0.1.0 Beta 6 | Docker | Choose the quality in the browser | Like in Swiftly Player. | Fix.IT |
 | SE-047 | change | building | 0.1.0 Beta 6 | Docker | Browsing doesn’t wake your disks for pictures next to your media | The small copies already lie in the cache, but the original is still opened each time. | Fix.IT |
@@ -69,6 +68,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-051 | feature | planned |  | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
 | SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
 | SE-006 | feature | planned |  | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
 | SE-007 | feature | idea |  | Docker | Suggestions based on what you’ve watched |  | someone on Discord |
