@@ -1,0 +1,2097 @@
+{
+  "about": "Every error number of Swiftly Engine. A number never changes its meaning and is never used again. `words` are the values of `code` in the API; `case` is set where one word has several causes. `page` is false where the website has no entry: there the number stands without a link.",
+  "link": "https://swiftlyplayer.com/engine/docs/errors/#{number}",
+  "linkDe": "https://swiftlyplayer.com/de/engine/docs/errors/#{number}",
+  "codes": [
+    {
+      "number": "E101",
+      "words": [
+        "unauthorized"
+      ],
+      "en": {
+        "title": "Not signed in",
+        "cause": "The sign-in has ended, or the name and the password do not match.",
+        "solution": "Sign in again. If you forgot your password, an administrator can set a new one."
+      },
+      "de": {
+        "title": "Nicht angemeldet",
+        "cause": "Die Anmeldung ist abgelaufen oder wurde beendet, oder Name und Passwort passen nicht zusammen.",
+        "solution": "Melde dich neu an. Hast du dein Passwort vergessen, kann ein Admin ein neues setzen."
+      }
+    },
+    {
+      "number": "E102",
+      "words": [
+        "forbidden"
+      ],
+      "en": {
+        "title": "Not allowed",
+        "cause": "Your account may not do this on this server.",
+        "solution": "Ask an administrator. The rights are in the settings, on your person."
+      },
+      "de": {
+        "title": "Nicht erlaubt",
+        "cause": "Dein Konto darf das auf diesem Server nicht.",
+        "solution": "Frag einen Admin. Die Rechte stehen in den Einstellungen bei deiner Person."
+      }
+    },
+    {
+      "number": "E103",
+      "words": [
+        "forbidden"
+      ],
+      "case": "hours",
+      "en": {
+        "title": "Outside your hours",
+        "cause": "Your account has set hours, and it is outside of them now.",
+        "solution": "Wait for the allowed time or ask an administrator to change the hours."
+      },
+      "de": {
+        "title": "Außerhalb deiner Zeiten",
+        "cause": "Für dein Konto sind feste Zeiten eingestellt, und gerade ist keine davon.",
+        "solution": "Warte bis zur erlaubten Zeit oder frag einen Admin, ob er die Zeiten ändert."
+      }
+    },
+    {
+      "number": "E104",
+      "words": [
+        "forbidden"
+      ],
+      "case": "device",
+      "en": {
+        "title": "Device not allowed",
+        "cause": "Your account may sign in on certain devices only, and this is not one of them.",
+        "solution": "Ask an administrator to allow this device for you."
+      },
+      "de": {
+        "title": "Gerät nicht erlaubt",
+        "cause": "Dein Konto darf sich nur auf bestimmten Geräten anmelden, und dieses gehört nicht dazu.",
+        "solution": "Ein Admin kann dieses Gerät bei deiner Person erlauben."
+      }
+    },
+    {
+      "number": "E105",
+      "words": [
+        "forbidden"
+      ],
+      "case": "sessions",
+      "en": {
+        "title": "Too many devices signed in",
+        "cause": "You are signed in on as many devices as your account may use.",
+        "solution": "Sign out on another device or ask an administrator to allow more."
+      },
+      "de": {
+        "title": "Zu viele Geräte angemeldet",
+        "cause": "Du bist schon auf so vielen Geräten angemeldet, wie dein Konto darf.",
+        "solution": "Melde dich auf einem anderen Gerät ab oder frag einen Admin, ob er mehr erlaubt."
+      }
+    },
+    {
+      "number": "E106",
+      "words": [
+        "rate_limited"
+      ],
+      "en": {
+        "title": "Too many tries",
+        "cause": "Too many tries came from you or your network in a short time.",
+        "solution": "Wait a few minutes, then try again."
+      },
+      "de": {
+        "title": "Zu viele Versuche",
+        "cause": "In kurzer Zeit kamen zu viele Versuche von dir oder aus deinem Netz.",
+        "solution": "Warte ein paar Minuten und versuch es dann noch mal."
+      }
+    },
+    {
+      "number": "E107",
+      "words": [
+        "invite_gone"
+      ],
+      "en": {
+        "title": "Invite no longer valid",
+        "cause": "The invite link was used already or has expired.",
+        "solution": "Ask for a new link."
+      },
+      "de": {
+        "title": "Einladung nicht mehr gültig",
+        "cause": "Der Einladungslink wurde schon benutzt oder ist abgelaufen.",
+        "solution": "Lass dir einen neuen Link geben."
+      }
+    },
+    {
+      "number": "E201",
+      "words": [
+        "offline"
+      ],
+      "en": {
+        "title": "Media folder not reachable",
+        "cause": "The server can not find the folder with your files right now. Most often the disk or the network drive is off.",
+        "solution": "Check that the disk or network drive is running and connected, then try again."
+      },
+      "de": {
+        "title": "Medienordner nicht erreichbar",
+        "cause": "Der Server findet den Ordner mit deinen Dateien gerade nicht. Meist ist die Platte oder das Netzlaufwerk aus.",
+        "solution": "Prüfe, ob die Platte oder das Netzlaufwerk läuft und verbunden ist. Versuch es danach noch mal."
+      }
+    },
+    {
+      "number": "E202",
+      "words": [
+        "disk_full"
+      ],
+      "en": {
+        "title": "Disk full",
+        "cause": "There is no space left on the disk of the server.",
+        "solution": "Free some space on the disk of the server. After that it works again."
+      },
+      "de": {
+        "title": "Platte voll",
+        "cause": "Auf der Platte des Servers ist kein Platz mehr.",
+        "solution": "Schaff Platz auf der Platte des Servers. Danach geht es von allein weiter."
+      }
+    },
+    {
+      "number": "E203",
+      "words": [
+        "overloaded"
+      ],
+      "en": {
+        "title": "Server busy",
+        "cause": "The server has too much to do at once right now.",
+        "solution": "Wait a moment and try again. If it happens often, allow fewer conversions at the same time."
+      },
+      "de": {
+        "title": "Server ausgelastet",
+        "cause": "Der Server hat gerade zu viel auf einmal zu tun.",
+        "solution": "Warte einen Moment und versuch es noch mal. Passiert es oft, lass weniger Umwandlungen gleichzeitig zu."
+      }
+    },
+    {
+      "number": "E204",
+      "words": [
+        "timed_out"
+      ],
+      "en": {
+        "title": "Took too long",
+        "cause": "The server was not done in time and stopped.",
+        "solution": "Try again. If it stays, check whether the disk or network drive is very slow."
+      },
+      "de": {
+        "title": "Hat zu lange gedauert",
+        "cause": "Der Server war nicht rechtzeitig fertig und hat abgebrochen.",
+        "solution": "Versuch es noch mal. Bleibt es so, prüfe, ob die Platte oder das Netzlaufwerk sehr langsam ist."
+      }
+    },
+    {
+      "number": "E205",
+      "words": [
+        "internal"
+      ],
+      "en": {
+        "title": "Error on the server",
+        "cause": "Something went wrong on the server that it can not name.",
+        "solution": "Try again. If it stays, look at the server log."
+      },
+      "de": {
+        "title": "Fehler auf dem Server",
+        "cause": "Auf dem Server ist etwas schiefgelaufen, das er nicht genauer sagen kann.",
+        "solution": "Versuch es noch mal. Bleibt der Fehler, sieh in das Protokoll des Servers."
+      }
+    },
+    {
+      "number": "E206",
+      "words": [
+        "internal"
+      ],
+      "case": "database",
+      "en": {
+        "title": "Database not readable",
+        "cause": "The server could not read or write its own data.",
+        "solution": "Restart the server. If it stays, check the disk and restore the last backup."
+      },
+      "de": {
+        "title": "Datenbank nicht lesbar",
+        "cause": "Der Server konnte seine eigenen Daten nicht lesen oder schreiben.",
+        "solution": "Starte den Server neu. Bleibt der Fehler, prüfe die Platte und spiel die letzte Sicherung ein."
+      }
+    },
+    {
+      "number": "E207",
+      "words": [
+        "internal"
+      ],
+      "case": "file",
+      "en": {
+        "title": "File not readable",
+        "cause": "The server could not read or write a file or a folder.",
+        "solution": "Check that the server may read and write the folder and that the disk is fine."
+      },
+      "de": {
+        "title": "Datei nicht lesbar",
+        "cause": "Der Server konnte eine Datei oder einen Ordner nicht lesen oder schreiben.",
+        "solution": "Prüfe, ob der Server den Ordner lesen und schreiben darf und ob die Platte in Ordnung ist."
+      }
+    },
+    {
+      "number": "E208",
+      "words": [
+        "starting"
+      ],
+      "en": {
+        "title": "Server is starting",
+        "cause": "The server is starting. After an update it first converts its data.",
+        "solution": "Wait a moment. It goes on by itself."
+      },
+      "de": {
+        "title": "Server startet",
+        "cause": "Der Server startet gerade. Nach einem Update stellt er erst seine Daten um.",
+        "solution": "Warte einen Moment. Es geht von allein weiter."
+      }
+    },
+    {
+      "number": "E209",
+      "words": [
+        "server_id_locked"
+      ],
+      "en": {
+        "title": "Server id is fixed",
+        "cause": "Devices have signed in already. With a new server id they would no longer know the server.",
+        "solution": "Keep the server id as it is."
+      },
+      "de": {
+        "title": "Server-ID steht fest",
+        "cause": "Es haben sich schon Geräte angemeldet. Mit einer neuen Server-ID würden sie den Server nicht mehr kennen.",
+        "solution": "Lass die Server-ID, wie sie ist."
+      }
+    },
+    {
+      "number": "E210",
+      "words": [
+        "invalid_request"
+      ],
+      "en": {
+        "title": "Input not valid",
+        "cause": "Something in the input is missing or not allowed.",
+        "solution": "Check the input and try again. If you entered nothing, update the app and the server."
+      },
+      "de": {
+        "title": "Eingabe passt nicht",
+        "cause": "Etwas in der Eingabe fehlt oder ist nicht erlaubt.",
+        "solution": "Prüfe die Eingabe und versuch es noch mal. Passiert es ohne eigene Eingabe, bring App und Server auf den neuesten Stand."
+      }
+    },
+    {
+      "number": "E211",
+      "words": [
+        "payload_too_large"
+      ],
+      "en": {
+        "title": "Too large",
+        "cause": "The file or input is larger than the server takes here.",
+        "solution": "Use a smaller file."
+      },
+      "de": {
+        "title": "Zu groß",
+        "cause": "Die Datei oder Eingabe ist größer, als der Server hier annimmt.",
+        "solution": "Nimm eine kleinere Datei."
+      }
+    },
+    {
+      "number": "E212",
+      "words": [
+        "unsupported_media_type"
+      ],
+      "en": {
+        "title": "Format not taken",
+        "cause": "The server does not take this format here.",
+        "solution": "Use another format. If it happens in an app, update it."
+      },
+      "de": {
+        "title": "Format nicht angenommen",
+        "cause": "Der Server nimmt dieses Format hier nicht an.",
+        "solution": "Nimm ein anderes Format. Passiert es in einer App, bring sie auf den neuesten Stand."
+      }
+    },
+    {
+      "number": "E213",
+      "words": [
+        "import_too_large"
+      ],
+      "en": {
+        "title": "Import too large",
+        "cause": "The uploaded backup is larger than allowed.",
+        "solution": "Put the data on the server itself and start the import from there."
+      },
+      "de": {
+        "title": "Import zu groß",
+        "cause": "Die hochgeladene Sicherung ist größer als erlaubt.",
+        "solution": "Leg die Daten direkt auf den Server und starte den Import von dort."
+      }
+    },
+    {
+      "number": "E214",
+      "words": [
+        "external_failed"
+      ],
+      "en": {
+        "title": "Service does not answer",
+        "cause": "A service on the internet or at home that the server needs does not answer properly.",
+        "solution": "Try again later. Check that the server can reach the internet."
+      },
+      "de": {
+        "title": "Dienst antwortet nicht",
+        "cause": "Ein Dienst im Internet oder zu Hause, den der Server dafür braucht, antwortet nicht richtig.",
+        "solution": "Versuch es später noch mal. Prüfe, ob der Server ins Internet kommt."
+      }
+    },
+    {
+      "number": "E301",
+      "words": [
+        "capabilities_unknown"
+      ],
+      "en": {
+        "title": "Device has to report again",
+        "cause": "The server was restarted and does not know yet what your device can play.",
+        "solution": "Start playback again. The app reports the device by itself."
+      },
+      "de": {
+        "title": "Gerät muss sich neu melden",
+        "cause": "Der Server wurde neu gestartet und weiß noch nicht, was dein Gerät abspielen kann.",
+        "solution": "Starte die Wiedergabe noch mal. Die App meldet das Gerät von allein neu."
+      }
+    },
+    {
+      "number": "E302",
+      "words": [
+        "transcoding_off"
+      ],
+      "en": {
+        "title": "Conversion is off",
+        "cause": "This video has to be converted for your browser, and that is turned off on this server.",
+        "solution": "An administrator can turn on conversion in the settings. The Swiftly Player app often plays it without."
+      },
+      "de": {
+        "title": "Umwandeln ist aus",
+        "cause": "Dieses Video müsste für deinen Browser umgewandelt werden, und das ist auf diesem Server ausgeschaltet.",
+        "solution": "Ein Admin kann das Umwandeln in den Einstellungen anschalten. Die App Swiftly Player spielt es oft auch so ab."
+      }
+    },
+    {
+      "number": "E303",
+      "words": [
+        "transcoding_not_allowed"
+      ],
+      "en": {
+        "title": "Your account may not convert",
+        "cause": "This video has to be converted for your browser, and your account may not do that.",
+        "solution": "Ask an administrator to allow it for you. The Swiftly Player app often plays it without."
+      },
+      "de": {
+        "title": "Dein Konto darf nicht umwandeln",
+        "cause": "Dieses Video müsste für deinen Browser umgewandelt werden, und dein Konto darf das nicht.",
+        "solution": "Ein Admin kann es bei deiner Person erlauben. Die App Swiftly Player spielt es oft auch so ab."
+      }
+    },
+    {
+      "number": "E304",
+      "words": [
+        "container_unsupported",
+        "video_codec_unsupported",
+        "audio_codec_unsupported",
+        "resolution_too_high",
+        "hdr_unsupported"
+      ],
+      "en": {
+        "title": "Your browser can not play the format",
+        "cause": "Your browser does not know the format of the picture, the sound or the file.",
+        "solution": "Play it in the Swiftly Player app or try another browser."
+      },
+      "de": {
+        "title": "Dein Browser kann das Format nicht",
+        "cause": "Dein Browser kennt das Format von Bild, Ton oder Datei nicht.",
+        "solution": "Spiel es in der App Swiftly Player ab oder nimm einen anderen Browser."
+      }
+    },
+    {
+      "number": "E401",
+      "words": [
+        "not_found"
+      ],
+      "en": {
+        "title": "Not found",
+        "cause": "It is no longer on the server, or your account may not see it.",
+        "solution": "Go back and reload the page. If something is missing that should be there, ask an administrator."
+      },
+      "de": {
+        "title": "Nicht gefunden",
+        "cause": "Das gibt es auf dem Server nicht mehr, oder dein Konto darf es nicht sehen.",
+        "solution": "Geh zurück und lade die Seite neu. Fehlt etwas, das da sein sollte, frag einen Admin."
+      }
+    },
+    {
+      "number": "E402",
+      "words": [
+        "cursor_expired"
+      ],
+      "en": {
+        "title": "Sync too old",
+        "cause": "The app was away for so long that it can not load just the changes.",
+        "solution": "Wait, the app loads everything again. If it does not, restart it."
+      },
+      "de": {
+        "title": "Abgleich zu alt",
+        "cause": "Die App war so lange nicht verbunden, dass sie nicht mehr nur das Neue laden kann.",
+        "solution": "Warte, die App lädt alles neu. Tut sie das nicht, starte sie neu."
+      }
+    },
+    {
+      "number": "E403",
+      "words": [
+        "metadata_off"
+      ],
+      "en": {
+        "title": "Title data is off",
+        "cause": "The server may not get details and pictures from the internet.",
+        "solution": "An administrator can turn on title data in the settings."
+      },
+      "de": {
+        "title": "Filmdaten sind aus",
+        "cause": "Der Server darf keine Angaben und Bilder aus dem Internet holen.",
+        "solution": "Ein Admin kann Filmdaten in den Einstellungen anschalten."
+      }
+    },
+    {
+      "number": "E404",
+      "words": [
+        "external_failed"
+      ],
+      "case": "tmdb.silent",
+      "en": {
+        "title": "TMDB does not answer",
+        "cause": "The title database TMDB is not set up or does not answer.",
+        "solution": "Try again later. An administrator can check TMDB in the settings."
+      },
+      "de": {
+        "title": "TMDB antwortet nicht",
+        "cause": "Die Titeldatenbank TMDB ist nicht eingerichtet oder antwortet nicht.",
+        "solution": "Versuch es später noch mal. Ein Admin kann TMDB in den Einstellungen prüfen."
+      }
+    },
+    {
+      "number": "E405",
+      "words": [
+        "scan_running"
+      ],
+      "en": {
+        "title": "Library is being read",
+        "cause": "While the server reads the library, missing titles can not be removed.",
+        "solution": "Wait until the scan is done."
+      },
+      "de": {
+        "title": "Mediathek wird eingelesen",
+        "cause": "Solange der Server die Mediathek einliest, lassen sich fehlende Titel nicht entfernen.",
+        "solution": "Warte, bis das Einlesen fertig ist."
+      }
+    },
+    {
+      "number": "E406",
+      "words": [
+        "missing_changed"
+      ],
+      "en": {
+        "title": "The list has changed",
+        "cause": "Other titles are missing since you opened the list. Nothing was removed.",
+        "solution": "Look at the list again and confirm it."
+      },
+      "de": {
+        "title": "Liste hat sich geändert",
+        "cause": "Seit du die Liste geöffnet hast, fehlen andere Titel. Es wurde nichts entfernt.",
+        "solution": "Sieh dir die Liste noch mal an und bestätige sie neu."
+      }
+    },
+    {
+      "number": "E407",
+      "words": [
+        "external_failed"
+      ],
+      "case": "opensubtitles.silent",
+      "en": {
+        "title": "OpenSubtitles does not answer",
+        "cause": "The subtitle service OpenSubtitles does not answer properly.",
+        "solution": "Try again later. Check the OpenSubtitles sign-in in the settings."
+      },
+      "de": {
+        "title": "OpenSubtitles antwortet nicht",
+        "cause": "Der Untertitel-Dienst OpenSubtitles antwortet nicht richtig.",
+        "solution": "Versuch es später noch mal. Prüfe die Anmeldung bei OpenSubtitles in den Einstellungen."
+      }
+    },
+    {
+      "number": "E430",
+      "words": [
+        "delete_locked"
+      ],
+      "en": {
+        "title": "Deleting not released yet",
+        "cause": "Deleting titles is turned off in this version of the server.",
+        "solution": "Delete the files in their folder yourself or wait for a newer version."
+      },
+      "de": {
+        "title": "Löschen noch nicht freigegeben",
+        "cause": "Titel löschen ist in dieser Version des Servers ausgeschaltet.",
+        "solution": "Lösch die Dateien selbst im Ordner oder warte auf eine neuere Version."
+      }
+    },
+    {
+      "number": "E431",
+      "words": [
+        "delete_elsewhere"
+      ],
+      "en": {
+        "title": "Requests are in Seerr",
+        "cause": "This server uses Seerr for requests, so titles are deleted there.",
+        "solution": "Delete the title in Seerr."
+      },
+      "de": {
+        "title": "Anfragen liegen in Seerr",
+        "cause": "Dieser Server nutzt Seerr für Anfragen. Gelöscht wird dann dort.",
+        "solution": "Lösch den Titel in Seerr."
+      }
+    },
+    {
+      "number": "E432",
+      "words": [
+        "delete_running"
+      ],
+      "en": {
+        "title": "Already being deleted",
+        "cause": "This title is being deleted right now.",
+        "solution": "Wait until it is done."
+      },
+      "de": {
+        "title": "Wird schon gelöscht",
+        "cause": "Dieser Titel wird gerade gelöscht.",
+        "solution": "Warte, bis es fertig ist."
+      }
+    },
+    {
+      "number": "E433",
+      "words": [
+        "delete_changed"
+      ],
+      "en": {
+        "title": "Preview is out of date",
+        "cause": "Something about the files changed since the preview. Nothing was deleted.",
+        "solution": "Look at the preview again and confirm it."
+      },
+      "de": {
+        "title": "Vorschau ist überholt",
+        "cause": "Seit der Vorschau hat sich an den Dateien etwas geändert. Es wurde nichts gelöscht.",
+        "solution": "Sieh dir die Vorschau noch mal an und bestätige sie neu."
+      }
+    },
+    {
+      "number": "E434",
+      "words": [
+        "list_missing"
+      ],
+      "en": {
+        "title": "App too old to delete",
+        "cause": "This app does not show yet which files go along.",
+        "solution": "Delete the title in the web interface or update the app."
+      },
+      "de": {
+        "title": "App zu alt zum Löschen",
+        "cause": "Diese App zeigt noch nicht, welche Dateien mitgelöscht werden.",
+        "solution": "Lösch den Titel in der Weboberfläche oder bring die App auf den neuesten Stand."
+      }
+    },
+    {
+      "number": "E435",
+      "words": [
+        "list_unconfirmed"
+      ],
+      "en": {
+        "title": "File not confirmed",
+        "cause": "A file in the list is not ticked yet.",
+        "solution": "Go through the list and tick every file."
+      },
+      "de": {
+        "title": "Datei nicht bestätigt",
+        "cause": "Eine Datei der Liste ist noch nicht angehakt.",
+        "solution": "Geh die Liste durch und hak jede Datei an."
+      }
+    },
+    {
+      "number": "E436",
+      "words": [
+        "list_changed"
+      ],
+      "en": {
+        "title": "The folder holds something else",
+        "cause": "The folder no longer holds what the list showed. Nothing was deleted.",
+        "solution": "Look at the list again."
+      },
+      "de": {
+        "title": "Im Ordner liegt etwas anderes",
+        "cause": "Im Ordner liegt nicht mehr das, was in der Liste stand. Es wurde nichts gelöscht.",
+        "solution": "Sieh dir die Liste noch mal an."
+      }
+    },
+    {
+      "number": "E437",
+      "words": [
+        "part_unknown"
+      ],
+      "en": {
+        "title": "Part not found",
+        "cause": "This title does not have the season or version you chose.",
+        "solution": "Reload the page and choose again."
+      },
+      "de": {
+        "title": "Teil nicht gefunden",
+        "cause": "Die gewählte Staffel oder Fassung gibt es bei diesem Titel nicht.",
+        "solution": "Lade die Seite neu und wähl noch mal aus."
+      }
+    },
+    {
+      "number": "E438",
+      "words": [
+        "title_empty"
+      ],
+      "en": {
+        "title": "Nothing left",
+        "cause": "There are no files left of this title.",
+        "solution": "There is nothing to do. If the library still shows it, scan it again."
+      },
+      "de": {
+        "title": "Nichts mehr da",
+        "cause": "Von diesem Titel sind keine Dateien mehr da.",
+        "solution": "Du musst nichts tun. Zeigt die Mediathek ihn noch, lies sie neu ein."
+      }
+    },
+    {
+      "number": "E439",
+      "words": [
+        "title_ids_clash"
+      ],
+      "en": {
+        "title": "Two titles share a number",
+        "cause": "Two different titles in the library are matched to the same entry.",
+        "solution": "Match both titles correctly, then try again."
+      },
+      "de": {
+        "title": "Zwei Titel mit einer Nummer",
+        "cause": "In der Mediathek sind zwei verschiedene Titel demselben Eintrag zugeordnet.",
+        "solution": "Ordne beide Titel richtig zu und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E440",
+      "words": [
+        "title_id_missing"
+      ],
+      "en": {
+        "title": "Title not matched",
+        "cause": "The library does not know which film or show this is.",
+        "solution": "Match the title, then try again."
+      },
+      "de": {
+        "title": "Titel nicht zugeordnet",
+        "cause": "Die Mediathek weiß nicht, welcher Film oder welche Serie das ist.",
+        "solution": "Ordne den Titel zu und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E441",
+      "words": [
+        "no_service"
+      ],
+      "en": {
+        "title": "No service connected",
+        "cause": "No Radarr or Sonarr is connected for these files.",
+        "solution": "Delete the files in their folder yourself or connect the service in the settings."
+      },
+      "de": {
+        "title": "Kein Dienst verbunden",
+        "cause": "Für diese Dateien ist kein Radarr oder Sonarr verbunden.",
+        "solution": "Lösch die Dateien selbst im Ordner oder verbinde den Dienst in den Einstellungen."
+      }
+    },
+    {
+      "number": "E442",
+      "words": [
+        "files_unknown"
+      ],
+      "en": {
+        "title": "Service does not know the files",
+        "cause": "Radarr or Sonarr does not list these files.",
+        "solution": "Delete the files in their folder yourself."
+      },
+      "de": {
+        "title": "Dienst kennt die Dateien nicht",
+        "cause": "Radarr oder Sonarr führt diese Dateien nicht.",
+        "solution": "Lösch die Dateien selbst im Ordner."
+      }
+    },
+    {
+      "number": "E443",
+      "words": [
+        "service_title_unclear"
+      ],
+      "en": {
+        "title": "Title not clear in the service",
+        "cause": "Radarr or Sonarr does not say clearly which title it is, so nothing is deleted.",
+        "solution": "Check in Radarr or Sonarr that the title is matched correctly."
+      },
+      "de": {
+        "title": "Titel im Dienst nicht eindeutig",
+        "cause": "Radarr oder Sonarr sagt nicht klar, welcher Titel gemeint ist. Deshalb wird nichts gelöscht.",
+        "solution": "Sieh in Radarr oder Sonarr nach, ob der Titel dort richtig zugeordnet ist."
+      }
+    },
+    {
+      "number": "E444",
+      "words": [
+        "service_files_unclear"
+      ],
+      "en": {
+        "title": "Files not clear in the service",
+        "cause": "Radarr or Sonarr does not say clearly which files belong to this title.",
+        "solution": "Rescan the title in Radarr or Sonarr, then try again."
+      },
+      "de": {
+        "title": "Dateien im Dienst nicht eindeutig",
+        "cause": "Radarr oder Sonarr sagt nicht klar, welche Dateien zu diesem Titel gehören.",
+        "solution": "Lies den Titel in Radarr oder Sonarr neu ein und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E445",
+      "words": [
+        "file_not_in_library"
+      ],
+      "en": {
+        "title": "File not in the library",
+        "cause": "Radarr or Sonarr lists a file the library does not know that way.",
+        "solution": "Scan the library again, then try again."
+      },
+      "de": {
+        "title": "Datei fehlt in der Mediathek",
+        "cause": "Radarr oder Sonarr führt eine Datei, die die Mediathek so nicht kennt.",
+        "solution": "Lies die Mediathek neu ein und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E446",
+      "words": [
+        "file_ambiguous"
+      ],
+      "en": {
+        "title": "File exists twice",
+        "cause": "A file is in the library more than once. It is not clear which one would be deleted.",
+        "solution": "Delete the file in its folder yourself."
+      },
+      "de": {
+        "title": "Datei doppelt vorhanden",
+        "cause": "Eine Datei liegt mehrmals in der Mediathek. Es ist nicht klar, welche gelöscht würde.",
+        "solution": "Lösch die Datei selbst im Ordner."
+      }
+    },
+    {
+      "number": "E447",
+      "words": [
+        "file_not_seen"
+      ],
+      "en": {
+        "title": "File not in sight",
+        "cause": "The server does not see a file right now. The disk may not be connected.",
+        "solution": "Check that the disk or network drive is running, then try again."
+      },
+      "de": {
+        "title": "Datei nicht zu sehen",
+        "cause": "Der Server sieht eine Datei gerade nicht. Vielleicht ist die Platte nicht verbunden.",
+        "solution": "Prüfe, ob die Platte oder das Netzlaufwerk läuft, und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E448",
+      "words": [
+        "file_changed"
+      ],
+      "en": {
+        "title": "File has changed",
+        "cause": "A file is no longer the way the library read it.",
+        "solution": "Scan the library again, then try again."
+      },
+      "de": {
+        "title": "Datei hat sich geändert",
+        "cause": "Eine Datei ist nicht mehr so, wie die Mediathek sie gelesen hat.",
+        "solution": "Lies die Mediathek neu ein und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E449",
+      "words": [
+        "hidden"
+      ],
+      "en": {
+        "title": "Part hidden from you",
+        "cause": "You may not see some of it. It stays.",
+        "solution": "Ask an administrator who may see everything."
+      },
+      "de": {
+        "title": "Teil nicht sichtbar für dich",
+        "cause": "Etwas davon darfst du nicht sehen. Es bleibt liegen.",
+        "solution": "Frag einen Admin, der alles sehen darf."
+      }
+    },
+    {
+      "number": "E450",
+      "words": [
+        "file_hidden"
+      ],
+      "en": {
+        "title": "File not shown in the library",
+        "cause": "The library does not show a file right now.",
+        "solution": "Scan the library again, then try again."
+      },
+      "de": {
+        "title": "Datei nicht in der Mediathek sichtbar",
+        "cause": "Die Mediathek zeigt eine Datei gerade nicht.",
+        "solution": "Lies die Mediathek neu ein und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E451",
+      "words": [
+        "file_season_differs"
+      ],
+      "en": {
+        "title": "Season does not match",
+        "cause": "The library and Sonarr count a file to different seasons.",
+        "solution": "Check the name and the match of the file, then scan the library again."
+      },
+      "de": {
+        "title": "Staffel passt nicht",
+        "cause": "Mediathek und Sonarr zählen eine Datei zu verschiedenen Staffeln.",
+        "solution": "Prüfe Namen und Zuordnung der Datei und lies die Mediathek neu ein."
+      }
+    },
+    {
+      "number": "E452",
+      "words": [
+        "file_place_unclear"
+      ],
+      "en": {
+        "title": "Different folder",
+        "cause": "Radarr or Sonarr uses another folder for a file than the server, so nothing is deleted.",
+        "solution": "Give the server and the service the same folder."
+      },
+      "de": {
+        "title": "Anderer Ordner",
+        "cause": "Radarr oder Sonarr nutzt für eine Datei einen anderen Ordner als der Server. Deshalb wird nichts gelöscht.",
+        "solution": "Gib dem Server und dem Dienst denselben Ordner."
+      }
+    },
+    {
+      "number": "E453",
+      "words": [
+        "file_came_in"
+      ],
+      "en": {
+        "title": "A new file came in",
+        "cause": "Radarr or Sonarr has just sorted in another file.",
+        "solution": "Scan the library again, then delete again."
+      },
+      "de": {
+        "title": "Neue Datei dazugekommen",
+        "cause": "Radarr oder Sonarr hat gerade noch eine Datei einsortiert.",
+        "solution": "Lies die Mediathek neu ein und lösch dann noch mal."
+      }
+    },
+    {
+      "number": "E454",
+      "words": [
+        "file_two_services"
+      ],
+      "en": {
+        "title": "Two services list the file",
+        "cause": "A file is listed in two connected services.",
+        "solution": "Remove it from one of the two services, then try again."
+      },
+      "de": {
+        "title": "Zwei Dienste führen die Datei",
+        "cause": "Eine Datei steht in zwei verbundenen Diensten.",
+        "solution": "Nimm sie aus einem der beiden Dienste heraus und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E455",
+      "words": [
+        "file_two_titles"
+      ],
+      "en": {
+        "title": "File belongs to two titles",
+        "cause": "A file in the library also belongs to something else.",
+        "solution": "Match the titles correctly or delete the file in its folder yourself."
+      },
+      "de": {
+        "title": "Datei gehört zu zwei Titeln",
+        "cause": "In der Mediathek gehört eine Datei auch zu etwas anderem.",
+        "solution": "Ordne die Titel richtig zu oder lösch die Datei selbst im Ordner."
+      }
+    },
+    {
+      "number": "E456",
+      "words": [
+        "file_beside_unsafe"
+      ],
+      "en": {
+        "title": "Other file in the folder",
+        "cause": "The folder holds a file that may not belong to this title and would be deleted too.",
+        "solution": "Move the file somewhere else, then try again."
+      },
+      "de": {
+        "title": "Fremde Datei im Ordner",
+        "cause": "Im Ordner liegt eine Datei, die nicht sicher zu diesem Titel gehört und mitgelöscht würde.",
+        "solution": "Leg die Datei woanders hin und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E457",
+      "words": [
+        "folder_unclear"
+      ],
+      "en": {
+        "title": "Folder can not be checked",
+        "cause": "The server can not see what is in the folder. More could be deleted than wanted.",
+        "solution": "Give the server the right to read the folder."
+      },
+      "de": {
+        "title": "Ordner lässt sich nicht prüfen",
+        "cause": "Der Server kann nicht sehen, was in dem Ordner liegt. Es könnte mehr gelöscht werden als gewollt.",
+        "solution": "Gib dem Server Leserechte für den Ordner."
+      }
+    },
+    {
+      "number": "E458",
+      "words": [
+        "file_link"
+      ],
+      "en": {
+        "title": "Only a link",
+        "cause": "The file is only a link to another file.",
+        "solution": "Delete the file where it really is."
+      },
+      "de": {
+        "title": "Nur eine Verknüpfung",
+        "cause": "Die Datei ist nur eine Verknüpfung auf eine andere Datei.",
+        "solution": "Lösch die Datei dort, wo sie wirklich liegt."
+      }
+    },
+    {
+      "number": "E459",
+      "words": [
+        "file_season_unknown"
+      ],
+      "en": {
+        "title": "Season unknown",
+        "cause": "The library does not know which season a file belongs to.",
+        "solution": "Check the name of the file, then scan the library again."
+      },
+      "de": {
+        "title": "Staffel unbekannt",
+        "cause": "Die Mediathek weiß nicht, zu welcher Staffel eine Datei gehört.",
+        "solution": "Prüfe den Namen der Datei und lies die Mediathek neu ein."
+      }
+    },
+    {
+      "number": "E460",
+      "words": [
+        "service_folders_unclear"
+      ],
+      "en": {
+        "title": "Folder not clear in the service",
+        "cause": "Radarr or Sonarr does not say whether the folder belongs to another title too.",
+        "solution": "Check the folder of the title in Radarr or Sonarr."
+      },
+      "de": {
+        "title": "Ordner im Dienst nicht eindeutig",
+        "cause": "Radarr oder Sonarr sagt nicht, ob der Ordner noch zu einem anderen Titel gehört.",
+        "solution": "Prüfe den Ordner des Titels in Radarr oder Sonarr."
+      }
+    },
+    {
+      "number": "E461",
+      "words": [
+        "folder_other_title"
+      ],
+      "en": {
+        "title": "Folder belongs to another title",
+        "cause": "Radarr or Sonarr lists the folder under another title.",
+        "solution": "Give every title its own folder in the service."
+      },
+      "de": {
+        "title": "Ordner gehört zu anderem Titel",
+        "cause": "Radarr oder Sonarr führt den Ordner unter einem anderen Titel.",
+        "solution": "Gib jedem Titel im Dienst seinen eigenen Ordner."
+      }
+    },
+    {
+      "number": "E462",
+      "words": [
+        "folder_read_only"
+      ],
+      "en": {
+        "title": "Folder is read-only",
+        "cause": "The server may not delete anything in this folder.",
+        "solution": "Give the server the right to write there or delete the file yourself."
+      },
+      "de": {
+        "title": "Löschen im Ordner nicht erlaubt",
+        "cause": "Der Server darf in diesem Ordner nichts löschen.",
+        "solution": "Gib dem Server Schreibrechte für den Ordner oder lösch die Datei selbst."
+      }
+    },
+    {
+      "number": "E463",
+      "words": [
+        "engine_refused"
+      ],
+      "en": {
+        "title": "File not deleted",
+        "cause": "The server could not delete a file.",
+        "solution": "Check the rights of the folder, then try again."
+      },
+      "de": {
+        "title": "Datei nicht gelöscht",
+        "cause": "Der Server konnte eine Datei nicht löschen.",
+        "solution": "Prüfe die Rechte des Ordners und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E464",
+      "words": [
+        "tied_blocked"
+      ],
+      "en": {
+        "title": "Nothing of it can be deleted",
+        "cause": "Everything you chose is in files that can not be deleted.",
+        "solution": "See in the preview what holds the files."
+      },
+      "de": {
+        "title": "Nichts davon ist löschbar",
+        "cause": "Alles Gewählte steckt in Dateien, die nicht gelöscht werden können.",
+        "solution": "Sieh in der Vorschau nach, was die Dateien festhält."
+      }
+    },
+    {
+      "number": "E465",
+      "words": [
+        "tied_alone"
+      ],
+      "en": {
+        "title": "File holds several seasons",
+        "cause": "What you chose is in files that hold other seasons too.",
+        "solution": "Choose those seasons as well."
+      },
+      "de": {
+        "title": "Datei enthält mehrere Staffeln",
+        "cause": "Das Gewählte steckt in Dateien, zu denen noch andere Staffeln gehören.",
+        "solution": "Wähl diese Staffeln mit aus."
+      }
+    },
+    {
+      "number": "E466",
+      "words": [
+        "download_shared"
+      ],
+      "en": {
+        "title": "Download brings more",
+        "cause": "A running download does not belong to this title only.",
+        "solution": "Wait until the download is done."
+      },
+      "de": {
+        "title": "Download bringt noch mehr",
+        "cause": "Ein laufender Download gehört nicht nur zu diesem Titel.",
+        "solution": "Warte, bis der Download fertig ist."
+      }
+    },
+    {
+      "number": "E467",
+      "words": [
+        "download_other_season"
+      ],
+      "en": {
+        "title": "Download brings other seasons",
+        "cause": "A running download holds other seasons too.",
+        "solution": "Choose those seasons as well or wait until the download is done."
+      },
+      "de": {
+        "title": "Download bringt andere Staffeln",
+        "cause": "Ein laufender Download enthält noch andere Staffeln.",
+        "solution": "Wähl diese Staffeln mit aus oder warte, bis der Download fertig ist."
+      }
+    },
+    {
+      "number": "E468",
+      "words": [
+        "other_season"
+      ],
+      "en": {
+        "title": "Another season in the file",
+        "cause": "A file holds another season too. It stays.",
+        "solution": "Delete all seasons of the file together."
+      },
+      "de": {
+        "title": "Andere Staffel in der Datei",
+        "cause": "In einer Datei steckt noch eine andere Staffel. Sie bleibt liegen.",
+        "solution": "Lösch alle Staffeln der Datei zusammen."
+      }
+    },
+    {
+      "number": "E469",
+      "words": [
+        "delete_unfinished"
+      ],
+      "en": {
+        "title": "Not everything deleted yet",
+        "cause": "Some of the files are gone, some are still there.",
+        "solution": "Try again."
+      },
+      "de": {
+        "title": "Noch nicht alles gelöscht",
+        "cause": "Ein Teil der Dateien ist weg, ein Teil liegt noch da.",
+        "solution": "Versuch es noch mal."
+      }
+    },
+    {
+      "number": "E470",
+      "words": [
+        "delete_stopped"
+      ],
+      "en": {
+        "title": "Delete stopped",
+        "cause": "Nothing was deleted yet, but Radarr or Sonarr no longer looks for the title.",
+        "solution": "Try again. To keep the title, turn the search in the service back on."
+      },
+      "de": {
+        "title": "Löschen abgebrochen",
+        "cause": "Es wurde noch nichts gelöscht, aber Radarr oder Sonarr sucht den Titel nicht mehr.",
+        "solution": "Versuch es noch mal. Willst du den Titel behalten, schalte die Suche im Dienst wieder an."
+      }
+    },
+    {
+      "number": "E471",
+      "words": [
+        "service_busy"
+      ],
+      "en": {
+        "title": "Service still working",
+        "cause": "A connected service is working on this title right now.",
+        "solution": "Wait a moment, then try again."
+      },
+      "de": {
+        "title": "Dienst arbeitet noch",
+        "cause": "Ein verbundener Dienst arbeitet gerade an diesem Titel.",
+        "solution": "Warte einen Moment und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E472",
+      "words": [
+        "service_refused"
+      ],
+      "en": {
+        "title": "Service does not delete",
+        "cause": "Radarr or Sonarr refused to delete.",
+        "solution": "Check there that the folder can be written to, then try again."
+      },
+      "de": {
+        "title": "Dienst löscht nicht",
+        "cause": "Radarr oder Sonarr hat das Löschen abgelehnt.",
+        "solution": "Prüfe dort, ob der Ordner beschreibbar ist, und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E473",
+      "words": [
+        "still_watched"
+      ],
+      "en": {
+        "title": "Search may still be on",
+        "cause": "Radarr or Sonarr did not confirm that it stopped looking for the title.",
+        "solution": "Turn off the search for the title in the service, then try again."
+      },
+      "de": {
+        "title": "Suche nicht sicher aus",
+        "cause": "Radarr oder Sonarr hat nicht bestätigt, dass es den Titel nicht mehr sucht.",
+        "solution": "Schalte die Suche nach dem Titel im Dienst selbst aus und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E474",
+      "words": [
+        "download_stuck"
+      ],
+      "en": {
+        "title": "Download goes on",
+        "cause": "Radarr or Sonarr did not stop the download.",
+        "solution": "Stop the download in the service, then try again."
+      },
+      "de": {
+        "title": "Download läuft weiter",
+        "cause": "Radarr oder Sonarr hat den Download nicht abgebrochen.",
+        "solution": "Brich den Download im Dienst selbst ab und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E475",
+      "words": [
+        "file_still_there"
+      ],
+      "en": {
+        "title": "File is still there",
+        "cause": "Radarr or Sonarr says the file is deleted, but it is still there.",
+        "solution": "Check the recycle bin and the folders of the service, or delete the file yourself."
+      },
+      "de": {
+        "title": "Datei liegt noch da",
+        "cause": "Radarr oder Sonarr meldet die Datei als gelöscht, sie ist aber noch da.",
+        "solution": "Sieh im Papierkorb und in den Ordnern des Dienstes nach. Lösch die Datei sonst selbst."
+      }
+    },
+    {
+      "number": "E476",
+      "words": [
+        "requests_left"
+      ],
+      "en": {
+        "title": "Requests still there",
+        "cause": "The files are gone, the requests for the title are not.",
+        "solution": "Delete the requests in the list of requests."
+      },
+      "de": {
+        "title": "Anfragen noch da",
+        "cause": "Die Dateien sind weg, die Anfragen zu dem Titel noch nicht.",
+        "solution": "Lösch die Anfragen in der Liste der Anfragen."
+      }
+    },
+    {
+      "number": "E477",
+      "words": [
+        "version_left"
+      ],
+      "en": {
+        "title": "A version is still there",
+        "cause": "The delete went through, but a file of the title is still there.",
+        "solution": "Scan the library again, then delete the file."
+      },
+      "de": {
+        "title": "Eine Fassung liegt noch da",
+        "cause": "Gelöscht wurde, aber eine Datei des Titels ist noch da.",
+        "solution": "Lies die Mediathek neu ein und lösch die Datei dann."
+      }
+    },
+    {
+      "number": "E478",
+      "words": [
+        "library_left"
+      ],
+      "en": {
+        "title": "Library still shows it",
+        "cause": "The files are gone, but the library still shows the title.",
+        "solution": "Scan the library again."
+      },
+      "de": {
+        "title": "Mediathek zeigt ihn noch",
+        "cause": "Die Dateien sind weg, die Mediathek zeigt den Titel noch.",
+        "solution": "Lies die Mediathek neu ein."
+      }
+    },
+    {
+      "number": "E501",
+      "words": [
+        "external_failed",
+        "invalid_request",
+        "service_silent",
+        "service_gone"
+      ],
+      "case": "radarr.silent",
+      "en": {
+        "title": "Radarr does not answer",
+        "cause": "The server can not reach Radarr. The service is off or the address is wrong.",
+        "solution": "Check that Radarr is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "Radarr antwortet nicht",
+        "cause": "Der Server erreicht Radarr nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob Radarr läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E502",
+      "words": [
+        "invalid_request",
+        "service_key"
+      ],
+      "case": "radarr.key",
+      "en": {
+        "title": "Wrong key for Radarr",
+        "cause": "Radarr refuses the API key.",
+        "solution": "Copy the API key from the settings of Radarr again and enter it."
+      },
+      "de": {
+        "title": "Schlüssel für Radarr falsch",
+        "cause": "Radarr lehnt den API-Schlüssel ab.",
+        "solution": "Kopier den API-Schlüssel aus den Einstellungen von Radarr neu und trag ihn ein."
+      }
+    },
+    {
+      "number": "E503",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "radarr.address",
+      "en": {
+        "title": "Address is not Radarr",
+        "cause": "Something other than Radarr answers at the address.",
+        "solution": "Check the address, port and subfolder of Radarr in the settings."
+      },
+      "de": {
+        "title": "Adresse gehört nicht zu Radarr",
+        "cause": "Unter der Adresse antwortet etwas anderes als Radarr.",
+        "solution": "Prüfe Adresse, Port und Unterordner von Radarr in den Einstellungen."
+      }
+    },
+    {
+      "number": "E504",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "radarr.redirect",
+      "en": {
+        "title": "Address of Radarr redirects",
+        "cause": "The address sends the server to another one. It does not follow redirects.",
+        "solution": "Enter the target address of Radarr itself."
+      },
+      "de": {
+        "title": "Adresse von Radarr leitet weiter",
+        "cause": "Die Adresse schickt den Server zu einer anderen Adresse. Weiterleitungen folgt er nicht.",
+        "solution": "Trag die Zieladresse von Radarr direkt ein."
+      }
+    },
+    {
+      "number": "E505",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "radarr.error",
+      "en": {
+        "title": "Radarr reports an error",
+        "cause": "Radarr can be reached but answers with an error.",
+        "solution": "Look at the log of Radarr, then try again."
+      },
+      "de": {
+        "title": "Radarr meldet einen Fehler",
+        "cause": "Radarr ist erreichbar, antwortet aber mit einem Fehler.",
+        "solution": "Sieh in das Protokoll von Radarr und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E506",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "radarr.folder",
+      "en": {
+        "title": "Folder missing in Radarr",
+        "cause": "The chosen folder is not a root folder in Radarr.",
+        "solution": "Choose another folder or add it as a root folder in Radarr."
+      },
+      "de": {
+        "title": "Ordner fehlt in Radarr",
+        "cause": "Den gewählten Ordner gibt es in Radarr nicht als Stammordner.",
+        "solution": "Wähl einen anderen Ordner oder leg ihn in Radarr als Stammordner an."
+      }
+    },
+    {
+      "number": "E511",
+      "words": [
+        "external_failed",
+        "invalid_request",
+        "service_silent",
+        "service_gone"
+      ],
+      "case": "sonarr.silent",
+      "en": {
+        "title": "Sonarr does not answer",
+        "cause": "The server can not reach Sonarr. The service is off or the address is wrong.",
+        "solution": "Check that Sonarr is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "Sonarr antwortet nicht",
+        "cause": "Der Server erreicht Sonarr nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob Sonarr läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E512",
+      "words": [
+        "invalid_request",
+        "service_key"
+      ],
+      "case": "sonarr.key",
+      "en": {
+        "title": "Wrong key for Sonarr",
+        "cause": "Sonarr refuses the API key.",
+        "solution": "Copy the API key from the settings of Sonarr again and enter it."
+      },
+      "de": {
+        "title": "Schlüssel für Sonarr falsch",
+        "cause": "Sonarr lehnt den API-Schlüssel ab.",
+        "solution": "Kopier den API-Schlüssel aus den Einstellungen von Sonarr neu und trag ihn ein."
+      }
+    },
+    {
+      "number": "E513",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sonarr.address",
+      "en": {
+        "title": "Address is not Sonarr",
+        "cause": "Something other than Sonarr answers at the address.",
+        "solution": "Check the address, port and subfolder of Sonarr in the settings."
+      },
+      "de": {
+        "title": "Adresse gehört nicht zu Sonarr",
+        "cause": "Unter der Adresse antwortet etwas anderes als Sonarr.",
+        "solution": "Prüfe Adresse, Port und Unterordner von Sonarr in den Einstellungen."
+      }
+    },
+    {
+      "number": "E514",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sonarr.redirect",
+      "en": {
+        "title": "Address of Sonarr redirects",
+        "cause": "The address sends the server to another one. It does not follow redirects.",
+        "solution": "Enter the target address of Sonarr itself."
+      },
+      "de": {
+        "title": "Adresse von Sonarr leitet weiter",
+        "cause": "Die Adresse schickt den Server zu einer anderen Adresse. Weiterleitungen folgt er nicht.",
+        "solution": "Trag die Zieladresse von Sonarr direkt ein."
+      }
+    },
+    {
+      "number": "E515",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sonarr.error",
+      "en": {
+        "title": "Sonarr reports an error",
+        "cause": "Sonarr can be reached but answers with an error.",
+        "solution": "Look at the log of Sonarr, then try again."
+      },
+      "de": {
+        "title": "Sonarr meldet einen Fehler",
+        "cause": "Sonarr ist erreichbar, antwortet aber mit einem Fehler.",
+        "solution": "Sieh in das Protokoll von Sonarr und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E516",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sonarr.folder",
+      "en": {
+        "title": "Folder missing in Sonarr",
+        "cause": "The chosen folder is not a root folder in Sonarr.",
+        "solution": "Choose another folder or add it as a root folder in Sonarr."
+      },
+      "de": {
+        "title": "Ordner fehlt in Sonarr",
+        "cause": "Den gewählten Ordner gibt es in Sonarr nicht als Stammordner.",
+        "solution": "Wähl einen anderen Ordner oder leg ihn in Sonarr als Stammordner an."
+      }
+    },
+    {
+      "number": "E521",
+      "words": [
+        "external_failed"
+      ],
+      "case": "seerr.silent",
+      "en": {
+        "title": "Seerr does not answer",
+        "cause": "The server can not reach Seerr. The service is off or the address is wrong.",
+        "solution": "Check that Seerr is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "Seerr antwortet nicht",
+        "cause": "Der Server erreicht Seerr nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob Seerr läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E531",
+      "words": [
+        "request_quota_exceeded"
+      ],
+      "en": {
+        "title": "Request limit reached",
+        "cause": "You made as many requests as your account may make right now.",
+        "solution": "Wait until you can request again or ask an administrator for a higher limit."
+      },
+      "de": {
+        "title": "Limit für Anfragen erreicht",
+        "cause": "Du hast so viele Anfragen gestellt, wie dein Konto gerade darf.",
+        "solution": "Warte, bis wieder Anfragen frei sind, oder frag einen Admin nach einem höheren Limit."
+      }
+    },
+    {
+      "number": "E532",
+      "words": [
+        "request_blocked"
+      ],
+      "en": {
+        "title": "Title blocked",
+        "cause": "An administrator blocked this title for requests.",
+        "solution": "Ask an administrator if you still want it."
+      },
+      "de": {
+        "title": "Titel gesperrt",
+        "cause": "Ein Admin hat diesen Titel für Anfragen gesperrt.",
+        "solution": "Frag einen Admin, wenn du ihn trotzdem möchtest."
+      }
+    },
+    {
+      "number": "E533",
+      "words": [
+        "conflict"
+      ],
+      "en": {
+        "title": "Request can no longer be changed",
+        "cause": "The request was approved, declined or done already.",
+        "solution": "Reload the list. A new request is only possible once the old one is gone."
+      },
+      "de": {
+        "title": "Anfrage nicht mehr änderbar",
+        "cause": "Die Anfrage wurde schon freigegeben, abgelehnt oder erledigt.",
+        "solution": "Lade die Liste neu. Eine neue Anfrage geht nur, wenn die alte weg ist."
+      }
+    },
+    {
+      "number": "E534",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "already_requested",
+      "en": {
+        "title": "Already requested",
+        "cause": "Somebody else asked for this just now or earlier.",
+        "solution": "You do not have to do anything. Reload the page to see where it stands."
+      },
+      "de": {
+        "title": "Schon angefragt",
+        "cause": "Jemand anderes hat das gerade eben oder früher angefragt.",
+        "solution": "Du musst nichts tun. Lade die Seite neu, dann siehst du den Stand."
+      }
+    },
+    {
+      "number": "E601",
+      "words": [
+        "external_failed",
+        "invalid_request"
+      ],
+      "case": "lidarr.silent",
+      "en": {
+        "title": "Lidarr does not answer",
+        "cause": "The server can not reach Lidarr. The service is off or the address is wrong.",
+        "solution": "Check that Lidarr is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "Lidarr antwortet nicht",
+        "cause": "Der Server erreicht Lidarr nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob Lidarr läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E602",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "lidarr.key",
+      "en": {
+        "title": "Wrong key for Lidarr",
+        "cause": "Lidarr refuses the API key.",
+        "solution": "Copy the API key from the settings of Lidarr again and enter it."
+      },
+      "de": {
+        "title": "Schlüssel für Lidarr falsch",
+        "cause": "Lidarr lehnt den API-Schlüssel ab.",
+        "solution": "Kopier den API-Schlüssel aus den Einstellungen von Lidarr neu und trag ihn ein."
+      }
+    },
+    {
+      "number": "E603",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "lidarr.address",
+      "en": {
+        "title": "Address is not Lidarr",
+        "cause": "Something other than Lidarr answers at the address.",
+        "solution": "Check the address, port and subfolder of Lidarr in the settings."
+      },
+      "de": {
+        "title": "Adresse gehört nicht zu Lidarr",
+        "cause": "Unter der Adresse antwortet etwas anderes als Lidarr.",
+        "solution": "Prüfe Adresse, Port und Unterordner von Lidarr in den Einstellungen."
+      }
+    },
+    {
+      "number": "E604",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "lidarr.redirect",
+      "en": {
+        "title": "Address of Lidarr redirects",
+        "cause": "The address sends the server to another one. It does not follow redirects.",
+        "solution": "Enter the target address of Lidarr itself."
+      },
+      "de": {
+        "title": "Adresse von Lidarr leitet weiter",
+        "cause": "Die Adresse schickt den Server zu einer anderen Adresse. Weiterleitungen folgt er nicht.",
+        "solution": "Trag die Zieladresse von Lidarr direkt ein."
+      }
+    },
+    {
+      "number": "E605",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "lidarr.error",
+      "en": {
+        "title": "Lidarr reports an error",
+        "cause": "Lidarr can be reached but answers with an error.",
+        "solution": "Look at the log of Lidarr, then try again."
+      },
+      "de": {
+        "title": "Lidarr meldet einen Fehler",
+        "cause": "Lidarr ist erreichbar, antwortet aber mit einem Fehler.",
+        "solution": "Sieh in das Protokoll von Lidarr und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E606",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "lidarr.busy",
+      "en": {
+        "title": "Lidarr is busy",
+        "cause": "Lidarr answers, but is still working on an artist it has just got.",
+        "solution": "You do not have to do anything. The server tries again by itself."
+      },
+      "de": {
+        "title": "Lidarr ist beschäftigt",
+        "cause": "Lidarr antwortet, arbeitet aber noch an einem Künstler, den es gerade erst bekommen hat.",
+        "solution": "Du musst nichts tun. Der Server versucht es von selbst noch mal."
+      }
+    },
+    {
+      "number": "E611",
+      "words": [
+        "external_failed",
+        "invalid_request"
+      ],
+      "case": "slskd.silent",
+      "page": false,
+      "en": {
+        "title": "slskd does not answer",
+        "cause": "The server can not reach slskd. The service is off or the address is wrong.",
+        "solution": "Check that slskd is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "slskd antwortet nicht",
+        "cause": "Der Server erreicht slskd nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob slskd läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E612",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "slskd.key",
+      "page": false,
+      "en": {
+        "title": "Wrong key for slskd",
+        "cause": "slskd refuses the API key.",
+        "solution": "Copy the API key from the settings of slskd again and enter it."
+      },
+      "de": {
+        "title": "Schlüssel für slskd falsch",
+        "cause": "slskd lehnt den API-Schlüssel ab.",
+        "solution": "Kopier den API-Schlüssel aus den Einstellungen von slskd neu und trag ihn ein."
+      }
+    },
+    {
+      "number": "E613",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "slskd.address",
+      "page": false,
+      "en": {
+        "title": "Address is not slskd",
+        "cause": "Something other than slskd answers at the address.",
+        "solution": "Check the address, port and subfolder of slskd in the settings."
+      },
+      "de": {
+        "title": "Adresse gehört nicht zu slskd",
+        "cause": "Unter der Adresse antwortet etwas anderes als slskd.",
+        "solution": "Prüfe Adresse, Port und Unterordner von slskd in den Einstellungen."
+      }
+    },
+    {
+      "number": "E614",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "slskd.redirect",
+      "page": false,
+      "en": {
+        "title": "Address of slskd redirects",
+        "cause": "The address sends the server to another one. It does not follow redirects.",
+        "solution": "Enter the target address of slskd itself."
+      },
+      "de": {
+        "title": "Adresse von slskd leitet weiter",
+        "cause": "Die Adresse schickt den Server zu einer anderen Adresse. Weiterleitungen folgt er nicht.",
+        "solution": "Trag die Zieladresse von slskd direkt ein."
+      }
+    },
+    {
+      "number": "E615",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "slskd.error",
+      "page": false,
+      "en": {
+        "title": "slskd reports an error",
+        "cause": "slskd can be reached but answers with an error.",
+        "solution": "Look at the log of slskd, then try again."
+      },
+      "de": {
+        "title": "slskd meldet einen Fehler",
+        "cause": "slskd ist erreichbar, antwortet aber mit einem Fehler.",
+        "solution": "Sieh in das Protokoll von slskd und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E621",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "prowlarr.silent",
+      "page": false,
+      "en": {
+        "title": "Prowlarr does not answer",
+        "cause": "The server can not reach Prowlarr. The service is off or the address is wrong.",
+        "solution": "Check that Prowlarr is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "Prowlarr antwortet nicht",
+        "cause": "Der Server erreicht Prowlarr nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob Prowlarr läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E622",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "prowlarr.key",
+      "page": false,
+      "en": {
+        "title": "Wrong key for Prowlarr",
+        "cause": "Prowlarr refuses the API key.",
+        "solution": "Copy the API key from the settings of Prowlarr again and enter it."
+      },
+      "de": {
+        "title": "Schlüssel für Prowlarr falsch",
+        "cause": "Prowlarr lehnt den API-Schlüssel ab.",
+        "solution": "Kopier den API-Schlüssel aus den Einstellungen von Prowlarr neu und trag ihn ein."
+      }
+    },
+    {
+      "number": "E623",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "prowlarr.address",
+      "page": false,
+      "en": {
+        "title": "Address is not Prowlarr",
+        "cause": "Something other than Prowlarr answers at the address.",
+        "solution": "Check the address, port and subfolder of Prowlarr in the settings."
+      },
+      "de": {
+        "title": "Adresse gehört nicht zu Prowlarr",
+        "cause": "Unter der Adresse antwortet etwas anderes als Prowlarr.",
+        "solution": "Prüfe Adresse, Port und Unterordner von Prowlarr in den Einstellungen."
+      }
+    },
+    {
+      "number": "E624",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "prowlarr.redirect",
+      "page": false,
+      "en": {
+        "title": "Address of Prowlarr redirects",
+        "cause": "The address sends the server to another one. It does not follow redirects.",
+        "solution": "Enter the target address of Prowlarr itself."
+      },
+      "de": {
+        "title": "Adresse von Prowlarr leitet weiter",
+        "cause": "Die Adresse schickt den Server zu einer anderen Adresse. Weiterleitungen folgt er nicht.",
+        "solution": "Trag die Zieladresse von Prowlarr direkt ein."
+      }
+    },
+    {
+      "number": "E625",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "prowlarr.error",
+      "page": false,
+      "en": {
+        "title": "Prowlarr reports an error",
+        "cause": "Prowlarr can be reached but answers with an error.",
+        "solution": "Look at the log of Prowlarr, then try again."
+      },
+      "de": {
+        "title": "Prowlarr meldet einen Fehler",
+        "cause": "Prowlarr ist erreichbar, antwortet aber mit einem Fehler.",
+        "solution": "Sieh in das Protokoll von Prowlarr und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E631",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sabnzbd.silent",
+      "page": false,
+      "en": {
+        "title": "SABnzbd does not answer",
+        "cause": "The server can not reach SABnzbd. The service is off or the address is wrong.",
+        "solution": "Check that SABnzbd is running, then check the address and port in the settings."
+      },
+      "de": {
+        "title": "SABnzbd antwortet nicht",
+        "cause": "Der Server erreicht SABnzbd nicht. Der Dienst ist aus oder die Adresse stimmt nicht.",
+        "solution": "Prüfe, ob SABnzbd läuft, und prüfe Adresse und Port in den Einstellungen."
+      }
+    },
+    {
+      "number": "E632",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sabnzbd.key",
+      "page": false,
+      "en": {
+        "title": "Wrong key for SABnzbd",
+        "cause": "SABnzbd refuses the API key.",
+        "solution": "Copy the API key from the settings of SABnzbd again and enter it."
+      },
+      "de": {
+        "title": "Schlüssel für SABnzbd falsch",
+        "cause": "SABnzbd lehnt den API-Schlüssel ab.",
+        "solution": "Kopier den API-Schlüssel aus den Einstellungen von SABnzbd neu und trag ihn ein."
+      }
+    },
+    {
+      "number": "E633",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sabnzbd.address",
+      "page": false,
+      "en": {
+        "title": "Address is not SABnzbd",
+        "cause": "Something other than SABnzbd answers at the address.",
+        "solution": "Check the address, port and subfolder of SABnzbd in the settings."
+      },
+      "de": {
+        "title": "Adresse gehört nicht zu SABnzbd",
+        "cause": "Unter der Adresse antwortet etwas anderes als SABnzbd.",
+        "solution": "Prüfe Adresse, Port und Unterordner von SABnzbd in den Einstellungen."
+      }
+    },
+    {
+      "number": "E634",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sabnzbd.redirect",
+      "page": false,
+      "en": {
+        "title": "Address of SABnzbd redirects",
+        "cause": "The address sends the server to another one. It does not follow redirects.",
+        "solution": "Enter the target address of SABnzbd itself."
+      },
+      "de": {
+        "title": "Adresse von SABnzbd leitet weiter",
+        "cause": "Die Adresse schickt den Server zu einer anderen Adresse. Weiterleitungen folgt er nicht.",
+        "solution": "Trag die Zieladresse von SABnzbd direkt ein."
+      }
+    },
+    {
+      "number": "E635",
+      "words": [
+        "invalid_request"
+      ],
+      "case": "sabnzbd.error",
+      "page": false,
+      "en": {
+        "title": "SABnzbd reports an error",
+        "cause": "SABnzbd can be reached but answers with an error.",
+        "solution": "Look at the log of SABnzbd, then try again."
+      },
+      "de": {
+        "title": "SABnzbd meldet einen Fehler",
+        "cause": "SABnzbd ist erreichbar, antwortet aber mit einem Fehler.",
+        "solution": "Sieh in das Protokoll von SABnzbd und versuch es noch mal."
+      }
+    },
+    {
+      "number": "E641",
+      "words": [
+        "external_failed"
+      ],
+      "case": "musicbrainz.silent",
+      "en": {
+        "title": "MusicBrainz does not answer",
+        "cause": "The music database MusicBrainz does not answer or is turned off.",
+        "solution": "Try again later. An administrator can check MusicBrainz in the settings."
+      },
+      "de": {
+        "title": "MusicBrainz antwortet nicht",
+        "cause": "Die Musikdatenbank MusicBrainz antwortet nicht oder ist ausgeschaltet.",
+        "solution": "Versuch es später noch mal. Ein Admin kann MusicBrainz in den Einstellungen prüfen."
+      }
+    },
+    {
+      "number": "E642",
+      "words": [
+        "music_not_set_up"
+      ],
+      "en": {
+        "title": "Music requests not set up",
+        "cause": "No service that gets music is connected on this server.",
+        "solution": "An administrator can connect Lidarr in the settings."
+      },
+      "de": {
+        "title": "Musik-Anfragen nicht eingerichtet",
+        "cause": "Auf diesem Server ist kein Dienst verbunden, der Musik besorgt.",
+        "solution": "Ein Admin kann Lidarr in den Einstellungen verbinden."
+      }
+    },
+    {
+      "number": "E643",
+      "words": [
+        "music_folder_read_only"
+      ],
+      "en": {
+        "title": "Music folder is read-only",
+        "cause": "The server may not put anything in the music folder.",
+        "solution": "Give the server the right to write to the music folder."
+      },
+      "de": {
+        "title": "Musikordner schreibgeschützt",
+        "cause": "Der Server darf im Musikordner nichts ablegen.",
+        "solution": "Gib dem Server Schreibrechte für den Musikordner."
+      }
+    },
+    {
+      "number": "E701",
+      "words": [
+        "tuner_busy"
+      ],
+      "en": {
+        "title": "All tuners in use",
+        "cause": "The receiver has no tuner left. Each one is in use already.",
+        "solution": "Wait until someone stops watching."
+      },
+      "de": {
+        "title": "Alle Tuner belegt",
+        "cause": "Der Empfänger hat keinen Tuner mehr frei. Jeder läuft schon für jemand anderen.",
+        "solution": "Warte, bis jemand aufhört zu schauen."
+      }
+    },
+    {
+      "number": "E702",
+      "words": [
+        "live_format_unsupported"
+      ],
+      "en": {
+        "title": "Channel can not play here",
+        "cause": "The channel comes in a picture format this player can not show, and conversion is off.",
+        "solution": "Open the channel in Swiftly Player or have an administrator turn on conversion."
+      },
+      "de": {
+        "title": "Sender hier nicht abspielbar",
+        "cause": "Der Sender kommt in einem Bildformat, das dieser Player nicht kann, und Umwandeln ist aus.",
+        "solution": "Öffne den Sender in Swiftly Player oder lass einen Admin das Umwandeln anschalten."
+      }
+    },
+    {
+      "number": "E703",
+      "words": [
+        "external_failed"
+      ],
+      "case": "tuner.silent",
+      "en": {
+        "title": "Channel does not answer",
+        "cause": "The receiver or the address of the channel does not answer.",
+        "solution": "Try another channel. If none works, check the receiver or the channel list."
+      },
+      "de": {
+        "title": "Sender antwortet nicht",
+        "cause": "Der Empfänger oder die Adresse des Senders antwortet nicht.",
+        "solution": "Versuch einen anderen Sender. Geht keiner, prüfe den Empfänger oder die Senderliste."
+      }
+    },
+    {
+      "number": "E801",
+      "words": [
+        "forbidden"
+      ],
+      "case": "home_unsure",
+      "en": {
+        "title": "Not sure you are at home",
+        "cause": "The server can not tell for sure that you are at home. Without a password you can sign in only there.",
+        "solution": "Sign in with your password. If you have none, ask an administrator to set one."
+      },
+      "de": {
+        "title": "Zuhause nicht sicher erkannt",
+        "cause": "Der Server kann nicht sicher erkennen, dass du zu Hause bist. Ohne Passwort geht die Anmeldung aber nur dort.",
+        "solution": "Melde dich mit deinem Passwort an. Hast du keins, kann ein Admin eins setzen."
+      }
+    }
+  ]
+}

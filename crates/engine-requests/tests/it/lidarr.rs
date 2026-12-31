@@ -2386,7 +2386,7 @@ async fn music_brainz_stands_in_when_lidarr_does_not_answer_or_is_not_there() {
 /// (id, MusicBrainz id, watched)
 type Rows = Vec<(i64, String, bool)>;
 
-/// What Lidarr 3.1.6 did in the lab (`scripts/lab/lidarr-only.py`, 30.12.): `monitor: none` switches a new artist off
+/// What Lidarr 3.1.6 did in the lab (`scripts/lab/lidarr-only.py`): `monitor: none` switches a new artist off
 /// at once; the refresh and then the folder scan follow, and only that scan applies the `addOptions` to the albums.
 #[derive(Default)]
 struct House {
