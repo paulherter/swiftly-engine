@@ -1022,3 +1022,108 @@ fn a_library_without_a_language_follows_the_old_server() {
         ]
     );
 }
+
+// ---- A second scan that finds nothing new ----
+
+/// "Musik" and "Serien" are read; now both are scanned once more. Nothing in "Musik" changed, so its
+/// scan stays at 0 of 0 until the episodes of "Serien" are probed, which takes hours.
+fn scanned_again(store: &Store, host: &Host) -> (SrcDb, Id) {
+    let mut src = source(vec![
+        old(900, "Musik", LibraryKind::Music, &[&host.text("Musik")]),
+        old(901, "Serien", LibraryKind::Shows, &[&host.text("Serien")]),
+    ]);
+    src.items = vec![film_of(1, 901, &host.text("Serien/A/A.mkv"), "A")];
+    src.users = vec![person(1, "kid", &[901]), aged(2, "lea", 12)];
+    host.file("Serien/A/A.mkv");
+    go(store, &src, host);
+    let all = libs(store);
+    let by = |name: &str| all.iter().find(|l| l.name == name).unwrap();
+    let music = by("Musik");
+    there(store, music, ItemKind::Track, &["B/One.mp3", "B/Two.mp3"]);
+    scanned(store, by("Serien"), &[("A", "A")]);
+    read_through(store);
+    sql(store, "UPDATE dir SET fingerprint = 7");
+    sql(store, "UPDATE file SET probe_tier = 2 WHERE kind = 'audio'");
+    let state = |id: Id, s: ScanState| LibraryRepo::set_state(store, id, &s).unwrap();
+    state(by("Serien").id, ScanState::Probing { done: 1, total: 9 });
+    state(music.id, ScanState::Parsing { done: 0, total: 0 });
+    (src, music.id)
+}
+
+fn sql(store: &Store, text: &'static str) {
+    let run = store.db().write_blocking(move |tx| {
+        tx.conn().execute(text, []).unwrap();
+        Ok(())
+    });
+    run.unwrap();
+}
+
+#[test]
+fn a_second_scan_without_anything_new_holds_nobody_up() {
+    for dry_run in [true, false] {
+        let host = Host::new(&["Musik", "Serien"]);
+        let store = Store::new();
+        let (src, _) = scanned_again(&store, &host);
+        assert!(!waits_for_scan(&store).unwrap());
+        // The rights see it the same way, in the preview too.
+        let mut src = src;
+        src.users[0] = person(1, "kid", &[900, 901]);
+        let o = Options { dry_run, ..opts() };
+        let r = run_source(&store, &Ready(src), &o, None).unwrap();
+        assert!(!said(&r, "kid").contains(&"not_read"), "{r:?}");
+    }
+}
+
+/// 0 of 0 says nothing by itself: whatever may still bring titles or their tags is waited for.
+#[test]
+fn nothing_to_parse_is_no_proof_that_a_library_is_read() {
+    for (why, text) in [
+        // A first scan that has found nothing so far.
+        ("first", "UPDATE library SET last_scan_at = NULL"),
+        // A folder that was added, or was not there, is not noted yet.
+        ("folder", "DELETE FROM dir WHERE path LIKE '%/Musik'"),
+        (
+            "gone",
+            "UPDATE dir SET missing_since = 5 WHERE path LIKE '%/Musik'",
+        ),
+        (
+            "shut",
+            "UPDATE dir SET unreadable_since = 5 WHERE path LIKE '%/Musik'",
+        ),
+        // Folders that have to be read again: another kind, other naming rules, a failed title.
+        (
+            "again",
+            "UPDATE dir SET fingerprint = 0 WHERE path LIKE '%/Musik/B'",
+        ),
+        // Songs whose tags nobody could read yet: playlists and favourites would miss them.
+        (
+            "tags",
+            "UPDATE file SET probe_tier = 0 WHERE name = 'Two.mp3'",
+        ),
+    ] {
+        let host = Host::new(&["Musik", "Serien"]);
+        let store = Store::new();
+        let (src, music) = scanned_again(&store, &host);
+        sql(&store, text);
+        assert!(waits_for_scan(&store).unwrap(), "{why}");
+        let mut src = src;
+        src.users[0] = person(1, "kid", &[900, 901]);
+        run_source(&store, &Ready(src), &opts(), None).unwrap();
+        assert!(!policy(&store, "kid").can_see_library(music), "{why}");
+    }
+}
+
+/// While the songs are read for their tags the scan still walks: also in a library that was read before.
+#[test]
+fn songs_that_are_being_read_are_waited_for() {
+    let host = Host::new(&["Musik", "Serien"]);
+    let store = Store::new();
+    let (_, music) = scanned_again(&store, &host);
+    for s in [
+        ScanState::Walking { dirs_seen: 9 },
+        ScanState::Parsing { done: 0, total: 2 },
+    ] {
+        LibraryRepo::set_state(&store, music, &s).unwrap();
+        assert!(waits_for_scan(&store).unwrap(), "{s:?}");
+    }
+}

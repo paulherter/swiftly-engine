@@ -16,6 +16,7 @@
 - Moving from Jellyfin: a large old server is read much faster. The search asks only for people, libraries and folders, and what people watched is read only where there is something.
 - Moving from Jellyfin: the page shows how far it is, like "person 4 of 25". A second search joins the one that runs, and closing the page ends it. Before, every search went on to its end and took memory.
 - Moving from Jellyfin: the report names empty collections and playlists, collections with seasons or episodes, and favorite artists that were not found. Known limits: a collection keeps its seasons and episodes but shows only films, series and videos so far; a favorite artist who is only a guest on songs is not taken over; a collection comes without its own picture and description.
+- Moving from Jellyfin: the people usually come over as soon as all titles are read. Before, a library in which nothing was new could hold them up until every file of all the others was checked.
 - Collections, people, playlists and artists with more than 500 titles open whole.
 - Series: the list of seasons also shows the ones that are not on the server, with their episodes and a button to request each. A series opened from the requests has the same page.
 - Requests: an own request can be withdrawn until something of it is here, also one that needed no approval. Radarr or Sonarr stops looking and drops the download; what they were looking for before stays. When somebody else asked for the same, it goes on for them. 4K stands wherever somebody approves.

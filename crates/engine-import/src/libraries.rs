@@ -1415,8 +1415,8 @@ pub fn waits_for_scan(store: &Store) -> Result<bool> {
                     S::Checking | S::Walking { .. } => true,
                     // The titles are stored once all are parsed, the folders right after; probing
                     // the files goes on for long.
-                    S::Parsing { done, total } => {
-                        done < total || *total == 0 || crate::stock::folders_open(c, &l)?
+                    S::Parsing { .. } => {
+                        !crate::stock::is_read(c, &l)? || crate::stock::folders_open(c, &l)?
                     }
                     _ => false,
                 };

@@ -44,12 +44,39 @@ pub(crate) struct Stock {
 }
 
 /// A scan has stored all titles of it.
-fn is_read(l: &Library) -> bool {
-    match &l.state {
+pub(crate) fn is_read(c: &Connection, l: &Library) -> Result<bool> {
+    Ok(match &l.state {
         ScanState::Done { .. } | ScanState::Probing { .. } | ScanState::Reconciling => true,
-        ScanState::Parsing { done, total } => done == total && *total > 0,
+        ScanState::Parsing { total: 0, .. } => was_read(c, l)?,
+        ScanState::Parsing { done, total } => done == total,
         _ => false,
+    })
+}
+
+/// A scan that found nothing to parse says 0 of 0 until its files are probed, which is after those
+/// of all other libraries. That is "read" only when an earlier scan came to its end, no folder is
+/// new, gone or to be read again (fingerprint 0), and the tags of every song were read. In doubt no.
+fn was_read(c: &Connection, l: &Library) -> Result<bool> {
+    if l.last_scan_at.is_none() {
+        return Ok(false);
     }
+    for r in &l.roots {
+        if !root_seen(c, l, r)? {
+            return Ok(false);
+        }
+    }
+    let open: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM dir WHERE library_id = ?1 AND fingerprint = 0 \
+             AND missing_since IS NULL) \
+             OR EXISTS(SELECT 1 FROM dir d JOIN file f ON f.dir_id = d.id WHERE d.library_id = ?1 \
+             AND f.kind = 'audio' AND f.item_id IS NOT NULL AND f.probe_tier = 0 \
+             AND f.missing_since IS NULL AND f.unreadable_since IS NULL)",
+            [engine_db::sql::idb(&l.id)],
+            |r| r.get(0),
+        )
+        .map_err(map_sql)?;
+    Ok(!open)
 }
 
 /// The folders of a library that a scan really looked into; one that was not there is missing.
@@ -96,7 +123,7 @@ pub(crate) fn read(c: &Connection) -> Result<Stock> {
         out.unread.insert(id.map_err(map_sql)?);
     }
     for l in &out.libs {
-        let mut seen = is_read(l);
+        let mut seen = is_read(c, l)?;
         for r in &l.roots {
             seen = seen && root_seen(c, l, r)?;
         }
