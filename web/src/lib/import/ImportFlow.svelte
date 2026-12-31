@@ -241,7 +241,7 @@
   {/if}
   <SharedLists n={rep.playlists?.shared} />
   {#if rep.collections?.not_shown?.length}
-    <h3 class="gate-sec">{t('Staffeln und Folgen in Sammlungen')}</h3>
+    <h3 class="gate-sec">{t('In Sammlungen, hier noch nicht zu sehen')}</h3>
     <NotShown list={rep.collections.not_shown} />
   {/if}
   {#if isPartial(rep)}

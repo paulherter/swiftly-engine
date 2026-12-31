@@ -34,7 +34,7 @@
   <NewNames list={report.users.renamed} />
   {#if report.users.reset_required}<Cells><Cell n="key" title={t('Neues Passwort nötig')} sub={report.users.reset_names?.join(', ')} value={num(report.users.reset_required)} badValue /></Cells>{/if}
   <SharedLists n={report.playlists?.shared} />
-  <NotShown list={report.collections?.not_shown} title={t('Staffeln und Folgen in Sammlungen')} />
+  <NotShown list={report.collections?.not_shown} title={t('In Sammlungen, hier noch nicht zu sehen')} />
   {#if report.short_lists}<Cells><Cell n="warnO" title={t('Der alte Server hat nicht alles geliefert')} sub={t('Es kann etwas fehlen. Starte den Umzug später noch mal.')} /></Cells>{/if}
   {#if left.length}<Cells title={t('Nicht übernommen')}>{#each left as name, i (i)}<Cell n="folder" title={name} />{/each}</Cells>{/if}
   {#if notes.before.length}

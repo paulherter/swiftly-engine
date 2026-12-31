@@ -10,7 +10,7 @@
 </script>
 
 {#if list.length}
-  <Cells {title} foot={t('Alles ist übernommen. In der Sammlung siehst du sie hier aber noch nicht.')}>
+  <Cells {title}>
     {#each all ? list : list.slice(0, FEW) as c, i (i)}<Cell n="stack" title={c.name} value={num(c.count)} />{/each}
     {#if list.length > FEW && !all}<Cell n="hist" title={t('Alle {n} zeigen', { n: list.length })} onclick={() => (all = true)} />{/if}
   </Cells>
