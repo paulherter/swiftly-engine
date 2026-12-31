@@ -638,14 +638,20 @@ fn parts_after_a_seek_begin_where_the_playlist_says() {
 /// The last piece may be nearly three seconds long. Nothing is cut in it any more, neither when it is
 /// the only one nor after a jump into it: before, ffmpeg fell back to a cut every two seconds and
 /// wrote the end of the film into a file no playlist names.
+///
+/// Measured in pictures, not on the clock: ffmpeg writes a converted picture later than the film has it
+/// (B-frames; 7.1.4 of the image by up to 0.16 s, 9.1 by 0.08 s), the whole piece alike. The sound is FLAC:
+/// AAC in the file begins before the picture, for which 7.1.4 shows the first picture twice, and that one
+/// more would hide one missing at the end.
 #[test]
 fn the_last_piece_holds_the_film_to_its_end() {
     if !have_ffmpeg() {
         return;
     }
     let d = tempfile::tempdir().unwrap();
-    for (secs, heavy) in [(2.9, true), (10.9, true), (10.9, false)] {
-        let c = d.path().join(format!("{secs}-{heavy}.mkv"));
+    for (pictures, heavy) in [(73_u32, true), (273, true), (273, false)] {
+        let secs = f64::from(pictures) / 25.0;
+        let c = d.path().join(format!("{pictures}-{heavy}.mkv"));
         let made = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg(format!("testsrc2=s=320x180:r=25:d={secs}"))
@@ -659,11 +665,12 @@ fn the_last_piece_holds_the_film_to_its_end() {
                 "-pix_fmt",
                 "yuv420p",
             ])
-            .args(["-g", "50", "-c:a", "aac"])
+            .args(["-g", "50", "-c:a", "flac"])
             .arg(&c)
             .status()
             .expect("ffmpeg");
         assert!(made.success());
+        assert_eq!(picture_times(&c).len(), pictures as usize, "the clip");
         // The real ffmpeg on a busy machine: the 0.4 s of `limits` are for the fake ones.
         let mut l = limits();
         l.wait_timeout = Duration::from_secs(20);
@@ -672,20 +679,36 @@ fn the_last_piece_holds_the_film_to_its_end() {
             .open_at(req("p1", "u", &c, heavy), secs - 0.2)
             .expect("open");
         let last = info.plan.segments.len() - 1;
+        let start = info.plan.segments[last].start;
         let f = m.segment("p1", "u", last as i64).expect("last segment");
-        let out = std::process::Command::new("ffprobe")
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
-            .args(["packet=pts_time", "-of", "csv=p=0"])
-            .arg(&f.path)
-            .output()
-            .expect("ffprobe");
-        let end = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok())
-            .fold(-1.0, f64::max);
-        assert!((end - secs).abs() < 0.1, "{secs} {heavy}: ends at {end}");
+        let t = picture_times(&f.path);
+        let (first, end) = (t[0], t[t.len() - 1]);
+        let want = f64::from(pictures) - start * 25.0;
+        let what = format!("{pictures} {heavy}: {} from {first} to {end}", t.len());
+        assert!((t.len() as f64 - want).abs() < 0.01, "{what}, not {want}");
+        assert!((end - first - (want - 1.0) / 25.0).abs() < 0.01, "{what}");
+        // How late the picture may be at most: what was measured, and nothing on top.
+        assert!((-0.01..0.17).contains(&(first - start)), "{what}");
         m.kill_session("p1", "u");
     }
+}
+
+/// When each picture of the file is shown, in order.
+fn picture_times(f: &std::path::Path) -> Vec<f64> {
+    let out = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["packet=pts_time", "-of", "csv=p=0"])
+        .arg(f)
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let mut t: Vec<f64> = String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| l.trim_end_matches(',').parse().ok())
+        .collect();
+    t.sort_by(f64::total_cmp);
+    assert!(!t.is_empty(), "no picture in {}", f.display());
+    t
 }
 
 #[test]
