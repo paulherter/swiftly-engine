@@ -22,6 +22,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-057 | bug | building | 0.1.0 Beta 6 | Docker | Changing the quality a second time stops playback | The old conversion still takes up the slot. | the team |
 | SE-051 | feature | building | 0.1.0 Beta 6 | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
 | SE-050 | change | building | 0.1.0 Beta 6 | Docker | The setting for live transcoding is called that | Today it says Convert, which sounds as if your files were changed. | Fix.IT |
 | SE-049 | feature | building | 0.1.0 Beta 6 | Docker | Choose the quality in the browser | Like in Swiftly Player. | Fix.IT |
