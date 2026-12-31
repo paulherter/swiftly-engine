@@ -22,16 +22,16 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| SE-040 | feature | building |  | Docker | Choose when background tasks run | Set the hours in the settings, for example when power is cheaper. | someone on Discord |
-| SE-039 | bug | building |  | Docker | Skip intro shows up late for new episodes | It will be there soon after a season arrives. | the team |
-| SE-037 | feature | building |  | Docker | Charts and new music on the music home page | When music requests are set up. | the team |
-| SE-036 | feature | building |  | Docker | Artist pages with everything they’ve released | Popular songs, albums and singles. What’s missing can be requested. | the team |
-| SE-035 | change | building |  | Docker | One page for every movie and series | It looks the same whether it’s on your server or not, with all seasons and episodes. | the team |
-| SE-034 | bug | building |  | Docker | Series with new episodes aren’t at the top | Sorted by latest, a series counts from its first season. New episodes will move it up. | the team |
-| SE-033 | change | building |  | Docker | Recent requests show who asked and when | A series shows up once, with its seasons. | the team |
-| SE-032 | bug | building |  | Docker | You can’t delete seasons from a request | Delete only removes the request there. You’ll be able to pick the seasons. | the team |
-| SE-027 | feature | building |  | Docker | Discover what’s popular and request it | Popular films and series, also by streaming service. In the browser and in Swiftly Player. | the team |
-| SE-031 | feature | building |  | Docker | Plugins | Add them from public repositories. They run shielded from the rest of the server. | the team |
+| SE-040 | feature | beta | 0.1.0 Beta 5 | Docker | Choose when background tasks run | Set the hours in the settings, for example when power is cheaper. | someone on Discord |
+| SE-039 | bug | beta | 0.1.0 Beta 5 | Docker | Skip intro shows up late for new episodes | It will be there soon after a season arrives. | the team |
+| SE-037 | feature | beta | 0.1.0 Beta 5 | Docker | Charts and new music on the music home page | When music requests are set up. | the team |
+| SE-036 | feature | beta | 0.1.0 Beta 5 | Docker | Artist pages with everything they’ve released | Popular songs, albums and singles. What’s missing can be requested. | the team |
+| SE-035 | change | beta | 0.1.0 Beta 5 | Docker | One page for every movie and series | It looks the same whether it’s on your server or not, with all seasons and episodes. | the team |
+| SE-034 | bug | beta | 0.1.0 Beta 5 | Docker | Series with new episodes aren’t at the top | Sorted by latest, a series counts from its first season. New episodes will move it up. | the team |
+| SE-033 | change | beta | 0.1.0 Beta 5 | Docker | Recent requests show who asked and when | A series shows up once, with its seasons. | the team |
+| SE-032 | bug | beta | 0.1.0 Beta 5 | Docker | You can’t delete seasons from a request | Delete only removes the request there. You’ll be able to pick the seasons. | the team |
+| SE-031 | feature | beta | 0.1.0 Beta 5 | Docker | Plugins | Add them from public repositories. They run shielded from the rest of the server. | the team |
+| SE-027 | feature | beta | 0.1.0 Beta 5 | Docker | Discover what’s popular and request it | Popular films and series, also by streaming service. In the browser and in Swiftly Player. | the team |
 | SE-030 | bug | beta | 0.1.0 Beta 4 | Docker | Moving from Jellyfin needs too much memory | Seen with 7 GB in use after an hour. | Fix.IT |
 | SE-026 | change | beta | 0.1.0 Beta 4 | Docker | Smooth switching between movies, series and music | The same spacing everywhere, no flicker. | the team |
 | SE-025 | feature | beta | 0.1.0 Beta 4 | Docker | Error codes you can look up | Every error gets a short code, and the docs explain it. | the team |
