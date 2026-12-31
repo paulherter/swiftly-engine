@@ -10,7 +10,9 @@
   import { session } from '../state/session.svelte';
 
   // A manager declines a waiting request and may say why; the person who asked sees the words. An admin can also block the title.
-  let { request, done, close }: { request: RequestRow; done: (row: RequestRow, blocked: boolean) => void; close: () => void } = $props();
+  // Music brings its own way to decline (`decline`) and has no blocked titles.
+  type Props = { close: () => void } & ({ request: RequestRow; done: (row: RequestRow, blocked: boolean) => void; decline?: undefined } | { decline: (reason?: string) => Promise<void>; request?: undefined; done?: undefined });
+  let { request, done, decline, close }: Props = $props();
   let reason = $state('');
   let block = $state(false);
   let sending = $state(false);
@@ -23,7 +25,8 @@
     problem = '';
     try {
       const b = isAdmin && block;
-      done(await v1.decline(request.id, cleanReason(reason), b), b);
+      if (decline) await decline(cleanReason(reason));
+      else if (request) done?.(await v1.decline(request.id, cleanReason(reason), b), b);
       close();
     } catch {
       problem = t('Das hat nicht geklappt. Versuch es noch mal.');
@@ -34,7 +37,7 @@
 
 <Sheet title={t('Ablehnen')} {close}>
   <Lab name={t('Grund')}><Area label={t('Grund')} placeholder={t('Kann leer bleiben')} maxlength={REASON_MAX} bind:value={reason} /></Lab>
-  {#if isAdmin}<Row kind="switch" title={t('Titel sperren')} on={block} onclick={() => (block = !block)} />{/if}
+  {#if isAdmin && !decline}<Row kind="switch" title={t('Titel sperren')} on={block} onclick={() => (block = !block)} />{/if}
   {#if problem}<p class="s-say bad" role="alert">{problem}</p>{/if}
   {#snippet end()}
     <button type="button" class="s-quiet" onclick={close}>{t('Abbrechen')}</button>

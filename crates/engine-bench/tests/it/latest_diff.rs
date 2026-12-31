@@ -394,3 +394,85 @@ fn one_latest_call_and_one_search_call_run_a_fixed_number_of_statements() {
 /// Upper bounds for 20 rows (A2.1: Latest 1087, search 650; A2.2 batched loading: 28-33 and 19).
 const LATEST_MAX: u64 = 40;
 const SEARCH_MAX: u64 = 40;
+
+/// The start page of a person who has begun two series, in a library of any size.
+#[test]
+fn the_home_does_not_read_series_nobody_began() {
+    let asked = |scale: usize| {
+        let w = world(scale);
+        let s = session(&w.users[0]);
+        for n in 0..2 {
+            let title = ["Alpha", "Beta"][n];
+            let seen = w.core.items(
+                &s,
+                ItemQuery {
+                    kinds: vec![ItemKind::Episode],
+                    recursive: true,
+                    library: Some(w.libs[0]),
+                    search: Some(format!("0-{n}-{title} e0")),
+                    ..ItemQuery::default()
+                },
+            );
+            let id = seen.unwrap().items[0].row.id;
+            w.core.set_played(&s, id, true, Some(5_000)).unwrap();
+        }
+        let _ = w.core.home(&s, 20).unwrap();
+        let mut home = None;
+        let t = std::time::Instant::now();
+        let n = statements(|| home = Some(w.core.home(&s, 20).unwrap()));
+        println!(
+            "home of {} series: {n} statements, {:?}",
+            scale * 3,
+            t.elapsed()
+        );
+        let home = home.unwrap();
+        let mut next = keys(&home.next_up)
+            .split(';')
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        next.sort();
+        assert_eq!(next, ["episode:0-0-Alpha-e1", "episode:0-1-Beta-e1"]);
+        assert_eq!(home.series.len(), 2, "each series once");
+        n
+    };
+    let (small, large) = (asked(10), asked(60));
+    assert!(
+        large <= small + 4,
+        "{small} statements for 30 series, {large} for 180"
+    );
+}
+
+/// The letters beside a list read every title once, and nothing that belongs to a title.
+#[test]
+fn the_letters_of_a_large_list_take_a_few_statements() {
+    let w = world(120);
+    let s = session(&w.users[0]);
+    let q = ItemQuery {
+        kinds: vec![ItemKind::Movie],
+        recursive: true,
+        sort: vec![(SortField::SortName, SortOrder::Ascending)],
+        limit: ItemQuery::MAX_LIMIT,
+        ..ItemQuery::default()
+    };
+    let mut pages = Vec::new();
+    let t = std::time::Instant::now();
+    let before = statements(|| {
+        for n in 0..3 {
+            let mut page = q.clone();
+            page.start = n * ItemQuery::MAX_LIMIT;
+            let got = w.core.items(&s, page).unwrap().items;
+            pages.extend(got.into_iter().map(|v| (v.row.title, v.row.sort_title)));
+        }
+    });
+    let slow = t.elapsed();
+    let mut titles = Vec::new();
+    let t = std::time::Instant::now();
+    let n = statements(|| titles = w.core.listed_titles(&s, q, 40_000).unwrap());
+    println!(
+        "letters of {} titles: {before} statements, {slow:?}; now {n}, {:?}",
+        titles.len(),
+        t.elapsed()
+    );
+    assert_eq!(titles, pages, "the same titles in the same order");
+    assert!(n * 2 < before, "{n} statements, by pages {before}");
+}

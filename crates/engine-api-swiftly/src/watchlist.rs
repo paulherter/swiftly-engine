@@ -75,7 +75,27 @@ async fn list(State(st): State<V1State>, a: Authed, svc: Svc, seerr: Seerr) -> O
     builtin(&st, &svc.0, &seerr).await?;
     let who = actor(&a);
     let policy = a.session.user.policy.clone();
-    let rows = blk(&svc.0, move |s| s.watchlist_within(&who, &policy)).await?;
+    let (core, session) = (st.core.clone(), a.session.clone());
+    let rows = blk(&svc.0, move |s| {
+        let mut rows = s.watchlist_within(&who, &policy)?;
+        for w in &mut rows {
+            let Some(id) = w.item_id.as_deref().and_then(|id| id.parse().ok()) else {
+                continue;
+            };
+            // It came: from now on it is marked like every title of the library. This one answer still names it, so that a
+            // page that is open knows. One that is closed to the person is not here for them.
+            match core.set_favorite(&session, id, true) {
+                Ok(_) => match s.watchlist_remove(&who, w.kind, w.tmdb_id) {
+                    Ok(()) | Err(EngineError::NotFound) => {}
+                    Err(e) => return Err(e),
+                },
+                Err(EngineError::NotFound | EngineError::Forbidden) => w.item_id = None,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(rows)
+    })
+    .await?;
     Ok(Json(json!({ "titles": rows })))
 }
 

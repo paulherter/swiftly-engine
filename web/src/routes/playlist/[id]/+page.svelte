@@ -2,7 +2,7 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { ask } from '#lib/parts/ask';
   import Btn from '#lib/parts/Btn.svelte';
   import { hold } from '#lib/parts/hold';
@@ -21,35 +21,28 @@
   import { seriesOf } from '#lib/api/series';
   import { tileHref, type SeriesRef } from '#lib/home-rules';
   import { playlistLine, rowLine, wideOf } from '#lib/list-rules';
-  import { settle, loading, type Load } from '#lib/state/load';
+  import { playlistPage, type PlaylistPage as Data } from '#lib/pages';
+  import { Visit } from '#lib/state/visit.svelte';
   import { t } from '#lib/i18n';
   import { edgeScroll, moved, slotAt, slotWhile } from '#lib/reorder-rules';
 
-  type Data = { playlist: Playlist; rows: PlaylistRow[] };
-  let view = $state<Load<Data>>(loading);
+  const visit = new Visit(playlistPage, () => page.params.id ?? '');
+  const view = $derived(visit.view);
   // Until the title is there the colour one comes from stays; then the page of the title says its own.
   stands(() => (view.kind === 'loading' || view.kind === 'ready' ? undefined : plain));
   let naming = $state(false);
   // An episode names its series; the names come after the rows.
   let series = $state<Record<string, SeriesRef>>({});
-  const id = $derived(page.params.id ?? '');
+  const id = $derived(visit.id);
   let list: HTMLElement | undefined = $state();
 
-  async function fetchData(i: string): Promise<Data> {
-    const p = await v1.playlist(i, { limit: 500 });
-    return { playlist: p.playlist, rows: p.items };
-  }
-  async function load() {
-    const i = id;
-    view = loading;
-    const r = await settle(() => fetchData(i));
-    if (i !== id) return;
-    view = r;
-    if (r.kind === 'ready') void seriesOf(r.data.rows.map((x) => x.item)).then((l) => i === id && (series = l), () => {});
-  }
+
+  // Asked again only for other titles, not for another order of the same ones.
+  const titles = $derived(view.kind === 'ready' ? view.data.rows.map((x) => x.item.id).sort().join() : '');
   $effect(() => {
-    void id;
-    void load();
+    const i = titles && visit.id;
+    const l = untrack(() => (view.kind === 'ready' ? view.data.rows : []));
+    if (i) void seriesOf(l.map((x) => x.item)).then((r) => i === visit.id && (series = r), () => {});
   });
 
   const gone = (e: unknown) => e instanceof ApiError && e.kind === 'server' && e.code === 'not_found';
@@ -72,18 +65,17 @@
   }
 
   async function change(data: Data, rows: PlaylistRow[], call: () => Promise<unknown>, before: Map<string, DOMRect> = places()) {
-    view = { kind: 'ready', data: { ...data, rows } };
+    visit.put({ ...data, rows });
     void glide(before);
     try {
       await call();
     } catch (e) {
       if (gone(e)) {
-        view = { kind: 'error', message: t('Die Liste gibt es nicht mehr.') };
+        visit.view = { kind: 'error', message: t('Die Liste gibt es nicht mehr.') };
         return;
       }
       // The server did not take it: show what the server has and say so.
-      const r = await settle(() => fetchData(id));
-      if (r.kind === 'ready') view = r;
+      await visit.load();
       failed(e);
     }
   }
@@ -208,7 +200,7 @@
 
   async function rename(name: string) {
     const p = await v1.renamePlaylist(id, name);
-    if (view.kind === 'ready') view = { kind: 'ready', data: { ...view.data, playlist: p } };
+    if (view.kind === 'ready') visit.put({ ...view.data, playlist: p });
   }
   async function remove(name: string) {
     if (!(await ask(t('„{name}“ löschen?', { name }), t('Löschen'), { text: t('Die Filme bleiben auf dem Server.') }))) return;
@@ -268,7 +260,7 @@
           <li class="s-lrow s-c" class:lift={drag?.from === n} data-entry={r.entryId} use:hold={(el) => rowMenu(el, data, n)} onpointerdown={(e) => press(e, data, n)} onclickcapture={afterPull} onkeydown={(e) => keys(e, data, n)}>
             <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
             <a href={itemHref(r)} draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
-              <span class="mini s-c"><Art id={pic.id} kind="primary" width={96} rev={pic.rev} has={!!pic.images?.primary || (!ref && !!r.item.image)} /></span>
+              <span class="mini s-c"><Art id={pic.id} kind="primary" width={96} of={pic} has={!!pic.images?.primary || (!ref && !!r.item.image)} /></span>
               <span class="s-two"><b>{r.item.title}</b><span>{rowLine(r.item, ref)}</span></span>
             </a>
             <button type="button" class="s-b" data-pull aria-label="{t('Mehr')}: {r.item.title}" aria-haspopup="menu" onclick={(e) => rowMenu(e.currentTarget, data, n)}><Sign n="dots" /></button>
@@ -282,7 +274,7 @@
   {#if naming}<NameSheet title={t('Umbenennen')} initial={title} action={t('Sichern')} save={rename} close={() => (naming = false)} />{/if}
 {:else}
   <div class="content pad-top">
-    <StateView state={view} retry={load}>
+    <StateView state={view} retry={visit.load}>
       {#snippet skeleton()}
         <div class="sk" style="width: 260px; max-width: 100%; height: 28px"></div>
         {#each Array(4) as _, n (n)}<div class="sk wait"></div>{/each}

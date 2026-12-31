@@ -44,6 +44,7 @@ pub(crate) fn routes() -> Vec<Entry> {
             get(get_one).delete(delete_one),
         ),
         ("/music/requests/{id}/approve", &["POST"], post(approve)),
+        ("/music/requests/{id}/retry", &["POST"], post(retry)),
         (
             "/music/requests/{id}/decline",
             &["POST"],
@@ -319,6 +320,14 @@ async fn approve(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
     Ok(Json(r))
 }
 
+/// `POST /music/requests/{id}/retry`: searched for once more, after it failed or nothing was found.
+async fn retry(a: Authed, s: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    let id = local_id(&id)?;
+    let r = blk(&s, move |s| Ok(request_json(s, &who, &s.retry(&who, id)?))).await?;
+    Ok(Json(r))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct DeclineBody {
@@ -411,20 +420,18 @@ fn search_kinds(raw: Option<&str>) -> Result<(bool, bool, bool), ApiError> {
     Ok((artist, album, track))
 }
 
-/// `GET /music-requests/search?q=&kinds=`: artists, albums and, when asked, tracks from
-/// MusicBrainz, for the request page. Every hit says `inLibrary` and names a request the caller
+/// `GET /music-requests/search?q=&kinds=`: artists and albums from Lidarr's catalogue or
+/// MusicBrainz and, when asked, tracks from MusicBrainz. Every hit says `inLibrary` and names a request the caller
 /// can see. Needs the right to request; the answers are cached and paced by the catalog.
 async fn search(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<SearchQuery>) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
     let (artist, album, track) = search_kinds(q.kinds.as_deref())?;
     blk(&s, move |s| s.may_search(&who)).await?;
-    let Some(Extension(cat)) = c else {
-        return Err(ApiError(EngineError::External {
-            provider: "musicbrainz".into(),
-        }));
-    };
+    let cat = c.map(|Extension(c)| c);
     let mut found = if artist || album {
-        cat.search(&q.q).await.map_err(ApiError)?
+        s.search_outside(cat.as_deref(), &q.q)
+            .await
+            .map_err(ApiError)?
     } else {
         Default::default()
     };
@@ -437,6 +444,11 @@ async fn search(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<SearchQuery>)
     // Songs nobody here can bring are not offered.
     let songs = track && !blk(&s, |s| Ok(s.only_albums())).await?;
     let tracks = if songs {
+        let Some(cat) = cat else {
+            return Err(ApiError(EngineError::External {
+                provider: "musicbrainz".into(),
+            }));
+        };
         Some(cat.search_tracks(&q.q).await.map_err(ApiError)?)
     } else {
         track.then(Vec::new)
@@ -467,13 +479,9 @@ async fn album_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path<
     let (s, who) = (svc(s)?, actor(&a));
     blk(&s, move |s| s.may_search(&who)).await?;
     let id = mbid_of(&id)?;
-    let Some(Extension(cat)) = c else {
-        return Err(ApiError(EngineError::External {
-            provider: "musicbrainz".into(),
-        }));
-    };
-    let d = cat
-        .album_detail(&id)
+    let cat = c.map(|Extension(c)| c);
+    let d = s
+        .album_outside(cat.as_deref(), &id)
         .await
         .map_err(ApiError)?
         .ok_or(ApiError(EngineError::NotFound))?;
@@ -485,17 +493,13 @@ async fn artist_page(a: Authed, s: Svc, c: Catalog, V1Path(MbidPath(id)): V1Path
     let (s, who) = (svc(s)?, actor(&a));
     blk(&s, move |s| s.may_search(&who)).await?;
     let id = mbid_of(&id)?;
-    let Some(Extension(cat)) = c else {
-        return Err(ApiError(EngineError::External {
-            provider: "musicbrainz".into(),
-        }));
-    };
-    let d = cat
-        .artist_detail(&id)
+    let cat = c.map(|Extension(c)| c);
+    let (d, partial) = s
+        .artist_outside(cat.as_deref(), &id)
         .await
         .map_err(ApiError)?
         .ok_or(ApiError(EngineError::NotFound))?;
-    ok(&blk(&s, move |s| Ok(s.flag_artist_page(&who, d))).await?)
+    ok(&blk(&s, move |s| Ok(s.flag_artist_page(&who, d, partial))).await?)
 }
 
 async fn lidarr_get(a: Authed, s: Svc) -> Out {

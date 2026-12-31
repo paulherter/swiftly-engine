@@ -21,6 +21,10 @@ pub(super) struct Sent {
     pub history: Option<i64>,
     /// Its own service brought it in the picture of the other version (`held.rs`): any picture is what was asked for.
     pub any_picture: bool,
+    /// What the service was looking for before this request was sent to it for the first time (a film: 0). `None`: not known.
+    pub wanted: Option<Vec<u32>>,
+    /// The service it was sent to, also when that never answered.
+    pub service: Option<Id>,
 }
 
 fn key(id: Id) -> String {
@@ -48,6 +52,29 @@ impl Requests {
         self.client(svc, key).ok()?.history_end().await.ok()
     }
 
+    /// Right before the send, once for each service: what it is looking for anyway goes on when the request is taken back.
+    pub(super) async fn note_before(&self, r: &Request, svc: &ArrService, key: &str) -> Result<()> {
+        let id = r.id;
+        let old = self.blocking(move |s| s.sent(id)).await?;
+        let known = |s: &Sent| s.wanted.is_some() && s.service == Some(svc.id) && s.url == svc.url;
+        if old.as_ref().is_some_and(known) {
+            return Ok(());
+        }
+        let Ok(api) = self.client(svc, key) else {
+            return Ok(());
+        };
+        let Some(wanted) = self.wanted_before(r, api.as_ref()).await else {
+            return Ok(());
+        };
+        let sent = Sent {
+            url: svc.url.clone(),
+            wanted: Some(wanted),
+            service: Some(svc.id),
+            ..old.unwrap_or_default()
+        };
+        self.blocking(move |s| s.save_sent(id, &sent)).await
+    }
+
     /// `svc` has just taken the request; `history` ended there before.
     pub(super) async fn note_sent(
         &self,
@@ -66,7 +93,13 @@ impl Requests {
             _ => None,
         };
         let (parts, added) = here.unwrap_or_default();
+        let wanted = self.blocking(move |s| s.sent(id)).await?;
+        let wanted = wanted
+            .filter(|s| s.service == Some(svc.id) && s.url == svc.url)
+            .and_then(|s| s.wanted);
         let sent = Sent {
+            service: Some(svc.id),
+            wanted,
             url: svc.url.clone(),
             added,
             parts,

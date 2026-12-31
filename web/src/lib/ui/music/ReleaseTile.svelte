@@ -1,13 +1,19 @@
 <script lang="ts">
   import { engineUrl } from '../../api/client';
-  import type { NewRelease } from '../../api/music';
+  import type { NewRelease, OutAlbum, RequestRef } from '../../api/music';
   import { releaseDate, releaseType } from '../../music-rules';
   import { lang, t } from '../../i18n';
+  import { askedWord } from '../../music-asked';
+  import { outAlbum } from '../../outside-music';
   import MusicTile from './MusicTile.svelte';
 
-  // A new release of an artist in the library: a MusicBrainz result, not in the library yet. A tile that asks for it (Swiftly Wish) when the person may.
-  let { release, canAsk, onask }: { release: NewRelease; canAsk: boolean; onask: () => void } = $props();
-  const sub = $derived([releaseType(release.primaryType), releaseDate(release.releasedOn, lang)].filter(Boolean).join(' · '));
+  // An album of the outside catalogue: a new one of an artist in the library, or one on the page of an artist. A tap opens its page and
+  // never asks for anything.
+  let { release: r, asked, named = false }: { release: NewRelease | OutAlbum; asked?: RequestRef | null; /** say who it is by */ named?: boolean } = $props();
+  const fresh = $derived('releasedOn' in r);
+  const when = $derived('releasedOn' in r ? releaseDate(r.releasedOn, lang) : r.year);
+  const state = $derived('inLibrary' in r && r.inLibrary ? t('In deiner Musik') : asked ? askedWord(asked).text : '');
+  const sub = $derived([fresh || named ? r.artist : '', state || releaseType(r.primaryType), when].filter(Boolean).join(' · '));
 </script>
 
-<MusicTile url={engineUrl(release.coverUrl)} name={release.title} sub={release.artist ? `${release.artist}${sub ? ' · ' + sub : ''}` : sub} disabled={!canAsk} label={canAsk ? t('Anfragen: {title}', { title: release.title }) : release.title} onclick={onask} />
+<MusicTile url={engineUrl(r.coverUrl)} name={r.title} {sub} href={outAlbum({ mbid: r.mbid, name: r.title, artist: r.artist, artistMbid: r.artistMbid, type: r.primaryType, url: r.coverUrl })} />

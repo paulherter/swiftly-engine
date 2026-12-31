@@ -17,7 +17,8 @@ engine-notify = { path = "../engine-notify" }
 swiftly-net.workspace = true
 blake3.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
-tokio = { workspace = true, features = ["rt", "time", "net"] }
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "net"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
@@ -26,6 +27,7 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 engine-db = { path = "../engine-db", features = ["testing"] }
+peak_alloc = "0.3"
 proptest = "1.12"
 tempfile = "3"
 engine-core.workspace = true

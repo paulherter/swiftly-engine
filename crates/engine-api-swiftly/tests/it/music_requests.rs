@@ -109,6 +109,7 @@ async fn every_music_route_is_not_found_while_music_is_off() {
             format!("/music/requests/{id}/decline"),
             Some(json!({})),
         ),
+        (Method::POST, format!("/music/requests/{id}/retry"), None),
         (Method::GET, "/admin/music-request-rights".to_owned(), None),
         (
             Method::PUT,
@@ -205,13 +206,14 @@ async fn ask_list_approve_decline_and_withdraw() {
         .await;
     assert_eq!(r.json()["error"], "already have it");
 
-    // Bob withdraws only what is still pending.
+    // Bob takes back what is not here yet, also when it was let through or declined.
     let del = |t: &str, i: &str| {
         get(&format!("/music/requests/{i}"))
             .method(Method::DELETE)
             .token(t)
     };
-    assert_eq!(w.send(del(&bob, &id)).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(w.send(del(&bob, &id)).await.status, StatusCode::OK);
+    assert_eq!(w.send(del(&bob, &id2)).await.status, StatusCode::OK);
     let r = w
         .send(post_req(&bob, "0383dadf-2a4e-4d10-a46a-e9e041da8eb3"))
         .await;
@@ -506,8 +508,20 @@ impl engine_requests::LidarrApi for FakeLidarr {
     fn add_artist(
         &self,
         _: &engine_requests::lidarr::AddArtist,
-    ) -> engine_requests::arr::Fut<'_, i64> {
-        Box::pin(async { Ok(1) })
+        _: engine_requests::lidarr::Opens,
+    ) -> engine_requests::arr::Fut<'_, engine_requests::lidarr::ArtistSent> {
+        Box::pin(async {
+            Ok(engine_requests::lidarr::ArtistSent {
+                id: 1,
+                albums: None,
+            })
+        })
+    }
+    fn stop_artist(
+        &self,
+        _: &engine_requests::lidarr::ArtistStop,
+    ) -> engine_requests::arr::Fut<'_, bool> {
+        Box::pin(async { Ok(true) })
     }
     fn album_progress(
         &self,

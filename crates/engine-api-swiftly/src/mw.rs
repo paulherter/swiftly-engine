@@ -105,6 +105,8 @@ fn too_slow(request_id: String) -> Response {
         code: "timed_out".into(),
         message: sentence("timed_out").unwrap_or_default().into(),
         request_id,
+        number: crate::error_numbers::number("timed_out", "").map(Into::into),
+        number_page: None,
     };
     (StatusCode::REQUEST_TIMEOUT, axum::Json(body)).into_response()
 }

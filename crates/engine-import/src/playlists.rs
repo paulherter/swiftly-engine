@@ -81,8 +81,19 @@ pub fn plan_playlists(
         }
         if items.is_empty() || plain.is_empty() {
             rep.skipped_empty += 1;
+            // Somebody with a limit is not told about the titles they may not see.
+            let limited = pl.owner.is_some_and(|o| jf.seen_by.contains_key(&o));
+            if limited || !pl.members.is_empty() {
+                if jf.public_playlists.contains(&pl.id) {
+                    plan.report.without_titles("playlist", plain);
+                } else {
+                    rep.private_empty += 1;
+                    plan.report.unmatched_total += 1;
+                }
+            }
             continue;
         }
+        rep.shared += u32::from(jf.shared_playlists.contains(&pl.id));
         let owner_id = plan.users[owner].existing;
         let audio = pl.audio;
         let key = name.to_lowercase();

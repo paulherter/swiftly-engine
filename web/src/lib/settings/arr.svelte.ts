@@ -1,13 +1,13 @@
 // The Radarr and Sonarr connections, shared by the list, a connection's page and the rules, with what each answered last.
 import { admin, type ArrInput, type ArrProbe, type ArrService } from '../api/admin';
-import { ApiError } from '../api/core';
+import { ApiError, numberOf, type ErrorNumber } from '../api/core';
 import { errorText } from '../api/error-text';
 import { t } from '../i18n';
 import { toast } from '../parts/toast';
 import { loading, settle, type Load } from '../state/load';
 import { bodyOf } from './arr-rules';
 
-type Probe = { state: 'wait' | 'ok' | 'bad' | 'later'; at: number; lists: ArrProbe | null; /** what is wrong, in the words of the server */ why?: string };
+type Probe = { state: 'wait' | 'ok' | 'bad' | 'later'; at: number; lists: ArrProbe | null; /** what is wrong, in the words of the server */ why?: string; number?: ErrorNumber };
 /** The server allows ten tests a minute: a fresh answer is used again. */
 const FRESH = 60_000;
 
@@ -32,7 +32,7 @@ class Arr {
       this.probes[id] = { state: 'ok', at: Date.now(), lists: await admin.arrTestSaved(id) };
     } catch (e) {
       // Too many tests in a short time says nothing about the connection.
-      this.probes[id] = { state: e instanceof ApiError && e.retryAfter > 0 ? 'later' : 'bad', at: Date.now(), lists, why: errorText(e) };
+      this.probes[id] = { state: e instanceof ApiError && e.retryAfter > 0 ? 'later' : 'bad', at: Date.now(), lists, why: errorText(e), number: numberOf(e) };
     }
   }
 

@@ -3,6 +3,8 @@
   import { onMount } from 'svelte';
   import { admin, type LidarrProbe, type LidarrView } from '#lib/api/admin';
   import { errorText } from '#lib/api/error-text';
+  import { numberOf, type ErrorNumber } from '#lib/api/core';
+  import ErrorCode from '#lib/parts/ErrorCode.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
   import StateView from '#lib/ui/StateView.svelte';
   import Toggle from '#lib/ui/Toggle.svelte';
@@ -21,7 +23,7 @@
   let lists = $state<LidarrProbe | null>(null);
   let busy = $state(false);
   let testing = $state(false);
-  let msg = $state<{ bad: boolean; text: string } | null>(null);
+  let msg = $state<{ bad: boolean; text: string; number?: ErrorNumber } | null>(null);
   let confirmDrop = $state(false);
 
   const MONITOR = [['all', 'Alle Alben'], ['future', 'Nur neue Alben'], ['missing', 'Nur fehlende Alben'], ['none', 'Nichts']] as const;
@@ -63,7 +65,7 @@
       msg = { bad: false, text: t('Verbunden · {app} {version}', { app: p.status.app, version: p.status.version }) };
     } catch (e) {
       lists = null;
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     testing = false;
   }
@@ -83,7 +85,7 @@
       lists = keep;
       msg = { bad: false, text: t('Gespeichert') };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     busy = false;
   }
@@ -97,7 +99,7 @@
       fill(null);
       msg = { bad: false, text: t('Getrennt') };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     confirmDrop = false;
     busy = false;
@@ -124,6 +126,7 @@
       </label>
       <button class="ad-btn" type="button" disabled={!canTest || testing} onclick={test}>{testing ? t('Wir testen …') : t('Verbindung testen')}</button>
       <p class="mf-msg" class:ad-err={msg?.bad} role="status">{msg?.text ?? ''}</p>
+      <ErrorCode number={msg?.number} />
       {#if lists}
         <label class="mf-field"><span>{t('Qualitätsprofil')}</span>
           <select bind:value={quality}>{#each lists.qualityProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select>

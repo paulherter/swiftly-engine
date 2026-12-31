@@ -315,8 +315,24 @@ describe('the answer', () => {
     expect(goneText(film, answer({ itemGone: true, parts: [{ ...line('a', 1), season: null }] }))).toBe(say('Normale Fassung gelöscht', 'Normal version deleted'));
     const next = preview('series', [season(1), season(2, { files: 0, episodes: 0, bytes: 0, watched: true })]);
     expect(goneText(next, answer({ itemGone: true, parts: [line('s1', 1)] }))).toBe(say('Staffel 1 gelöscht', 'Season 1 deleted'));
-    expect(facts([next.parts[1]!])).toBe(say('Noch nichts da, Sonarr sucht danach', 'Nothing here yet, Sonarr is looking for it'));
+    expect(facts([next.parts[1]!])).toBe(say('In Sonarr noch angehakt', 'Still monitored in Sonarr'));
     expect(facts([season(1, { watched: true })])).not.toMatch(/sucht|looking/);
+  });
+  it('says that a service searches only while it does, and ends its tick by its name', () => {
+    const empty = { files: 0, episodes: 0, bytes: 0, list: [], watched: true };
+    const [here, five, six] = [season(1), season(5, empty), season(6, empty)];
+    expect(facts([{ ...five, searching: true }])).toBe(say('Noch nichts da, Sonarr sucht danach', 'Nothing here yet, Sonarr is looking for it'));
+    expect(facts([{ ...five, searching: true, requests: 1 }])).toBe(say('Nur angefragt', 'Only requested'));
+    expect(facts([{ ...five, watched: false }])).toBe('');
+    const show = preview('series', [here, five, six]);
+    const off = say('In Sonarr abhaken', 'Stop monitoring in Sonarr');
+    expect([deleteWord(show, ['s5']), deleteWord(show, ['s5', 's6'])]).toEqual([off, off]);
+    expect(lastWord([five], show.parts)).toBe('');
+    expect(goneText(show, answer({ parts: [line('s5', 5, { files: 0, bytes: 0 })] }))).toBe(say('In Sonarr abgehakt', 'No longer monitored in Sonarr'));
+    // With files, a request or a download it is more than that.
+    expect(deleteWord(show, ['s1', 's5'])).not.toBe(off);
+    expect(deleteWord(preview('series', [here, { ...five, requests: 1 }]), ['s5'])).not.toBe(off);
+    expect(lastWord([here, five], show.parts)).not.toBe('');
   });
   it('never says a season is gone while the file it shares with another one is there', () => {
     const both = (n: number) => ({ name: 'S01E02-S02E01.mkv', code: 'other_season', values: { seasons: [n] }, text: 'x' });

@@ -17,6 +17,17 @@ export function ownHlsPlayer(v: Pick<HTMLVideoElement, 'canPlayType'>, vendor = 
   return vendor.startsWith('Apple') || !mse;
 }
 
+/**
+ * The last piece of a film has no sound when the sound stops before it begins. It then adds nothing to what is buffered in both,
+ * hls.js calls it a gap and never ends the stream: the picture stands where the sound stopped. It is loaded, so it counts as the
+ * end. The tracker is not in the typings; a missing one is left alone.
+ */
+function countLastPiece(h: import('hls.js').default, frag: import('hls.js').Fragment): void {
+  if (!frag.gap || !frag.endList || frag.type !== 'main') return;
+  frag.gap = undefined;
+  (h as unknown as { streamController?: { fragmentTracker?: { fragBuffered?: (f: unknown, force: boolean) => void } } }).streamController?.fragmentTracker?.fragBuffered?.(frag, true);
+}
+
 export class NativeEngine implements PlaybackEngine {
   path: 'direct' | 'hls' = 'direct';
   private stopHls: (() => void) | null = null;
@@ -99,6 +110,7 @@ export class NativeEngine implements PlaybackEngine {
       };
       h.on(Hls.Events.MANIFEST_PARSED, report);
       h.on(Hls.Events.LEVEL_SWITCHED, report);
+      h.on(Hls.Events.FRAG_BUFFERED, (_e, d) => countLastPiece(h, d.frag));
       h.loadSource(url);
       h.attachMedia(v);
       h.on(Hls.Events.ERROR, (_e, d) => {

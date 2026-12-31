@@ -23,6 +23,7 @@ async fn user_ids_of(core: &engine_core::Core, user: Id) -> Result<Vec<Id>, ApiE
     crate::blocking(core, move |c| Ok(c.user_ids(user))).await
 }
 use crate::error::ApiError;
+use crate::error_numbers::of_service;
 use crate::extract::{Authed, V1Json, V1Path, V1Query};
 
 type Svc = Extension<Requests>;
@@ -227,7 +228,7 @@ pub async fn list(
 pub struct PosterQuery {
     // A TMDB poster path, checked by valid_poster_path before any fetch; never a local file.
     path: String, // lint-security: allow SEC-26
-    /// `poster` (none named), `wide` or `person`: one fixed size each.
+    /// `poster` (none named), `wide`, `person` or `still`: one fixed size each.
     #[serde(default)]
     size: PictureSize,
 }
@@ -403,7 +404,7 @@ pub async fn delete_one(
         return Ok(Json(json!({"deleted": true})));
     }
     let (who, id) = (actor(&a), local_id(&id)?);
-    blk(&svc.0, move |s| s.delete(&who, id)).await?;
+    svc.0.take_back(&who, id).await?;
     Ok(Json(json!({"deleted": true})))
 }
 
@@ -417,6 +418,19 @@ struct ApproveBody {
     tags: Option<Vec<i64>>,
     seasons: Option<Vec<u32>>,
     language_profile: Option<i64>,
+}
+
+/// Films go to Radarr, shows to Sonarr: which of the two failed for this request.
+async fn of_request(svc: &Requests, who: &Actor, id: Id, e: EngineError) -> EngineError {
+    if !matches!(&e, EngineError::Invalid { field, .. } if field == "service" || field == "root") {
+        return e;
+    }
+    let who = *who;
+    match blk(svc, move |s| s.get(&who, id)).await.map(|r| r.kind) {
+        Ok(RequestKind::Movie) => of_service(e, ArrKind::Radarr),
+        Ok(RequestKind::Tv) => of_service(e, ArrKind::Sonarr),
+        Err(_) => e,
+    }
 }
 
 pub async fn approve(
@@ -454,7 +468,10 @@ pub async fn approve(
         seasons: b.seasons,
         language_profile_id: b.language_profile,
     };
-    let r = svc.0.approve_with(&who, id, o).await?;
+    let r = match svc.0.approve_with(&who, id, o).await {
+        Ok(r) => r,
+        Err(e) => return Err(ApiError(of_request(&svc.0, &who, id, e).await)),
+    };
     svc.0.send_soon(&r);
     changed(&svc.0, who, r).await
 }
@@ -624,6 +641,8 @@ pub async fn upcoming(
     ok(&json!({"results": svc.0.filter_marked(&a.session.user.policy, found).await}))
 }
 
+/// `GET /discover/{kind}/{id}`: the title as the catalogue knows it, with `itemId`, its page in the library, for who may
+/// open that one.
 pub async fn detail(
     State(st): State<V1State>,
     a: Authed,
@@ -631,22 +650,59 @@ pub async fn detail(
     seerr: Seerr,
     V1Path((kind, id)): V1Path<(RequestKind, i64)>,
 ) -> Out {
+    let up = via_seerr(&st, &svc.0, seerr).await?;
+    let from_seerr = up.is_some();
+    let mut v = if let Some(up) = up {
+        let ids = user_ids_of(&st.core, a.session.user.id).await?;
+        engine_api_seerr::title_detail(&up, &a.session, &ids, kind == RequestKind::Movie, id)
+            .await?
+    } else {
+        // A title above the user's age limit (or without a known rating) is "not found".
+        let allowed = svc
+            .0
+            .allowed_flags(&a.session.user.policy, &[(kind, id)])
+            .await;
+        if allowed != [true] {
+            return Err(ApiError(EngineError::NotFound));
+        }
+        ok(&svc.0.detail(&actor(&a), kind, id).await?)?.0
+    };
+    // A Seerr says `inLibrary` only of what is here as a whole; the library itself knows better.
+    if from_seerr || v["inLibrary"] == true {
+        let (requests, session) = (svc.0.clone(), a.session.clone());
+        let page = crate::blocking(&st.core, move |c| {
+            let mut found = requests.library_items(kind, id).into_iter();
+            Ok(found.find(|id| c.item_row(&session, *id).is_ok()))
+        });
+        if let Some(id) = page.await? {
+            v["itemId"] = json!(id.to_string());
+        }
+    }
+    Ok(Json(v))
+}
+
+/// `GET /discover/tv/{id}/season/{season}` -> `{season, episodes: [{number, title, overview?,
+/// airDate?, runtimeMinutes?, still?}]}`: every episode the catalogue lists, here or not.
+pub async fn season(
+    State(st): State<V1State>,
+    a: Authed,
+    svc: Svc,
+    seerr: Seerr,
+    V1Path((id, season)): V1Path<(i64, u32)>,
+) -> Out {
     if let Some(up) = via_seerr(&st, &svc.0, seerr).await? {
         let ids = user_ids_of(&st.core, a.session.user.id).await?;
-        let v =
-            engine_api_seerr::title_detail(&up, &a.session, &ids, kind == RequestKind::Movie, id)
-                .await?;
-        return Ok(Json(v));
+        return Ok(Json(
+            engine_api_seerr::season_detail(&up, &a.session, &ids, id, season).await?,
+        ));
     }
-    // A title above the user's age limit (or without a known rating) is "not found".
-    let allowed = svc
-        .0
-        .allowed_flags(&a.session.user.policy, &[(kind, id)])
-        .await;
-    if allowed != [true] {
+    let episodes = svc.0.season(&actor(&a), id, season).await?;
+    // Like the detail: a title above the user's age limit is "not found", and so are its episodes.
+    let policy = &a.session.user.policy;
+    if svc.0.allowed_flags(policy, &[(RequestKind::Tv, id)]).await != [true] {
         return Err(ApiError(EngineError::NotFound));
     }
-    ok(&svc.0.detail(&actor(&a), kind, id).await?)
+    ok(&json!({"season": season, "episodes": episodes}))
 }
 
 /// Built-in service only: with a Seerr proxy on, these pages do not exist (404), like rows.
@@ -816,12 +872,24 @@ pub async fn arr_probe(a: Authed, svc: Svc, V1Json(b): V1Json<ProbeBody>) -> Out
     ok(&svc
         .0
         .arr_probe(&actor(&a), b.kind, &b.url, &b.api_key)
-        .await?)
+        .await
+        .map_err(|e| of_service(e, b.kind))?)
 }
 
 /// Tests a saved connection; also lists its profiles, root folders and tags.
 pub async fn arr_probe_saved(a: Authed, svc: Svc, V1Path(id): V1Path<Id>) -> Out {
-    ok(&svc.0.arr_probe_saved(&actor(&a), id).await?)
+    let who = actor(&a);
+    let e = match svc.0.arr_probe_saved(&who, id).await {
+        Ok(p) => return ok(&p),
+        Err(e) => e,
+    };
+    let saved = blk(&svc.0, move |s| s.arr_list(&who)).await?;
+    Err(ApiError(
+        match saved.iter().find(|s| s.id == id.to_string()) {
+            Some(s) => of_service(e, s.kind),
+            None => e,
+        },
+    ))
 }
 
 #[derive(Deserialize)]
@@ -904,10 +972,15 @@ pub async fn update_one(
         Ok(r) => Ok(changed(&svc.0, who, r).await?.into_response()),
         Err(ApiError(EngineError::Invalid { field, .. })) if field == "state" => Ok((
             axum::http::StatusCode::CONFLICT,
-            Json(json!({"code": "conflict", "message": "only a pending request can be edited"})),
+            Json(json!({
+                "code": "conflict",
+                "message": "only a pending request can be edited",
+                "requestId": crate::error::current_request_id(),
+                "number": crate::error_numbers::number("conflict", ""),
+            })),
         )
             .into_response()),
-        Err(e) => Err(e),
+        Err(ApiError(e)) => Err(ApiError(of_request(&svc.0, &who, id, e).await)),
     }
 }
 

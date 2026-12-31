@@ -1,16 +1,15 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import type { RequestStateName } from '../api/types';
-  import { t } from '../i18n';
   import { hold } from '../parts/hold';
   import Sign from '../parts/Sign.svelte';
-  import { hueOf, markOf, TONES } from '../requests';
+  import { hueOf, kindWord, markOf, TONES } from '../requests';
   import { poster } from './poster';
   import { wordEm } from './word-em.svelte';
 
   // A title from outside the library: where its request stands, or a plus. Without a picture it carries its name.
   type Title = { kind: 'movie' | 'tv'; tmdbId: number; title: string; year?: number | null; poster?: string | null };
-  type Props = { title: Title; /** on the server already: no sign */ here?: boolean; request?: { id?: string; state: RequestStateName; progress?: number | null; error?: string | null } | null; menu?: (el: HTMLElement) => void };
+  type Props = { title: Title; /** on the server already: no sign */ here?: boolean; request?: { id?: string; state: RequestStateName; progress?: number | null; error?: string | null; is4k?: boolean } | null; menu?: (el: HTMLElement) => void };
   let { title: c, here = false, request, menu }: Props = $props();
   const st = $derived(request ? markOf(request) : null);
   const part = $derived(request?.state === 'processing' && request.progress ? Math.min(100, request.progress) / 100 : 0);
@@ -18,13 +17,13 @@
 </script>
 
 <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-<a class="tile" {href} aria-label={[c.title, st?.text].filter(Boolean).join(', ')} use:hold={(el) => menu?.(el)}>
+<a class="tile" {href} aria-label={[c.title, request?.is4k && '4K', st?.text].filter(Boolean).join(', ')} use:hold={(el) => menu?.(el)}>
   <div class="pic s-c out" use:poster={c.poster}>
     <span class="plate" style:background="linear-gradient(hsl({hueOf(c.tmdbId)} 55% 36%), hsl({hueOf(c.tmdbId)} 55% 20%))"><span class="line" style:--em={wordEm(c.title)}>{c.title}</span></span>
     {#if st}<span class="s-badge s-c"><i style:--dot={TONES[st.tone]}></i>{st.text}</span>{:else if !here}<span class="s-badge s-c"><Sign n="plus" /></span>{/if}
     {#if part}<div class="bar"><i style="transform: scaleX({part})"></i></div>{/if}
   </div>
-  <div class="tt"><b>{c.title}</b><span>{[c.year, c.kind === 'tv' ? t('Serie') : t('Film')].filter(Boolean).join(' · ')}</span></div>
+  <div class="tt"><b>{c.title}</b><span>{[c.year, kindWord({ kind: c.kind, is4k: request?.is4k })].filter(Boolean).join(' · ')}</span></div>
 </a>
 
 <style>

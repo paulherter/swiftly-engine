@@ -1,6 +1,6 @@
 // Import from Jellyfin (admin) and the first-run steps after the account. All routes exist in the server
 // (crates/engine-api-swiftly/src/setup.rs); scripts/mock-engine.mjs answers the same contract.
-import { ApiError, call, writes } from './core';
+import { ApiError, call, callToTheEnd, writes } from './core';
 
 export type FolderKind = 'movies' | 'shows' | 'mixed' | 'music' | 'books';
 export interface DetectedFolder { path: string; name: string; kind: FolderKind; videoCount: number; readable: boolean; leftOut?: boolean }
@@ -43,8 +43,10 @@ export interface ImportReport {
   /** lists the old server ended before the number of entries it gave itself; absent when none did */
   short_lists?: number;
   notes: string[];
+  /** absent while the old server has none; `not_shown`: how many seasons and episodes are in a collection, which does not show them yet */
+  collections?: { in_source: number; created: number; existing: number; not_shown?: { name: string; count: number }[] };
   /** absent while the old server has none */
-  playlists?: { in_source: number; created: number; existing: number };
+  playlists?: { in_source: number; created: number; existing: number; /** others could see these on the old server */ shared?: number; /** private ones none of whose titles are here: no names, only in `unmatched_total` */ private_empty?: number };
 }
 export interface PathMap { from: string; to: string }
 export interface ImportRequest { dbFile: string; imagesDir?: string; pathMaps?: PathMap[]; leaveOut?: string[]; dryRun: boolean }
@@ -116,14 +118,50 @@ export interface BrowseListing { path: string | null; parent: string | null; ent
 
 /** How long a lost connection rests before the job is asked again (a test sets it to 0). */
 export const patience = { ms: 2000 };
-/** A call that may take many minutes: the server answers in short pieces, so no browser or proxy ends it, and the work goes on there. */
-export async function long<T>(path: string, body: object): Promise<T> {
-  let a = await call<T | { job: string }>('POST', path, { ...body, background: true });
+/** Where a long call is; `total` 0 = nobody knows. `rights`, `states` and `music` count people. */
+export interface Progress { step: 'server' | 'titles' | 'collections' | 'rights' | 'playlists' | 'states' | 'music' | 'compare' | 'write'; done: number; total: number }
+/** Who watches a long call: hears where it is, and says when they wait no longer. */
+export interface Watch { seen?: (p: Progress) => void; signal?: AbortSignal }
+type Waits = { job: string; progress?: Progress };
+/** How often one call is started again after the page slept. */
+const AGAIN = 10;
+/** A call that may take many minutes: the server answers in short pieces, so no browser or proxy ends it, and the work goes on there.
+ *  A look (`dryRun`) ends there when the page closes or `signal` says so; what writes goes on. */
+export async function long<T>(path: string, body: { dryRun?: boolean; [k: string]: unknown }, { seen, signal }: Watch = {}): Promise<T> {
+  let job = '';
+  const leave = () => void (job && body.dryRun && callToTheEnd('DELETE', `/admin/import/jobs/${encodeURIComponent(job)}`).catch(() => undefined));
+  globalThis.addEventListener?.('pagehide', leave);
+  signal?.addEventListener('abort', leave);
+  try {
+    for (let again = 0; ; again++) {
+      try {
+        return await follow<T>(path, body, (a) => {
+          const first = !job;
+          job = a.job;
+          if (signal?.aborted) void (first && leave()); // later ones left when the signal came
+          else if (a.progress) seen?.(a.progress);
+        }, signal);
+      } catch (e) {
+        // The page was away for so long that the server took it for closed.
+        if (signal?.aborted || !(e instanceof ApiError && e.message.startsWith('cancelled:'))) throw e;
+        if (again === AGAIN) throw new ApiError('offline', 'The job was given up again and again.');
+        job = '';
+      }
+    }
+  } finally {
+    globalThis.removeEventListener?.('pagehide', leave);
+    signal?.removeEventListener('abort', leave);
+  }
+}
+async function follow<T>(path: string, body: object, waits: (a: Waits) => void, signal?: AbortSignal): Promise<T> {
+  let a = await call<T | Waits>('POST', path, { ...body, background: true });
   let lost = 0;
   while (a && typeof a === 'object' && 'job' in a) {
-    const at: string = `/admin/import/jobs/${encodeURIComponent(a.job)}`;
+    waits(a as Waits);
+    signal?.throwIfAborted();
+    const at: string = `/admin/import/jobs/${encodeURIComponent((a as Waits).job)}`;
     try {
-      a = await call<T | { job: string }>('GET', at);
+      a = await call<T | Waits>('GET', at, undefined, {}, signal);
       lost = 0;
     } catch (e) {
       // The server was started again meanwhile: it knows the job no more.
@@ -138,11 +176,11 @@ export async function long<T>(path: string, body: object): Promise<T> {
 
 export const importApi = {
   // The file must lie under <config>/import/.
-  jellyfin: (r: ImportRequest) => long<ImportReport>('/admin/import/jellyfin', r),
+  jellyfin: (r: ImportRequest, w?: Watch) => long<ImportReport>('/admin/import/jellyfin', { ...r }, w),
   /** Names, kinds, folders and language of the old libraries; the server scans them after a real run. */
-  oldLibraries: (r: ImportRequest) => long<LibrariesReport>('/admin/import/libraries', { source: 'jellyfin', dbFile: r.dbFile, pathMaps: r.pathMaps, leaveOut: r.leaveOut, dryRun: r.dryRun }),
-  move: (r: OldServer) => long<ImportReport>('/admin/import', r),
-  moveLibraries: (r: OldServer) => long<LibrariesReport>('/admin/import/libraries', r),
+  oldLibraries: (r: ImportRequest, w?: Watch) => long<LibrariesReport>('/admin/import/libraries', { source: 'jellyfin', dbFile: r.dbFile, pathMaps: r.pathMaps, leaveOut: r.leaveOut, dryRun: r.dryRun }, w),
+  move: (r: OldServer, w?: Watch) => long<ImportReport>('/admin/import', { ...r }, w),
+  moveLibraries: (r: OldServer, w?: Watch) => long<LibrariesReport>('/admin/import/libraries', { ...r }, w),
   /** True while those libraries are still being read: people can not move yet. */
   librariesWaiting: () => call<{ waiting: boolean }>('GET', '/admin/import/libraries').then((r) => r.waiting),
   browse: (path: string | null) => call<BrowseListing>('GET', path ? `/setup/browse?path=${encodeURIComponent(path)}` : '/setup/browse'),

@@ -31,7 +31,7 @@
       <a class="mhead s-c" href={resolve('/watchlist')} aria-current={page.route.id === '/watchlist' ? 'page' : undefined}>{t('Merkliste')}<Sign n="right" s={14} /></a>
       {#each news.still(bookmarks.items) as i (i.id)}
         <a class="lib s-c" href={resolve('/item/[id]', { id: i.id })}>
-          <span class="cover s-c"><Art has={hasPicture(i.images, 'primary')} id={i.id} kind="primary" width={96} rev={i.rev} symbol={i.kind === 'series' ? 'tv' : 'film'} color={i.images?.primary?.color} /></span>
+          <span class="cover s-c"><Art has={hasPicture(i.images, 'primary')} id={i.id} kind="primary" width={96} of={i} symbol={i.kind === 'series' ? 'tv' : 'film'} color={i.images?.primary?.color} /></span>
           <span class="two"><b>{i.title}</b><span>{[i.kind === 'series' ? t('Serie') : t('Film'), i.year].filter(Boolean).join(' · ')}</span></span>
         </a>
       {/each}
@@ -53,7 +53,7 @@
 
   .sw {
     flex: none;
-    width: var(--p-196);
+    width: calc(var(--side-w) - 2 * var(--p-12));
     margin-bottom: var(--p-16);
   }
 

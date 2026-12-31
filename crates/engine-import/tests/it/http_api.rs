@@ -209,9 +209,9 @@ fn api_reader_gives_the_same_report_as_the_db_reader() {
         dry_run: dry,
     };
     let mut data = data_from(&jf.c);
-    // The playlist of the fixture (Heat and Dune by id, Alien by path): the API lists it under its first viewer.
+    // The playlist of the fixture (Heat and Dune by id, Alien by path): private, so only its owner sees it.
     data.playlists.push((
-        json!({"Id": hex(&guid(777)), "Name": "Friday", "Type": "Playlist"}),
+        json!({"Id": hex(&guid(777)), "Name": "Friday", "Type": "Playlist", "_private": hex(&guid(1))}),
         vec![hex(&guid(1)), hex(&guid(3)), hex(&guid(2))],
     ));
     let server = fake(data, Mode::Normal, 2);
@@ -404,7 +404,10 @@ fn start_url(f: &mut Fake) -> String {
 
 #[test]
 fn collections_and_playlists_are_read() {
-    let mut d = Data::default();
+    let mut d = Data {
+        emby: true,
+        ..Data::default()
+    };
     d.users
         .push(json!({"Id": hex(&guid(1)), "Name": "a", "Policy": {}}));
     d.folders.push(json!({"Id": "f1", "Name": "Filme"}));

@@ -15,7 +15,8 @@
   import { moved } from '#lib/reorder-rules';
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
-  import { loading, settle, type Load } from '#lib/state/load';
+  import { musicList } from '#lib/pages';
+  import { Visit } from '#lib/state/visit.svelte';
   import { libraryChanged } from '#lib/state/music-library.svelte';
   import NameSheet from '#lib/ui/NameSheet.svelte';
   import { playAll } from '#lib/ui/music/actions';
@@ -26,34 +27,24 @@
   import Songs from '#lib/ui/music/Songs.svelte';
 
   // An own playlist: its songs with cover and album. "Bearbeiten" turns the rows into ones that can be moved and taken out.
-  let view = $state<Load<MusicPlaylist>>(loading);
   let editing = $state(false);
   let naming = $state(false);
-  const id = $derived(page.params.id ?? '');
-  async function load() {
-    const i = id;
-    const next = await settle(() => v1.musicPlaylist(i));
-    if (i === id) view = next;
-  }
-  $effect(() => {
-    void id;
-    view = loading;
-    editing = false;
-    void load();
-  });
+  const visit = new Visit(musicList, () => page.params.id ?? '', () => (editing = false));
+  const view = $derived(visit.view);
+  const id = $derived(visit.id);
   const list = $derived(view.kind === 'ready' ? view.data.playlist : undefined);
   $effect(() => { if (list) frame.title = list.name; });
   stands(() => (list ? (list.cover ? { kind: 'cover', cover: list.cover } : { kind: 'plain' }) : undefined));
 
   /** Shown at once; when the server does not take it, what the server has comes back. */
   async function change(d: MusicPlaylist, next: Pick<MusicPlaylist, 'tracks' | 'entryIds'>, call: () => Promise<unknown>) {
-    view = { kind: 'ready', data: { ...d, ...next, playlist: { ...d.playlist, trackCount: next.tracks.length, durationMs: next.tracks.reduce((n, x) => n + (x.durationMs ?? 0), 0) } } };
+    visit.put({ ...d, ...next, playlist: { ...d.playlist, trackCount: next.tracks.length, durationMs: next.tracks.reduce((n, x) => n + (x.durationMs ?? 0), 0) } });
     try {
       await call();
       libraryChanged();
     } catch {
       void toast(t('Das hat nicht geklappt'), 'warn');
-      void load();
+      void visit.load();
     }
   }
   const move = (d: MusicPlaylist, entry: string, to: number) => {
@@ -66,7 +57,7 @@
   };
   async function rename(name: string) {
     await v1.renamePlaylist(id, name);
-    if (view.kind === 'ready') view = { kind: 'ready', data: { ...view.data, playlist: { ...view.data.playlist, name } } };
+    if (view.kind === 'ready') visit.put({ ...view.data, playlist: { ...view.data.playlist, name } });
     libraryChanged();
   }
   async function remove(name: string) {
@@ -95,7 +86,7 @@
 
 <svelte:head><title>{list?.name ?? t('Playlist')} · Swiftly</title></svelte:head>
 
-<Page {view} retry={load}>
+<Page {view} of={visit.id} retry={visit.load}>
   {#snippet ready(d)}
     <Detail
       title={d.playlist.name}

@@ -1081,6 +1081,42 @@ fn seeded() -> (T, Library, User, Vec<Id>) {
 }
 
 #[test]
+fn a_number_names_its_title_in_every_library() {
+    use engine_domain::requests::{AvailabilityRepo, RequestKind};
+    let t = open();
+    let (hd, uhd) = (
+        lib(&t.store, "Filme", "/hd"),
+        lib(&t.store, "Filme 4K", "/uhd"),
+    );
+    let put = |l: &Library, kind, title: &str, key: &str, tmdb: &str| {
+        let mut u = up(l.id, kind, title, key);
+        u.provider_ids = vec![(Provider::Tmdb, tmdb.into())];
+        ItemRepo::upsert_batch(&t.store, vec![u]).unwrap()[0]
+    };
+    let first = put(&hd, ItemKind::Movie, "Das Boot", "boot", "387");
+    let second = put(&uhd, ItemKind::Movie, "The Boat", "boot-4k", "387");
+    let show = put(&hd, ItemKind::Series, "Das Boot", "boot-show", "387");
+    put(&hd, ItemKind::Movie, "Das Boot", "other", "388");
+    let of = |kind| t.store.library_items(kind, 387).unwrap();
+    let mut films = of(RequestKind::Movie);
+    assert_eq!(
+        t.store.library_item(RequestKind::Movie, 387).unwrap(),
+        films.first().copied()
+    );
+    films.sort();
+    let mut both = vec![first, second];
+    both.sort();
+    assert_eq!(films, both);
+    assert_eq!(of(RequestKind::Tv), [show]);
+    assert!(
+        t.store
+            .library_items(RequestKind::Tv, 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn query_filters_sort_paging() {
     let (t, l, u, got) = seeded();
     let base = ItemQuery {
@@ -1511,6 +1547,18 @@ fn explain_top_queries_never_scan_item() {
                 ..base.clone()
             },
         ),
+        (
+            "members of a collection by name",
+            ItemQuery {
+                filter: ItemFilter {
+                    among: Some(got.clone()),
+                    ..ItemFilter::default()
+                },
+                sort: vec![(SortField::SortName, SortOrder::Ascending)],
+                user: Some(u.id),
+                ..ItemQuery::default()
+            },
+        ),
     ];
     for (name, q) in cases {
         let plan = t
@@ -1525,6 +1573,94 @@ fn explain_top_queries_never_scan_item() {
             })
             .collect();
         assert!(scans.is_empty(), "{name}: full scan of item in {plan:#?}");
+    }
+}
+
+/// A list of known titles is read by their ids, whatever the person may see and however it is sorted: also on a server
+/// that was just read in and has no statistics yet, where the index by kind would read every film.
+#[test]
+fn a_list_of_known_titles_is_found_by_id_with_and_without_statistics() {
+    let (t, l, u, got) = seeded();
+    let titles = || ItemQuery {
+        kinds: vec![ItemKind::Movie, ItemKind::Series, ItemKind::Video],
+        filter: ItemFilter {
+            among: Some(got.clone()),
+            ..ItemFilter::default()
+        },
+        user: Some(u.id),
+        hide_missing: true,
+        ..ItemQuery::default()
+    };
+    let sorted = |by, order| ItemQuery {
+        sort: vec![(by, order)],
+        ..titles()
+    };
+    let allowed = |mut q: ItemQuery| {
+        q.visibility.libraries = Some(vec![l.id, Id::from_bytes([1; 16])]);
+        q.visibility.hidden_libraries = vec![Id::from_bytes([2; 16])];
+        q
+    };
+    let one = |mut q: ItemQuery| {
+        q.limit = 1;
+        q.skip_total = true;
+        q
+    };
+    let by_name = || sorted(SortField::SortName, SortOrder::Ascending);
+    let mut running = by_name();
+    running.filter.series_status = vec![SeriesStatus::Continuing];
+    let cases = [
+        ("collection by name", by_name()),
+        ("collection, two libraries allowed", allowed(by_name())),
+        ("person", one(by_name())),
+        ("person, two libraries allowed", one(allowed(by_name()))),
+        (
+            "collection by premiere",
+            sorted(SortField::PremiereDate, SortOrder::Ascending),
+        ),
+        (
+            "newest first",
+            sorted(SortField::DateCreated, SortOrder::Descending),
+        ),
+        (
+            "newest film",
+            one(ItemQuery {
+                kinds: vec![ItemKind::Movie],
+                ..sorted(SortField::DateCreated, SortOrder::Descending)
+            }),
+        ),
+        (
+            "one library",
+            ItemQuery {
+                library: Some(l.id),
+                kinds: vec![ItemKind::Movie],
+                ..by_name()
+            },
+        ),
+        ("running series", running),
+    ];
+    for statistics in [false, true] {
+        if statistics {
+            t.store
+                .db()
+                .write_blocking(|tx| {
+                    tx.conn().execute_batch("ANALYZE").unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        }
+        for (name, q) in &cases {
+            let q = q.clone();
+            let plan = t
+                .store
+                .db()
+                .read_blocking(move |c| query::explain(c, &q))
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|l| l.starts_with("SEARCH i ") && l.ends_with("(id=?)")),
+                "{name}, statistics {statistics}: not by id in {plan:#?}"
+            );
+        }
     }
 }
 

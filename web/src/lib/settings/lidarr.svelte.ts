@@ -1,7 +1,7 @@
 // The one Lidarr of the server, shared by the list of the requests and its own page, with what it answered last. Whether music can be
 // asked for hangs on it, for everybody: every change tells the rest of the browser.
 import { admin, type LidarrInput, type LidarrProbe, type LidarrView } from '../api/admin';
-import { ApiError } from '../api/core';
+import { ApiError, numberOf, type ErrorNumber } from '../api/core';
 import { errorText } from '../api/error-text';
 import { t } from '../i18n';
 import { toast } from '../parts/toast';
@@ -10,7 +10,7 @@ import { loading, settle, type Load } from '../state/load';
 import { musicFlag } from '../state/music.svelte';
 import { firstLists, lidarrBody } from './lidarr-rules';
 
-type Probe = { state: 'wait' | 'ok' | 'bad' | 'later'; at: number; lists: LidarrProbe | null; why?: string };
+type Probe = { state: 'wait' | 'ok' | 'bad' | 'later'; at: number; lists: LidarrProbe | null; why?: string; number?: ErrorNumber };
 /** The server allows ten tests a minute: a fresh answer is used again. */
 const FRESH = 60_000;
 
@@ -36,7 +36,7 @@ class Lidarr {
     try {
       this.probe = { state: 'ok', at: Date.now(), lists: await admin.lidarrTest({ url: x.url }) };
     } catch (e) {
-      this.probe = { state: e instanceof ApiError && e.retryAfter > 0 ? 'later' : 'bad', at: Date.now(), lists, why: errorText(e) };
+      this.probe = { state: e instanceof ApiError && e.retryAfter > 0 ? 'later' : 'bad', at: Date.now(), lists, why: errorText(e), number: numberOf(e) };
     }
   }
 

@@ -2,7 +2,7 @@
 import { admin } from '../api/admin';
 import { v1 } from '../api/client';
 import { ApiError } from '../api/core';
-import type { ImportReport, LibrariesReport, OldServer, PathMap, Renamed, SeerrReport } from '../api/import';
+import type { ImportReport, LibrariesReport, OldServer, PathMap, Progress, Renamed, SeerrReport } from '../api/import';
 import { canTake, mapsOf, typedMaps } from './flow';
 import { leftBehind } from './words';
 import { isThrough, readKept, readsAgain, seerrThrough, stillToTake, whyMove, whyNot, whyStuck, type From, type Kept, type Phase, type Step } from './move';
@@ -43,6 +43,10 @@ export class Move {
   seerr = $state<SeerrReport | null>(null);
   /** after a reload the key is gone: the next step waits for it */
   asksKey = $state(false);
+  /** where the server is with the old one */
+  at = $state<Progress | null>(null);
+  /** Ends what only looks when nobody needs it any more. */
+  #looks = new AbortController();
   #step: Step = 'run';
   #maps: PathMap[] = [];
   /** Rises when the move is given up: loops of before stop. */
@@ -75,12 +79,23 @@ export class Move {
   #keep(phase: Step | 'done') {
     this.phase = phase;
     if (phase !== 'done') this.#step = phase;
+    this.#watch();
     const k: Kept = { phase, url: this.url, file: this.file, images: this.images, saved: this.saved, without: this.without, maps: this.#maps, left: this.left, report: this.report ?? undefined, seerr: this.seerr ?? undefined };
     try {
       sessionStorage.setItem(this.#place, JSON.stringify(k));
     } catch {
       /* no storage: a reload starts at the form */
     }
+  }
+  /** One look at a time: the one before is ended. */
+  #watch() {
+    this.#looks.abort();
+    this.#looks = new AbortController();
+    this.at = null;
+  }
+  get #watcher() {
+    const { signal } = this.#looks;
+    return { signal, seen: (p: Progress) => void (signal.aborted || (this.at = p)) };
   }
   #old(dryRun: boolean): OldServer {
     const source = this.from === 'seerr' ? 'jellyfin' : this.from;
@@ -89,9 +104,9 @@ export class Move {
   #libraries(dryRun: boolean) {
     const typed = typedMaps(this.typed); // a folder somebody typed goes before what an earlier look found
     const found = this.#maps.filter((m) => !typed.some((x) => x.from === m.from));
-    return v1.moveLibraries({ ...this.#old(dryRun), pathMaps: [...typed, ...found].slice(0, 32), leaveOut: this.without });
+    return v1.moveLibraries({ ...this.#old(dryRun), pathMaps: [...typed, ...found].slice(0, 32), leaveOut: this.without }, this.#watcher);
   }
-  #all = (dryRun: boolean) => v1.move(this.#old(dryRun));
+  #all = (dryRun: boolean) => v1.move(this.#old(dryRun), this.#watcher);
   #seerr = (dryRun: boolean) => v1.seerrImport(dryRun, this.saved ? undefined : { url: this.url, apiKey: this.key });
 
   /** Looks what there is; nothing changes yet. */
@@ -99,6 +114,7 @@ export class Move {
     if (!this.ready || this.phase === 'search') return;
     const turn = ++this.#turn;
     this.phase = 'search';
+    this.#watch();
     this.bad = this.why = '';
     this.people = null;
     this.renamed = [];
@@ -237,6 +253,7 @@ export class Move {
   /** Gives up or ends: the page is at the form again. What the server has taken over stays. */
   reset() {
     this.#turn++;
+    this.#watch();
     this.phase = 'form';
     Object.assign(this, { key: '', file: '', images: '', bad: '', message: '', plan: null, people: null, renamed: [], without: [], typed: {}, left: [], report: null, seerr: null, asksKey: false });
     this.#maps = [];

@@ -200,8 +200,12 @@ struct Session {
     /// The VOBs of a DVD folder (empty: `base.input` is the one input file).
     disc_parts: Vec<PathBuf>,
     plan: Arc<SegmentPlan>,
+    /// Where a seek is sure to land without a look (empty: always look first).
+    keyframes: Vec<f64>,
     last_req: Mutex<Instant>,
     last_index: Mutex<u32>,
+    /// A segment was asked for, or ffmpeg was started ahead of the first request.
+    begun: std::sync::atomic::AtomicBool,
     job: Mutex<Option<Job>>,
     /// Held across a whole `ensure_job` (probe and start included) so two requests of one
     /// session cannot both restart. Never taken by anything that only looks at the job, and
@@ -716,8 +720,39 @@ impl TranscodeManager {
         Ok(Box::new(r))
     }
 
+    /// [`Self::open`] for a player that says where it will begin, in seconds: ffmpeg starts there at
+    /// once, beside the requests for the playlist and the init part. Without the place the init part
+    /// is asked for first and starts ffmpeg at the beginning of the film, for nothing.
+    pub fn open_at(&self, r: OpenRequest, at: f64) -> Result<SessionInfo, EngineError> {
+        let (id, user) = (r.session_id.clone(), r.user.clone());
+        let info = self.open_cut(r, Some(at))?;
+        let s = self.session(&id, &user)?;
+        let index = info.plan.index_at(at);
+        // An open session that was fetched from already goes on where it is.
+        if lock(&s.job).is_some() || s.begun.swap(true, Ordering::AcqRel) {
+            return Ok(info);
+        }
+        *lock(&s.last_index) = index;
+        let m = self.clone();
+        // A failure shows in the request for the segment, which starts ffmpeg again.
+        let _ = std::thread::Builder::new()
+            .name("play-begin".into())
+            .spawn(move || {
+                let _gate = lock(&s.start_gate);
+                // A request that was faster has started it, maybe at another place.
+                if lock(&s.job).is_none() {
+                    let _ = m.ensure_job_gated(&s, index);
+                }
+            });
+        Ok(info)
+    }
+
     /// Opens (or reuses) the session and returns its segment plan.
     pub fn open(&self, r: OpenRequest) -> Result<SessionInfo, EngineError> {
+        self.open_cut(r, None)
+    }
+
+    fn open_cut(&self, r: OpenRequest, at: Option<f64>) -> Result<SessionInfo, EngineError> {
         if !valid_session_id(&r.session_id) {
             return Err(EngineError::invalid(
                 "PlaySessionId",
@@ -768,7 +803,12 @@ impl TranscodeManager {
             Some(d) => self.disc_index(d)?,
             None => self.index_for_open(&r, heavy || audio_only)?,
         };
-        let plan = Arc::new(plan_for(&idx, heavy || audio_only));
+        let plan = Arc::new(plan_for(&idx, heavy || audio_only, at));
+        let keyframes = if !heavy && !audio_only && crate::keyframes::seeks_by_index(&r.input) {
+            idx.keyframes
+        } else {
+            Vec::new()
+        };
         std::fs::create_dir_all(&dir).map_err(|e| EngineError::Io(e.to_string()))?;
         // One lock for both reads: a second lock() in the same struct literal deadlocks,
         // because the first guard lives until the end of the statement.
@@ -815,8 +855,10 @@ impl TranscodeManager {
             dir,
             base,
             plan: Arc::clone(&plan),
+            keyframes,
             last_req: Mutex::new(self.now()),
             last_index: Mutex::new(0),
+            begun: std::sync::atomic::AtomicBool::new(false),
             job: Mutex::new(None),
             quick_failures: Mutex::new(0),
             hw_decode_off: std::sync::atomic::AtomicBool::new(false),
@@ -1063,6 +1105,7 @@ impl TranscodeManager {
             s.waiting.fetch_sub(1, Ordering::AcqRel);
             return Err(busy());
         }
+        s.begun.store(true, Ordering::Release);
         if !want_init {
             *lock(&s.last_index) = idx;
             cleanup_behind(&s.dir, idx, l.keep_segments);
@@ -1193,7 +1236,7 @@ impl TranscodeManager {
     }
 
     /// A segment file is complete once the next one exists (ffmpeg opens it after closing this
-    /// one) or the job ended cleanly and this is the last. Never serves a growing file.
+    /// one) or the job ended cleanly and this is its last. Never serves a growing file.
     fn ready(&self, s: &Session, idx: u32, init: bool) -> Option<SegmentFile> {
         let init_path = s.dir.join("init.mp4");
         if init && let Ok(m) = std::fs::metadata(&init_path) {
@@ -1214,11 +1257,10 @@ impl TranscodeManager {
         }
         if !init {
             let last = idx as usize + 1 == s.plan.len();
-            let done = if last {
-                *lock(&s.finished_ok)
-            } else {
-                s.dir.join(format!("{}.m4s", idx + 1)).is_file()
-            };
+            // Sound that goes on after the picture stays in the piece of the last picture: the plan
+            // has one more, ffmpeg does not. After a clean end its highest piece is whole too.
+            let done = !last && s.dir.join(format!("{}.m4s", idx + 1)).is_file()
+                || *lock(&s.finished_ok) && (last || highest_segment(&s.dir) == Some(idx));
             if !done {
                 return None;
             }
@@ -1359,7 +1401,12 @@ impl TranscodeManager {
             spec.start_time = 0.0;
         }
         let mut base = spec.start_time;
-        if !s.heavy && index > 0 && s.base.video != VideoMode::None {
+        // An ffmpeg of its own, before the one that is waited for: only where it can say something new.
+        if !s.heavy
+            && index > 0
+            && s.base.video != VideoMode::None
+            && !crate::keyframes::landing_is_known(&s.keyframes, base)
+        {
             // Where the seek really lands decides where the cuts are counted from.
             base = crate::keyframes::landing(
                 &self.inner.ffmpeg,
@@ -1649,11 +1696,11 @@ fn stop_job(s: &Session, g: &mut Option<Job>) {
     }
 }
 
-fn plan_for(idx: &KeyframeIndex, heavy: bool) -> SegmentPlan {
-    if heavy {
-        SegmentPlan::uniform(idx.duration, f64::from(SEGMENT_SECS))
-    } else {
-        SegmentPlan::from_keyframes(idx, f64::from(SEGMENT_SECS))
+fn plan_for(idx: &KeyframeIndex, heavy: bool, at: Option<f64>) -> SegmentPlan {
+    match at {
+        _ if heavy => SegmentPlan::uniform(idx.duration, f64::from(SEGMENT_SECS)),
+        Some(at) => SegmentPlan::for_start(idx, at),
+        None => SegmentPlan::from_keyframes(idx, f64::from(SEGMENT_SECS)),
     }
 }
 

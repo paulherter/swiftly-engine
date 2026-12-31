@@ -4,6 +4,9 @@
 import { ApiError } from './core';
 import { t } from '../i18n';
 
+/** Somebody asked for the same a moment before. Nothing to try again: the page only has to show it. */
+export const ALREADY_REQUESTED = 'E534';
+
 const PLAIN = () => t('Das hat nicht geklappt. Versuch es noch mal.');
 
 export function errorText(e: unknown): string {
@@ -21,6 +24,7 @@ export function errorText(e: unknown): string {
       if (!startsUpper(e.message)) return t('Das darfst du nicht.');
       break;
     case 'invalid_request':
+      if (e.number === ALREADY_REQUESTED) return t('Das ist schon angefragt.');
       // The notes a person causes with what they typed.
       if (/a (user|library) with this name exists/.test(e.message)) return t('Diesen Namen gibt es schon.');
       if (/needs a password first/.test(e.message)) return t('Die Person braucht erst ein Passwort.');

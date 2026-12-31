@@ -4284,3 +4284,41 @@ fn the_studio_of_a_series_is_its_network() {
     let v = serde_json::json!({"production_companies": [{"name": "Company"}]});
     assert_eq!(studios(&v), Some(vec!["Company".to_owned()]));
 }
+
+#[tokio::test]
+async fn a_page_of_posters_does_not_hold_back_a_question_about_a_title() {
+    use std::time::{Duration, Instant};
+    let poster = HttpResponse::new(200, png_bytes()).with_header("content-type", "image/png");
+    let mock = (0..30).fold(MockTransport::new(), |m, i| {
+        m.route_response(&format!("/t/p/w342/p{i}.jpg"), poster.clone())
+    });
+    let m = Arc::new(mock.route("/movie/603", 200, MOVIE));
+    let key = Secret::new("eyJsecret.key.123");
+    let c = Arc::new(TmdbClient::with_rate(Shared(m), key, "en-US", "US", 10));
+    let start = Instant::now();
+    let posters: Vec<_> = (0..30)
+        .map(|i| {
+            let c = Arc::clone(&c);
+            tokio::spawn(async move { c.download_image("w342", &format!("/p{i}.jpg")).await })
+        })
+        .collect();
+    // All of them stand in their queue.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let asked = Instant::now();
+    c.raw_json("movie/603", &[]).await.unwrap();
+    let waited = asked.elapsed();
+    assert!(waited < Duration::from_millis(700), "{waited:?}");
+    for p in posters {
+        assert!(p.await.unwrap().is_ok());
+    }
+    // Pictures have a limit as well: twice the one of the questions, so 30 of them take 1.45 s.
+    let all = start.elapsed();
+    assert!(all > Duration::from_millis(1_400), "{all:?}");
+}
+
+/// `engine-requests` tells a 429 by these words and leaves the same call alone for a minute.
+#[test]
+fn a_429_of_tmdb_is_told_in_words_the_requests_know() {
+    let e = TmdbError::RateLimited { retry_after: None };
+    assert!(e.to_string().contains("rate limited"), "{e}");
+}

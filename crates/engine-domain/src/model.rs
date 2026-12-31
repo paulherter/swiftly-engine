@@ -133,6 +133,9 @@ pub struct ItemFilter {
     /// Kinds that are left out (on top of `ItemQuery::kinds`).
     pub exclude_kinds: Vec<ItemKind>,
     pub exclude_ids: Vec<Id>,
+    /// Only these stored items: the members of a collection, the credits of a person. The engine fills it with ids it
+    /// read itself, so unlike `ItemQuery::ids` it has no upper limit; an empty list finds nothing.
+    pub among: Option<Vec<Id>>,
     /// Each group: somewhere below at least one of these (the tracks of two artists).
     pub below: Vec<Vec<Id>>,
     /// The sort name starts with this. All three name filters compare with [`fold_name`].

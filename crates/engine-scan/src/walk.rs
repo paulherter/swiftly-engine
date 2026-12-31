@@ -187,7 +187,7 @@ pub(crate) fn photo_ext(ext: &str) -> bool {
         .any(|e| ext.eq_ignore_ascii_case(e))
 }
 
-fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())

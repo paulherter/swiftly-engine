@@ -12,7 +12,6 @@
   import { issueRights } from '../state/issues.svelte';
   import { issuesAny } from '../issues';
   import { liveFlag } from '../state/livetv.svelte';
-  import { features } from '../state/features.svelte';
   import { musicFlag } from '../state/music.svelte';
   import { photosFlag } from '../state/photos.svelte';
   import { booksFlag } from '../state/books.svelte';
@@ -27,7 +26,7 @@
   import { ask } from '../parts/ask';
   import { share } from '../parts/share';
   import { frame } from '../state/frame.svelte';
-  import { inMusic, isOn, navRows, type NavRow, onTitle } from '../nav.svelte';
+  import { inMusic, isOn, navRows, type NavRow, onTitle, searchHref } from '../nav.svelte';
   onMount(() => {
     void requestsFlag.refresh();
     void issueRights.load();
@@ -43,7 +42,7 @@
   // The way back stands on every page of a wide window; on the areas of the side bar it has nowhere to go and keeps its place.
   const rest = $derived(!onDetail && !onSearch && [...navRows(music).map((r) => r.id.replace(/^\/library\/.*/, '/library/[kind]')), '/watchlist', '/music/library'].includes(page.route.id ?? ''));
   const back = () => void (history.length > 1 ? history.back() : goto(resolve('/')));
-  const tabs = $derived([...navRows(music).slice(0, 4), { id: '/search', label: t('Suche'), href: resolve('/search'), sign: 'search', lit: 'searchF' } as NavRow]);
+  const tabs = $derived([...navRows(music).slice(0, 4), { id: '/search', label: t('Suche'), href: searchHref(music), sign: 'search', lit: 'searchF' } as NavRow]);
   // Live search: a click into the field or the first letter opens the search page (remembering where you came from), the page
   // itself looks up what is typed after a short pause. An emptied field shows the last words; Esc in it goes back.
   if (onSearchAtStart()) search.text = queryParam(page.url, 'q');
@@ -54,7 +53,7 @@
     if (onSearch) return;
     search.origin = page.url.pathname + page.url.search + page.url.hash;
     const text = search.text.trim();
-    void goto(resolve('/search') + (text ? `?q=${encodeURIComponent(text)}` : ''), { reset: false });
+    void goto(searchHref(music, text), { reset: false });
   }
   const typing = () => void (search.text.trim() && open());
   function keys(e: KeyboardEvent) {
@@ -104,10 +103,7 @@
     // Only the settings came or went over this page.
     if (nav.shallow) return;
     shade();
-    if (nav.to?.route.id !== '/search') {
-      search.text = '';
-      search.music = features.musicPages && (nav.to?.route.id ?? '').startsWith('/music');
-    }
+    if (nav.to?.route.id !== '/search') search.text = '';
   });
 
   // On a phone the areas that found no place in the bar at the bottom stand in the profile.

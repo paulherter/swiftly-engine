@@ -59,6 +59,14 @@ impl DiscoverSource for Tmdb {
             })
         })
     }
+    /// Everybody may see every title of the catalogue: what the library adds is another matter.
+    fn raw(&self, _: &str, _: &[(String, String)]) -> DFut<'_, Value> {
+        let of =
+            json!([{"iso_3166_1": "DE", "rating": "0", "release_dates": [{"certification": "0"}]}]);
+        Box::pin(async move {
+            Ok(json!({"release_dates": {"results": of}, "content_ratings": {"results": of}}))
+        })
+    }
 }
 
 /// Keeps what the service emits; the test forwards it to the server's hub.
@@ -144,6 +152,80 @@ impl AvailabilityRepo for Holds {
     fn library_item(&self, _: RequestKind, tmdb: i64) -> engine_domain::Result<Option<Id>> {
         Ok(Some(if tmdb == 42 { self.0 } else { self.1 }))
     }
+}
+
+/// A library by number: the titles are named here as somebody named them, not as in the catalogue.
+struct Shelf(Vec<(RequestKind, i64, Vec<Id>)>);
+impl AvailabilityRepo for Shelf {
+    fn movie_in_library(&self, tmdb: i64) -> engine_domain::Result<bool> {
+        Ok(!self.library_items(RequestKind::Movie, tmdb)?.is_empty())
+    }
+    fn series_seasons(
+        &self,
+        tmdb: Option<i64>,
+        _: Option<i64>,
+    ) -> engine_domain::Result<Option<Vec<SeasonHave>>> {
+        let here = !self
+            .library_items(RequestKind::Tv, tmdb.unwrap_or(0))?
+            .is_empty();
+        Ok(here.then(|| {
+            vec![SeasonHave {
+                season: 1,
+                episodes: 2,
+            }]
+        }))
+    }
+    fn library_items(&self, kind: RequestKind, tmdb: i64) -> engine_domain::Result<Vec<Id>> {
+        let found = self.0.iter().find(|x| x.0 == kind && x.1 == tmdb);
+        Ok(found.map(|x| x.2.clone()).unwrap_or_default())
+    }
+}
+
+/// A title of the catalogue that is here opens its page by its number, whatever it is called here, and only for who may
+/// open it.
+#[tokio::test]
+async fn a_title_of_the_catalogue_names_its_page_here() {
+    let w = world();
+    let (secret, public, show) = (w.secret_movie, w.movie, w.series);
+    let (movie, tv) = (RequestKind::Movie, RequestKind::Tv);
+    let shelf = vec![
+        (movie, 42, vec![secret]),
+        (movie, 43, vec![secret, public]),
+        (movie, 44, vec![public]),
+        (tv, 44, vec![show]),
+    ];
+    let (w, _, _, _) = rig_with(w, move |_| Arc::new(Shelf(shelf)));
+    let (alice, bob) = (w.login("alice").await, w.login("bob").await);
+    let check = async |token: &str, path: &str, item: Option<Id>| {
+        let v = w.send(get(path).token(token)).await.json();
+        assert_eq!(v["inLibrary"], path != "/discover/movie/45", "{v}");
+        let named = v.get("itemId").map(|x| x.as_str().unwrap().to_owned());
+        assert_eq!(named, item.map(|i| i.to_string()), "{path}: {v}");
+        for hidden in [secret, public, show].iter().filter(|x| Some(**x) != item) {
+            assert!(!v.to_string().contains(&hidden.to_string()), "{path}: {v}");
+        }
+    };
+    // Bob may open one library, and the title is in two: he gets the one that is open to him.
+    check(&alice, "/discover/movie/42", Some(secret)).await;
+    check(&alice, "/discover/movie/43", Some(secret)).await;
+    check(&alice, "/discover/movie/44", Some(public)).await;
+    check(&alice, "/discover/tv/44", Some(show)).await;
+    check(&alice, "/discover/movie/45", None).await;
+    check(&bob, "/discover/movie/42", None).await;
+    check(&bob, "/discover/movie/43", Some(public)).await;
+    check(&bob, "/discover/tv/44", None).await;
+    // The library rates its copy above what Alice may see now, the catalogue does not.
+    for (id, rating) in [(secret, "FSK 16"), (public, "FSK 6"), (show, "FSK 16")] {
+        w.repos.set_official_rating(id, Some(rating)).unwrap();
+    }
+    let policy = engine_domain::Policy {
+        parental_rating: Some("12".into()),
+        ..Default::default()
+    };
+    engine_domain::UserRepo::set_policy(&w.repos, w.alice, policy).unwrap();
+    check(&alice, "/discover/movie/42", None).await;
+    check(&alice, "/discover/movie/43", Some(public)).await;
+    check(&alice, "/discover/tv/44", None).await;
 }
 
 fn film(n: u8, user_id: Id, tmdb: i64, state: RequestState) -> Request {
@@ -456,6 +538,19 @@ async fn a_request_change_reaches_the_owner_and_readers_only() {
     // Another plain user and a socket without the topic get nothing.
     assert!(request_msg(&mut plain, 1).await.is_none());
     assert!(request_msg(&mut no_topic, 1).await.is_none());
+    // Taken back in one window: the others hear that it is gone, which says nothing about what it was.
+    svc.delete(&who, r.id).unwrap();
+    w.core.hub().emit(Event::RequestChanged { request: r.id });
+    let gone = json!({"type": "request_removed", "id": r.id.to_string()});
+    for ws in [&mut owner, &mut admin] {
+        let m = loop {
+            let m = next(ws, 5).await.expect("they are told");
+            if m["type"] != "heartbeat" {
+                break m;
+            }
+        };
+        assert_eq!(m, gone);
+    }
     // Everybody with the topic has gone: nobody looks any more.
     for mut ws in [owner, plain, admin] {
         ws.close(None).await.unwrap();

@@ -10,7 +10,7 @@
   const kind = $derived(heroPicture(item?.images));
 </script>
 
-<div class="behind" aria-hidden="true">{#if item && kind}<img src={imageUrl(item.id, kind, 600, item.rev)} alt="" />{/if}</div>
+<div class="behind" aria-hidden="true">{#if item && kind}<img src={imageUrl(item.id, kind, 600, item)} alt="" />{/if}</div>
 
 <style>
   .behind {

@@ -150,11 +150,12 @@ impl Requests {
         self.rt().failed_before.insert(r.id, old);
         if self.c.repo.update_if_state(&r, seen.state)? {
             let url = svc.url.clone();
+            let known = self.sent(r.id)?.filter(|s| s.url == url);
             self.save_sent(
                 r.id,
                 &Sent {
                     url,
-                    ..Sent::default()
+                    ..known.unwrap_or_default()
                 },
             )?;
             self.stuck_touch(r.id);

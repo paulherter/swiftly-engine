@@ -20,6 +20,7 @@
   import Art from '#lib/ui/Art.svelte';
   import DeclineSheet from '#lib/ui/DeclineSheet.svelte';
   import { poster } from '#lib/ui/poster';
+  import { kindWord } from '#lib/requests';
 
   let view = $state<Load<Overview>>(loading);
   let waiting = $state<RequestRow[]>([]);
@@ -76,7 +77,6 @@
   const how = (m: PlayingNow['method']) => (m === 'Transcode' ? t('Umgewandelt') : m === 'DirectStream' ? t('Direct Stream') : t('Direct Play'));
   const where = (p: PlayingNow) => [p.device, p.client, p.ip].filter(Boolean).join(' · ');
   const line = (p: PlayingNow) => [p.title, p.season != null || p.artist ? playingLine(p, t) : ''].filter(Boolean).join(' · ');
-  const kind = (r: RequestRow) => (r.kind === 'tv' ? (r.is4k ? t('Serie in 4K') : t('Serie')) : r.is4k ? t('Film in 4K') : t('Film'));
 </script>
 
 {#if approving}<ApproveSheet request={approving} done={(row) => gone(row.id)} close={() => (approving = null)} />{/if}
@@ -95,7 +95,7 @@
     </Cells>
     <Cells title={t('Wartet auf dich')}>
       {#each waiting as r (r.id)}
-        <Cell title={r.title} sub={[kind(r), r.userId && names[r.userId] ? t('Von {name}', { name: names[r.userId] }) : ''].filter(Boolean).join(' · ')}>
+        <Cell title={r.title} sub={[kindWord(r), r.userId && names[r.userId] ? t('Von {name}', { name: names[r.userId] }) : ''].filter(Boolean).join(' · ')}>
           {#snippet head()}<span class="s-mini-p s-c" use:poster={r.poster}></span>{/snippet}
           {#snippet tail()}
             <span class="pair">

@@ -352,7 +352,7 @@ impl Requests {
                 };
                 if self.removed_there(&r, since, api).await {
                     self.stuck_forget(r.id);
-                    let note = "Radarr oder Sonarr kennt diesen Titel nicht mehr.";
+                    let note = engine_domain::requests::REMOVED_THERE;
                     return Ok(self.fail_from(r, note, RequestState::Processing)?.state
                         == RequestState::Failed);
                 }

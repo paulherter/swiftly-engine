@@ -5,15 +5,16 @@
   import Sign, { type SignName } from '../parts/Sign.svelte';
   import Art from '../ui/Art.svelte';
   import Glow from '../ui/Glow.svelte';
-  import { imageUrl } from '../api/client';
+  import { imageUrl, type Marked } from '../api/client';
   import { sharpWidth } from '../detail-rules';
+  import { HERO_SHARE } from './detail';
   import { tonesOf } from '../image-tone';
   import { frame } from '../state/frame.svelte';
   import { leaves, plain, stands } from '../state/ground.svelte';
   import { t } from '../i18n';
 
-  type Picture = { id: string; kind: 'backdrop' | 'primary'; rev?: number };
-  type Props = { name: string; meta?: string; picture: Picture | null; /** the wide picture of a title that is not here, by its address */ wide?: string | null; facts?: { n?: SignName; /** the colour of a dot before the word */ dot?: string; text: string }[]; /** the hue (degrees) of a title that has no picture here */ tint?: number | null; act?: Snippet; text?: string; credit?: Snippet; /** a person: the round picture over the name instead of a wide one, and the soft light of a root page */ face?: Snippet; light?: { id?: string; rev?: number | string; hue?: number } | null; /** a second quiet line */ more?: string; /** a rail follows the words directly */ tight?: boolean; children?: Snippet };
+  type Picture = { id: string; kind: 'backdrop' | 'primary'; of: Marked };
+  type Props = { name: string; meta?: string; picture: Picture | null; /** the wide picture of a title that is not here, by its address */ wide?: string | null; facts?: { n?: SignName; /** the colour of a dot before the word */ dot?: string; text: string }[]; /** the hue (degrees) of a title that has no picture here */ tint?: number | null; act?: Snippet; text?: string; credit?: Snippet; /** a person: the round picture over the name instead of a wide one, and the soft light of a root page */ face?: Snippet; light?: { id?: string; of?: Marked; hue?: number } | null; /** a second quiet line */ more?: string; /** a rail follows the words directly */ tight?: boolean; children?: Snippet };
   let { name, meta = '', picture, wide = null, facts = [], tint = null, act, text = '', credit, face, light = null, more = '', tight = false, children }: Props = $props();
 
   // The bar above shows the name once this one has scrolled away.
@@ -26,7 +27,7 @@
   /** the wide picture that has loaded */
   let drawn = $state<string | null>(null);
   const hue = $derived(found ?? tint);
-  const key = $derived(picture ? imageUrl(picture.id, picture.kind, 64, picture.rev) : '');
+  const key = $derived(picture ? imageUrl(picture.id, picture.kind, 64, picture.of) : '');
   $effect(() => {
     const k = key;
     if (!k) return void (found = null); // no picture to ask
@@ -69,11 +70,11 @@
 
 <div class="det s-page">
   {#if picture}
-    {#key picture.id}<div use:leaves class="art"><Art id={picture.id} kind={picture.kind} width={sharpWidth(0.62)} rev={picture.rev} eager priority /></div>{/key}
+    {#key picture.id}<div use:leaves class="art"><Art id={picture.id} kind={picture.kind} width={sharpWidth(HERO_SHARE)} of={picture.of} eager priority /></div>{/key}
   {:else if wide}
     {#key wide}<div use:leaves class="art"><img class:loaded={drawn === wide} src={wide} alt="" decoding="async" onload={() => (drawn = wide)} /></div>{/key}
   {:else if face}
-    {#if light}<Glow id={light?.id} rev={light?.rev} hue={light?.hue} />{/if}
+    {#if light}<Glow id={light?.id} of={light?.of} hue={light?.hue} />{/if}
   {:else if hue !== null}
     <div use:leaves class="art" style:background="radial-gradient(90% 110% at 75% 0, hsl({hue} 30% 30% / 0.7), transparent)"></div>
   {/if}

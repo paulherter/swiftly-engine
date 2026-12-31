@@ -1,5 +1,5 @@
 // The own settings of the signed-in user (crates/engine-api-swiftly/src/me_settings.rs). Own account only: no id is ever sent.
-import { ApiError, api, call, csrf } from './core';
+import { ApiError, api, call, csrf, together } from './core';
 import type { User } from './types';
 
 export type SubtitleMode = 'Default' | 'Always' | 'OnlyForced' | 'None' | 'Smart';
@@ -45,7 +45,7 @@ export const meApi = {
   homeLayout: () => call<HomeLayout>('GET', '/me/home-layout'),
   saveHomeLayout: (sections: HomeLayoutRow[]) => call<HomeLayout>('PUT', '/me/home-layout', { sections }),
   resetHomeLayout: () => call<HomeLayout>('DELETE', '/me/home-layout'),
-  settings: () => call<MySettings>('GET', '/me/settings'),
+  settings: () => together<MySettings>('/me/settings'),
   /** `arrivalsSince`: from now on; the first time counts. */
   saveSettings: (p: MySettingsPatch | { arrivalsSince: true }) => call<MySettings>('PUT', '/me/settings', p),
   changePassword: (current: string, next: string) => call<void>('POST', '/me/password', { current, new: next }),

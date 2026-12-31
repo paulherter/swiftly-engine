@@ -1,14 +1,17 @@
 <script lang="ts">
-  import type { MusicRequest, TopArtist } from '../../api/music';
-  import { stateLabel } from '../../requests';
+  import type { OutArtist, RequestRef, TopArtist } from '../../api/music';
   import { t } from '../../i18n';
   import { engineUrl } from '../../api/client';
+  import { askedWord } from '../../music-asked';
+  import { outArtist } from '../../outside-music';
   import MusicTile from './MusicTile.svelte';
 
-  // A chart artist: round like every artist tile. In the library or already asked for, the sub line says so and the tile stops being a button; otherwise a tap asks for the artist (Swiftly Wish for music).
-  let { artist, asked, canAsk, onask }: { artist: TopArtist; asked?: MusicRequest; canAsk: boolean; onask: () => void } = $props();
-  const done = $derived(artist.inLibrary || !!asked);
-  const sub = $derived(artist.inLibrary ? t('In deiner Musik') : asked ? stateLabel(asked).text : '');
+  // An artist of the charts or of the outside catalogue: round like every artist tile. A tap opens the page of the artist and never asks for anything.
+  let { artist, asked }: { artist: TopArtist | OutArtist; asked?: RequestRef | null } = $props();
+  const sub = $derived(artist.inLibrary ? t('In deiner Musik') : asked ? askedWord(asked).text : 'disambiguation' in artist ? (artist.disambiguation ?? '') : '');
+  // Whoever is only looked up has a picture on demand as well; without one the sign for a person stays.
+  const picture = $derived('listenCount' in artist ? artist.pictureUrl : `/swiftly/v1/music/artist-picture/${artist.mbid}`);
+  const cover = $derived('cover' in artist ? artist.cover : undefined);
 </script>
 
-<MusicTile cover={artist.cover} url={artist.pictureUrl ? engineUrl(artist.pictureUrl) : undefined} name={artist.name} {sub} round disabled={done || !canAsk} label={done ? artist.name : t('Anfragen: {title}', { title: artist.name })} onclick={onask} />
+<MusicTile {cover} url={picture ? engineUrl(picture) : undefined} name={artist.name} {sub} round href={outArtist({ mbid: artist.mbid, name: artist.name, url: picture })} />

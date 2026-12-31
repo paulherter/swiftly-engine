@@ -65,6 +65,26 @@ pub struct Quiet {
 }
 
 impl Quiet {
+    /// Of a request that was taken back.
+    pub(super) fn of(
+        number: i64,
+        film: bool,
+        whole: bool,
+        seasons: &BTreeSet<u32>,
+        episodes: Vec<i64>,
+    ) -> Quiet {
+        Quiet {
+            number,
+            film,
+            whole,
+            seasons: if film {
+                Vec::new()
+            } else {
+                seasons.iter().copied().collect()
+            },
+            episodes,
+        }
+    }
     pub fn number(&self) -> i64 {
         self.number
     }

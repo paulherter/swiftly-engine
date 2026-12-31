@@ -84,11 +84,12 @@ fn only_one_place_can_delete_files_of_a_title() {
         places(&all, "\"/queue/{"),
         [files, "engine-requests/src/lidarr.rs"]
     );
-    // A download is cancelled by the delete of a title only.
+    // A download is cancelled by the delete of a title, and by an own request taken back. Neither takes a file with it.
     let titles = "engine-requests/src/service/title_delete.rs";
+    let back = "engine-requests/src/service/take_back.rs";
     let mut cancels = places(&all, "api.cancel(");
     cancels.retain(|n| !n.starts_with("engine-requests/src/music/"));
-    assert_eq!(cancels, [titles]);
+    assert_eq!(cancels, [back, titles]);
     // The engine's own way: one line takes a file away, and nothing takes a folder.
     let own = "engine-requests/src/service/title_delete/own.rs";
     let service: Vec<(String, String)> = all

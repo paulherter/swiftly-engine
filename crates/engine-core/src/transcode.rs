@@ -773,6 +773,8 @@ pub struct TranscodeReq {
     /// The client cannot draw text subtitles itself (`SubtitleMethod=Encode`, or the Swiftly plan's
     /// burn-in): burn a text track of the file in.
     pub burn_text: bool,
+    /// Where the player will begin, in ms, when it says so: ffmpeg starts there at once.
+    pub start_ms: Option<u32>,
 }
 
 impl Core {
@@ -872,8 +874,7 @@ impl Core {
     }
 
     /// FAST-1: what `prepare` does for a stream that is about to start. Background work yields
-    /// (the gate sees a stream start), the keyframe index is built when missing, and the head and
-    /// tail of the file (container header, cues / moov) are read once so a spun-down or cold disk
+    /// (the gate sees a stream start), and the head and tail of the file (container header, cues / moov) are read once so a spun-down or cold disk
     /// is awake and the page cache is warm before the first range request. Bounded and off the
     /// request thread; every error is ignored (it only helps).
     pub(crate) fn warm_source(&self, file: &FileRow) {
@@ -888,24 +889,40 @@ impl Core {
             return;
         };
         let (path, roots) = (dir.path.join(&file.name), lib.roots.clone());
-        let t = self.inner.transcoder.clone();
         let _ = std::thread::Builder::new()
             .name("play-warm".into())
             .spawn(move || {
-                let Ok(opened) = open_inside(&path, &roots, None) else {
-                    return;
-                };
-                warm_bytes(&opened.file, opened.size);
-                if let Some(t) = t {
-                    t.warm_index(
-                        &opened.path,
-                        opened.size,
-                        i64::try_from(opened.mtime_ns).unwrap_or(i64::MAX),
-                        None,
-                        None,
-                    );
+                if let Ok(opened) = open_inside(&path, &roots, None) {
+                    warm_bytes(&opened.file, opened.size);
                 }
             });
+    }
+
+    /// Builds the keyframe index of a file in the background when it is missing: for a stream that
+    /// is cut into parts. A file that plays as it is needs none, and building it can mean to read
+    /// the whole film from the disk the film is just starting from.
+    pub fn warm_index(&self, file: &FileRow) {
+        let Some(t) = self.inner.transcoder.clone() else {
+            return;
+        };
+        if file.kind != FileKind::Video {
+            return;
+        }
+        let Ok(Some(dir)) = self.r().dirs.get(file.dir_id) else {
+            return;
+        };
+        let Ok(lib) = self.r().libraries.get(dir.library) else {
+            return;
+        };
+        if let Ok(opened) = open_inside(&dir.path.join(&file.name), &lib.roots, None) {
+            t.warm_index(
+                &opened.path,
+                opened.size,
+                i64::try_from(opened.mtime_ns).unwrap_or(i64::MAX),
+                None,
+                None,
+            );
+        }
     }
 
     /// Does the admin allow HEVC output, and which sort can the GPU encode (`Some(ten_bit)`)?
@@ -1176,7 +1193,11 @@ impl Core {
                 _ => None,
             },
         };
-        Ok((t.open(req)?, attrs))
+        let info = match r.start_ms {
+            Some(ms) => t.open_at(req, f64::from(ms) / 1000.0)?,
+            None => t.open(req)?,
+        };
+        Ok((info, attrs))
     }
 
     /// Starts waiting for a segment of `item`'s play session. The item must be visible to the

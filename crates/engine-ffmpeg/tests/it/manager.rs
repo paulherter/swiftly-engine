@@ -477,6 +477,123 @@ fn init_request_waits_for_a_resumed_job_instead_of_restarting_at_zero() {
     assert_eq!(m.job_starts(), 1, "the init part never restarts the job");
 }
 
+/// A resume used to start ffmpeg twice: hls.js asks for the init part alone first, which began at 0.
+#[test]
+fn a_player_that_says_where_it_begins_starts_ffmpeg_once_and_there() {
+    let Some((d, c)) = setup(60) else { return };
+    let mut l = limits();
+    l.wait_timeout = Duration::from_secs(20);
+    let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+    let info = m.open_at(req("b1", "u", &c, false), 31.0).expect("open");
+    let at = info.plan.index_at(31.0);
+    assert!(info.plan.segments[at as usize].start <= 31.0);
+    // Before anything is asked for.
+    let from = Instant::now();
+    while m.job_starts() == 0 && from.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(m.job_starts(), 1, "starts by itself");
+    assert!(m.segment("b1", "u", -1).expect("init").len > 100);
+    assert!(m.segment("b1", "u", i64::from(at)).expect("first").len > 0);
+    assert_eq!(m.job_starts(), 1, "once");
+    // Opened again (master, then main): the running one stays.
+    m.open_at(req("b1", "u", &c, false), 31.0).expect("again");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(m.job_starts(), 1);
+}
+
+/// The same with a disk so slow that no part is there yet, and what happens without the place.
+#[test]
+fn without_a_place_the_init_part_starts_ffmpeg_at_zero_for_nothing() {
+    let Some((d, c)) = setup(120) else { return };
+    let ff = fake_ffmpeg(d.path(), SLEEPER);
+    let m = manager(d.path(), &ff, limits());
+    m.open(req("n1", "u", &c, false)).expect("open");
+    let _ = m.segment("n1", "u", -1);
+    let _ = m.segment("n1", "u", 12);
+    assert_eq!(m.job_starts(), 2);
+    let m = manager(d.path(), &ff, limits());
+    let info = m.open_at(req("n2", "u", &c, false), 72.5).expect("open");
+    let _ = m.segment("n2", "u", -1);
+    let _ = m.segment("n2", "u", i64::from(info.plan.index_at(72.5)));
+    assert_eq!(m.job_starts(), 1);
+}
+
+/// Every start in mid-film ran a second ffmpeg first, only to ask where the seek lands.
+#[test]
+fn a_seek_looks_where_it_lands_only_in_files_without_an_index() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let looks = d.path().join("looks");
+    let ff = fake_ffmpeg(
+        d.path(),
+        &format!(
+            "case \"$*\" in *framecrc*) echo x >> '{}'; exit 0;; esac; sleep 300",
+            looks.display()
+        ),
+    );
+    for (name, times) in [("a.mp4", 0), ("a.mkv", 0), ("a.ts", 1)] {
+        let c = clip(d.path(), name, 60, "aac");
+        let _ = std::fs::remove_file(&looks);
+        let m = manager(d.path(), &ff, limits());
+        m.open(req("l1", "u", &c, false)).expect("open");
+        let _ = m.segment("l1", "u", 5);
+        assert_eq!(m.job_starts(), 1);
+        let n = std::fs::read_to_string(&looks).map_or(0, |t| t.lines().count());
+        assert_eq!(n, times, "{name}");
+    }
+}
+
+/// The parts after a seek begin where the playlist says, without the look before.
+#[test]
+fn parts_after_a_seek_begin_where_the_playlist_says() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (name, gop) in [("a.mp4", 50), ("a.mkv", 50), ("b.mp4", 130), ("b.mkv", 24)] {
+        let c = common::clip_gop(d.path(), name, 90, "aac", gop);
+        let mut l = limits();
+        l.wait_timeout = Duration::from_secs(20);
+        l.restart_gap = Duration::ZERO;
+        let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+        let info = m.open_at(req("p1", "u", &c, false), 40.0).expect("open");
+        let at = info.plan.index_at(40.0);
+        for i in [at, at + 1, 1, 2] {
+            let f = m.segment("p1", "u", i64::from(i)).expect("segment");
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+                .args(["packet=pts_time", "-of", "csv=p=0"])
+                .arg(&f.path)
+                .output()
+                .expect("ffprobe");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let first: f64 = text
+                .lines()
+                .next()
+                .and_then(|l| l.trim_end_matches(',').parse().ok())
+                .unwrap_or(-1.0);
+            let want = info.plan.segments[i as usize].start;
+            assert!(
+                (first - want).abs() < 0.05,
+                "{name} {i}: {first} for {want}"
+            );
+        }
+        m.kill_session("p1", "u");
+    }
+}
+
+#[test]
+fn a_place_is_found_in_the_plan() {
+    let p = engine_ffmpeg::SegmentPlan::uniform(20.0, 6.0);
+    let at: Vec<u32> = [-1.0, 0.0, 5.9, 6.0, 19.0, 99.0]
+        .map(|t| p.index_at(t))
+        .to_vec();
+    assert_eq!(at, [0, 0, 0, 1, 3, 3]);
+}
+
 #[test]
 fn restart_burst_is_capped_per_minute() {
     let Some((d, c)) = setup(120) else { return };
@@ -1642,4 +1759,68 @@ fn an_ffmpeg_that_hangs_on_a_dead_share_does_not_keep_its_place() {
     m.ping("h", "u1");
     let r = m.open(req("p", "u2", &c, true));
     assert!(r.is_ok(), "play start refused: {:?}", r.map(|_| ()));
+}
+
+/// The sound goes on after the picture: ffmpeg cuts at pictures only, so the last piece of the plan is never written and the one
+/// before it is the last. The film stood still a whole piece before its end ("ffmpeg stopped before the segment").
+#[test]
+fn a_picture_shorter_than_its_sound_is_served_to_its_last_piece() {
+    if !have_ffmpeg() {
+        eprintln!("ffmpeg not installed, test skipped");
+        return;
+    }
+    let d = tempfile::tempdir().expect("dir");
+    let c = d.path().join("short.mp4");
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc=duration=11.5:size=160x90:rate=25")
+        .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=13"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt"])
+        .args(["yuv420p", "-c:a", "aac"])
+        .arg(&c)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "clip generation failed");
+    let mut l = limits();
+    l.wait_timeout = Duration::from_secs(20);
+    let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+    let info = m.open(req("tail", "u", &c, true)).expect("open");
+    assert_eq!(info.plan.len(), 3, "{:?}", info.plan);
+    for i in 0..3 {
+        let f = m.segment("tail", "u", i);
+        assert!(f.is_ok_and(|f| f.len > 0), "segment {i}");
+    }
+}
+
+/// The highest piece on the disk is whole only when ffmpeg ended well: after a crash it is a torn one.
+#[test]
+fn the_highest_piece_of_a_crashed_ffmpeg_is_not_served() {
+    let Some((d, c)) = setup(20) else { return };
+    let ff = |code: u8| {
+        fake_ffmpeg(
+            d.path(),
+            &format!(
+                "cp \"{0}/whole.m4s\" 0.m4s; cp \"{0}/whole.m4s\" 1.m4s; sleep 0.2; exit {code}",
+                d.path().display()
+            ),
+        )
+    };
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-v", "error", "-i"])
+        .arg(&c)
+        .args(["-t", "2", "-c", "copy", "-f", "mp4", "-movflags"])
+        .arg("+frag_keyframe+empty_moov+delay_moov+default_base_moof")
+        .arg(d.path().join("whole.m4s"))
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "piece generation failed");
+    for (code, whole) in [(1, false), (0, true)] {
+        let mut l = limits();
+        l.wait_timeout = Duration::from_secs(5);
+        l.restart_gap = Duration::ZERO;
+        let m = manager(&d.path().join(code.to_string()), &ff(code), l);
+        let info = m.open(req("torn", "u", &c, true)).expect("open");
+        assert_eq!(info.plan.len(), 4, "{:?}", info.plan);
+        assert_eq!(m.segment("torn", "u", 1).is_ok(), whole, "exit {code}");
+    }
 }

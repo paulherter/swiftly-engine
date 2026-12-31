@@ -179,14 +179,13 @@ impl Core {
                     }
                 }
                 ItemKind::Album | ItemKind::Artist => {
-                    out.extend(self.visible_rows(
+                    out.extend(self.all_visible_rows(
                         s,
                         ItemQuery {
                             parent: Some(row.id),
                             recursive: true,
                             kinds: vec![ItemKind::Track],
                             sort: vec![(SortField::TrackNumber, SortOrder::Ascending)],
-                            limit: ItemQuery::MAX_LIMIT,
                             ..ItemQuery::default()
                         },
                     )?);
@@ -403,7 +402,7 @@ impl Core {
         Ok(rows)
     }
 
-    /// The items the caller sees in a playlist, a page of them, with their user data.
+    /// The items the caller sees in a playlist, a page of them (`u32::MAX`: all), with their user data.
     pub fn playlist_items(
         &self,
         s: &Session,
@@ -417,7 +416,7 @@ impl Core {
         let wanted: Vec<engine_domain::PlaylistEntry> = seen
             .into_iter()
             .skip(start as usize)
-            .take(limit.min(ItemQuery::MAX_LIMIT) as usize)
+            .take(limit as usize)
             .collect();
         let rows = self.rows_of(s, &wanted)?;
         let window: Vec<(engine_domain::PlaylistEntry, ItemRow)> = wanted
@@ -427,8 +426,11 @@ impl Core {
                 Some((e, r))
             })
             .collect();
-        let rows = window.iter().map(|(_, r)| r.clone()).collect();
-        let views = self.enrich(s, rows, false)?;
+        let mut views = Vec::with_capacity(window.len());
+        for chunk in window.chunks(ItemQuery::MAX_LIMIT as usize) {
+            let rows = chunk.iter().map(|(_, r)| r.clone()).collect();
+            views.extend(self.enrich(s, rows, false)?);
+        }
         let items = window
             .into_iter()
             .zip(views)

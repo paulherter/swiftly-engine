@@ -330,7 +330,9 @@ Neighbours of the list:
 
 `discover` and `requests` are absent when the features are off; `Accept-Language: de` picks German row titles
 (`discover.rows[].title` or `titleKey`). The rows are `DiscoverRow {id, title?, titleKey?, kind, media?,
-items?:[DiscoverItem]}`; a player that has no "Swiftly Wish" page skips them.
+items?:[DiscoverItem]}`; a player that has no "Swiftly Wish" page skips them. `?discover=false` leaves them out, so the
+answer never waits for TMDB. `series` is `{"<episode id>": {id, title, rev, images}}`: the series of every episode in
+`continueWatching` and `nextUp` (absent when there is none, and from servers before Beta 4).
 
 ### `GET /search?q=&kinds=&limit=` (Bearer)
 
@@ -401,6 +403,7 @@ One socket per client, upgrade on `/swiftly/v1/events`. No `Origin` header is ne
      the caller's own devices; administrators see every device (the same view as Jellyfin `/Sessions`), `own` tells
      which are theirs. `id` goes into `/sessions/{id}/…`, `current` is the asking device, `controllable` says it is
      connected and takes commands, `takesPlay` that a film sent to it starts (a browser says no).
+   - `{"type":"request_removed","id":"…"}` (topic `requests`): that request was taken back or deleted; take it off your lists.
    - `{"type":"request","request":{…}}` (topic `requests`): a request was created or changed; `request` is the
      same object as `GET /requests/{id}` (`requests.rs` `request_json_for`). It goes to the owner and to everybody who
      may read that request (managers and the default REQUEST_VIEW right), built per socket, so a person never
@@ -854,6 +857,9 @@ REQUEST_VIEW 16384, …), the booleans are the derived flags an app uses. An adm
   TMDB answers are cached like rows and counted against the shared TMDB budget; each call counts against the
   person's 30 per minute. Built-in service only: with a Seerr proxy on they answer 404 (use the Seerr-compatible routes
   under `/api/v1`, which already serve `/person/{id}`, `/collection/{id}`, `/movie/{id}/similar`).
+- `GET /discover/tv/{id}/season/{season}` → `{"season","episodes":[{"number","title","overview?","airDate?","runtimeMinutes?","still?"}]}`:
+  every episode TMDB lists, in the library or not. `still` goes to `GET /discover/poster?path=&size=still`. Same rights, limits
+  and age filter as the four above; a Seerr answers it too, without `runtimeMinutes`.
 - 403 `forbidden` without the request right on every route above (`need_request`, `service.rs:1627-1633, 1560`).
 
 ### Detail: `GET /discover/{kind}/{id}`
@@ -875,6 +881,10 @@ REQUEST_VIEW 16384, …), the booleans are the derived flags an app uses. An adm
   already holds; `options.partialSeasons: false` means the server requests whole shows only (the sheet then has
   no season picker), `options.specials: false` hides season 0 (`engine-domain/src/requests.rs:894-908`).
 - A movie has `seasons: []` and `seasonsHave: []`.
+- `itemId` (additive, optional): the item of the library with this TMDB number, for `GET /items/{id}`, once it has a file.
+  Open that instead of looking for the title by its name: it can be called differently here. Of a title in several
+  libraries it is one the person may open; absent when they may open none (closed library, age limit). With a
+  Seerr too, there also while `inLibrary` is false because only a part is here.
 - `card.releaseDate` (additive, `yyyy-mm-dd`, absent when TMDB has none): movie `release_date` or show
   `first_air_date`. It may lie in the future: draw the normal cover and write "kommt am 16. Dez." when it is after
   today. The same `releaseDate` sits on every `Card` of a list and on every `DiscoverItem` of a row (movie, show,
@@ -987,11 +997,11 @@ playing never depend on it. Ask again on every start and when the app comes back
   year?, coverUrl, …}], tracks?: […]}`, from MusicBrainz, no album twice. `tracks` stands there only when `kinds` names `track`, and is **empty where only
   whole albums can come**, which is every server of this beta: leave the section away then.
 - Request: `POST /music/requests` `{kind: "artist" | "album", mbid, title, artist?}`; `mbid` is the MusicBrainz id (of an album: the release group). What is
-  already requested answers with that request. 403 without the right, 429 `request_quota_exceeded` when the limit is used up.
+  already requested answers with that request, or with 400 `already requested` when it is somebody else's and the person may not see those. 403 without the right, 429 `request_quota_exceeded` when the limit is used up.
 - `kind: "track"` is taken too, but where only whole albums can come the answer is a request that has ended already: `state: "failed"`,
   `errorCode: "no_single_songs"`. Nobody has to approve it, and it costs nothing of the limit. Say that this server brings whole albums and offer the album.
-- State: `GET /music/requests?mine=true`, `GET /music/requests/{id}`, `DELETE /music/requests/{id}` (own, while `pending`); managers `POST
-  /music/requests/{id}/approve` and `/decline` `{reason?}`. The states are those of films, live as `music_request` on the socket (topic `requests`).
+- State: `GET /music/requests?mine=true`, `GET /music/requests/{id}`, `DELETE /music/requests/{id}` (own, until something of it is here); managers `POST
+  /music/requests/{id}/approve`, `/decline` `{reason?}` and `/retry` (after `failed` or `nobody_has_it`). The states are those of films, live as `music_request` on the socket (topic `requests`).
 - Notices: `music_request_pending` (to who decides), `music_request_approved`, `music_request_available`, `music_request_declined`, `music_request_failed`.
 
 ### One-click flow for an app
@@ -1031,7 +1041,13 @@ drops a notice it already has by its `id`:
 
 ### One notice
 
-`{id, event, titleKey, args, text: {title, sub}, itemId, requestId, issueId, createdAt, readAt, alert}`
+`{id, event, titleKey, args, text: {title, sub}, itemId, about, requestId, issueId, createdAt, readAt, alert}`
+
+`about` is what the notice is about right now, for old ones too; absent on an older server, `null` for one about no title:
+`{kind, itemId, imageTag, tmdbId, mbid, poster, pictureUrl}` (`imageTag`: the mark for the address of the library's picture), `kind` = `movie`, `series`, `artist`, `album` or `track`. Picture: `itemId` in the
+library, else `pictureUrl` (music, 204 = none), else `poster` through `GET /discover/poster`, else a sign of the kind. A tap opens the
+title: `about.itemId` as an album or artist page for music (of a `track` it is the album), never as a film; without it the page of the
+request, or of the outside album or artist by its `mbid`.
 
 `id` only grows and is the cursor. It is a 64-bit whole number (about the time in Unix milliseconds, with gaps) and keeps growing when the
 server goes back to an older database. `text` is ready to show (German or English); `titleKey` and `args` are there for an app with its

@@ -2,34 +2,55 @@
   import { onDestroy, onMount } from 'svelte';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
-  import { resolve } from '$app/paths';
   import { v1 } from '../../api/client';
-  import type { MusicSearch } from '../../api/music';
-  import { queryParam } from '../../format';
+  import type { MusicSearch, OutSearch } from '../../api/music';
+  import { count, queryParam } from '../../format';
+  import { searchHref } from '../../nav.svelte';
+  import { wishQueryOk } from '../../music-rules';
   import { t } from '../../i18n';
+  import { notHereMusic } from '../../outside-music';
   import Btn from '../../parts/Btn.svelte';
   import Sign from '../../parts/Sign.svelte';
   import State from '../../parts/State.svelte';
   import { stands } from '../../state/ground.svelte';
   import { createLiveSearch, type SearchView } from '../../state/live-search';
   import type { Load } from '../../state/load';
+  import { musicFlag } from '../../state/music.svelte';
   import { search } from '../../state/search.svelte';
   import Rail from '../Rail.svelte';
   import StateView from '../StateView.svelte';
+  import ArtistTile from './ArtistTile.svelte';
   import Genres from './Genres.svelte';
   import MusicTile from './MusicTile.svelte';
+  import ReleaseTile from './ReleaseTile.svelte';
   import Songs from './Songs.svelte';
 
   // The search of the music half (app: WideSearchPage.swift): the genres until something is typed, then songs, artists, albums, playlists.
-  let view = $state<SearchView<MusicSearch>>({ kind: 'idle' });
+  // For who may ask for music what is not here follows below; the library never waits for it, and it failing leaves only that part away.
+  type Hits = MusicSearch & { out: OutSearch; down: boolean };
+  const nothing: OutSearch = { artists: [], albums: [] };
+  let view = $state<SearchView<Hits>>({ kind: 'idle' });
   let genres = $state<string[]>([]);
   if (!search.text) search.text = queryParam(page.url, 'q');
   const q = $derived(search.text.trim());
-  const live = createLiveSearch<MusicSearch>({
-    run: (text, signal) => v1.musicSearch(text, signal, 12),
-    isEmpty: (d) => !d.tracks.length && !d.artists.length && !d.albums.length && !d.playlists?.length,
+  async function find(text: string, signal: AbortSignal, part: (d: Hits) => void): Promise<Hits> {
+    if (!musicFlag.ready) await musicFlag.refresh();
+    const away = musicFlag.rights?.request && wishQueryOk(text) ? v1.outMusicSearch(text, signal).catch(() => null) : nothing;
+    const own = await v1.musicSearch(text, signal, 12);
+    part({ ...own, out: nothing, down: false });
+    const out = await away;
+    // The name of an artist finds the artist here but not every album of theirs, and those would come below as if they were missing.
+    const theirs = out?.albums.length ? await Promise.all(own.artists.slice(0, 3).map((a) => v1.musicArtist(a.id).then((p) => p.albums, () => []))) : [];
+    const more = out ? notHereMusic(out, { artists: own.artists, albums: [...own.albums, ...theirs.flat()] }) : nothing;
+    return { ...own, out: { artists: more.artists.slice(0, 10), albums: more.albums.slice(0, 20) }, down: !out };
+  }
+  const here = (d: Hits) => d.tracks.length + d.artists.length + d.albums.length + (d.playlists?.length ?? 0);
+  const outside = (d: Hits) => d.out.artists.length + d.out.albums.length;
+  const live = createLiveSearch<Hits>({
+    run: find,
+    isEmpty: (d) => !here(d) && !outside(d) && !d.down,
     onView: (v) => (view = v),
-    onPause: (text) => replaceState(`${resolve('/search')}?q=${encodeURIComponent(text)}`, page.state)
+    onPause: (text) => replaceState(searchHref(true, text), page.state)
   });
   $effect(() => live.input(q));
   onDestroy(live.dispose);
@@ -37,7 +58,7 @@
   const shown = $derived(view.kind === 'results' ? view.data : view.kind === 'loading' ? view.previous : null);
   const first = $derived(shown?.albums.find((a) => a.cover)?.cover ?? shown?.tracks.find((x) => x.cover)?.cover);
   stands(() => (first ? { kind: 'glow', cover: first } : { kind: 'plain' }));
-  const other = (v: SearchView<MusicSearch>): Exclude<Load<unknown>, { kind: 'ready' }> => (v.kind === 'idle' || v.kind === 'empty' || v.kind === 'results' ? { kind: 'empty' } : v);
+  const other = (v: SearchView<Hits>): Exclude<Load<unknown>, { kind: 'ready' }> => (v.kind === 'idle' || v.kind === 'empty' || v.kind === 'results' ? { kind: 'empty' } : v);
   const opened = (e: MouseEvent) => void ((e.target as Element).closest('a, button') && search.remember());
   function clear() {
     search.text = '';
@@ -61,6 +82,11 @@
       {#if shown.artists.length}<Rail title={t('Künstler')} shape="cover">{#each shown.artists as a (a.id)}<MusicTile artist={a} />{/each}</Rail>{/if}
       {#if shown.albums.length}<Rail title={t('Alben')} shape="cover">{#each shown.albums as a (a.id)}<MusicTile album={a} />{/each}</Rail>{/if}
       {#if shown.playlists?.length}<Rail title={t('Playlists')} shape="cover">{#each shown.playlists as p (p.id)}<MusicTile playlist={p} />{/each}</Rail>{/if}
+      {#if outside(shown)}
+        <div class="s-res" class:s-more={here(shown) > 0}><h2>{t('Nicht auf deinem Server')}</h2><small>{count(outside(shown))}</small></div>
+        {#if shown.out.artists.length}<Rail title={t('Künstler')} shape="cover">{#each shown.out.artists as a (a.mbid)}<ArtistTile artist={a} asked={a.requested} />{/each}</Rail>{/if}
+        {#if shown.out.albums.length}<Rail title={t('Alben')} shape="cover">{#each shown.out.albums as a (a.mbid)}<ReleaseTile release={a} asked={a.requested} named />{/each}</Rail>{/if}
+      {:else if shown.down}<p class="s-hint">{here(shown) ? '' : t('Auf deinem Server gibt es dazu nichts.')} {t('Was nicht auf deinem Server ist, lässt sich gerade nicht suchen. Versuch es später noch mal.')}</p>{/if}
     </div>
   {:else}
     <StateView state={other(view)} retry={() => live.retry()}>
@@ -77,3 +103,11 @@
     </StateView>
   {/if}
 </div>
+
+<style>
+  .s-hint {
+    font-size: var(--p-15);
+    line-height: var(--p-21);
+    color: var(--color-text-secondary);
+  }
+</style>

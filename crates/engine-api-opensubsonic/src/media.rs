@@ -144,6 +144,12 @@ fn conversion_wanted(
 /// only) and ffmpeg is there; otherwise, and for `download`, the original file. A conversion that
 /// does not work out is no error either: the song plays as it is.
 pub(crate) async fn stream(call: &Call, download: bool) -> Result<Out, Fail> {
+    if download && !call.s.user.policy.enable_content_downloading {
+        return Err(Fail::new(
+            50,
+            "User is not authorized for the given operation",
+        ));
+    }
     let id = call.p.id("id")?;
     let range = call
         .parts

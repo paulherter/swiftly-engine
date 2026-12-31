@@ -30,7 +30,7 @@ use engine_domain::notice::{
     DevicePush, NOTICE_KEEP_MS, NewNotice, Notice, NoticeDevice, NoticePref, NoticeRepo,
     effective_prefs,
 };
-use engine_domain::requests::RequestState;
+use engine_domain::requests::{RequestState, was_removed};
 use engine_domain::{EngineError, Event, EventSink, Id, ItemKind, NotifyEvent, Result, ScanState};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -53,6 +53,21 @@ pub struct MusicBrief {
     pub error: Option<String>,
 }
 
+/// What a notice is about as it is right now, for its picture and its page. Never stored: old rows have it too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeAbout {
+    /// `movie`, `series`, `artist`, `album` or `track`.
+    pub kind: &'static str,
+    /// The title in the library, once it is here and the person may open it. Of a song it is the album.
+    pub item: Option<Id>,
+    /// The mark of its picture there.
+    pub tag: Option<String>,
+    pub tmdb_id: Option<i64>,
+    pub mbid: Option<String>,
+    /// The poster of the request at TMDB (`/abc.jpg`).
+    pub poster: Option<String>,
+}
+
 /// Who is who, read from the database (blocking calls).
 pub trait NoticeFacts: Send + Sync {
     /// Of these titles the ones the person may see right now. An unknown title and a failed read are
@@ -62,6 +77,10 @@ pub trait NoticeFacts: Send + Sync {
     /// to them or gone, not when they lost the right it needs, not when that cannot be told. The one
     /// gate for the list, the count, the sockets and the way to the phone.
     fn may_see(&self, user: Id, rows: &[Notice]) -> Vec<bool>;
+    /// What each of these is about; `None`: about no title.
+    fn about(&self, _user: Id, rows: &[Notice]) -> Vec<Option<NoticeAbout>> {
+        vec![None; rows.len()]
+    }
     /// Users who manage issues (administrators and holders of the right).
     fn issue_managers(&self) -> Vec<Id> {
         Vec::new()
@@ -70,6 +89,12 @@ pub trait NoticeFacts: Send + Sync {
     fn request_managers(&self) -> Vec<Id> {
         Vec::new()
     }
+    /// The people besides its owner who asked for this too, for whom it is here now and who were not told yet.
+    fn arrived_for(&self, _request: Id) -> Vec<Id> {
+        Vec::new()
+    }
+    /// They were told.
+    fn told_too(&self, _request: Id, _users: &[Id]) {}
     /// Who hears about a newer version.
     fn administrators(&self) -> Vec<Id> {
         Vec::new()
@@ -235,12 +260,24 @@ impl Notices {
 
     // ---- producers (blocking; the worker runs them off the async threads) ----
 
-    /// A video request changed: tell its owner about approved, available, declined, failed.
+    /// A video request changed: tell its owner about approved, available, declined, failed, and who asked for the same that it
+    /// is here.
     pub fn on_request(&self, id: Id) {
         let l = &self.c.lookup;
         let (Some(r), Some(x)) = (l.request(id), l.request_extra(id)) else {
             return;
         };
+        // Whoever asked for the same hears it as well, for a show once their own seasons are here.
+        let too = self.c.facts.arrived_for(id);
+        for user in &too {
+            let args = json!({"title": r.title, "year": r.year, "reason": null});
+            let mut n = self.base(*user, NotifyEvent::RequestAvailable, args);
+            n.request_id = Some(id);
+            self.put(n);
+        }
+        if !too.is_empty() {
+            self.c.facts.told_too(id, &too);
+        }
         if r.state == RequestState::Pending {
             // A new request waits: every manager hears it once (the unique row per request and
             // person keeps a second change of the same request from adding another).
@@ -261,6 +298,7 @@ impl Notices {
             RequestState::Approved => NotifyEvent::RequestApproved,
             RequestState::Available => NotifyEvent::RequestAvailable,
             RequestState::Declined => NotifyEvent::RequestDeclined,
+            RequestState::Failed if was_removed(x.error.as_deref()) => return,
             RequestState::Failed => NotifyEvent::RequestFailed,
             _ => return,
         };
@@ -307,15 +345,25 @@ impl Notices {
             RequestState::Approved => NotifyEvent::MusicRequestApproved,
             RequestState::Available => NotifyEvent::MusicRequestAvailable,
             RequestState::Declined => NotifyEvent::MusicRequestDeclined,
+            RequestState::Failed if was_removed(m.error.as_deref()) => return,
             RequestState::Failed => NotifyEvent::MusicRequestFailed,
             _ => return,
         };
-        let mut n = self.base(
-            m.owner,
-            event,
-            json!({"title": m.title, "artist": m.artist, "kind": m.kind,
-                   "reason": m.error.as_deref().map(short)}),
-        );
+        let mut args = json!({"title": m.title, "artist": m.artist, "kind": m.kind,
+                              "reason": m.error.as_deref().map(short)});
+        if m.state == RequestState::Failed {
+            // As with films: who decides hears it too, and only they read why.
+            let managers = self.c.facts.music_managers();
+            for user in managers.iter().filter(|u| **u != m.owner) {
+                let mut n = self.base(*user, event, args.clone());
+                n.request_id = Some(id);
+                self.put(n);
+            }
+            if !managers.contains(&m.owner) {
+                args["reason"] = Value::Null;
+            }
+        }
+        let mut n = self.base(m.owner, event, args);
         n.request_id = Some(id);
         self.put(n);
     }
@@ -460,6 +508,11 @@ impl Notices {
             .zip(may)
             .filter_map(|(n, ok)| ok.then_some(n))
             .collect()
+    }
+
+    /// See [`NoticeFacts::about`].
+    pub fn about(&self, user: Id, rows: &[Notice]) -> Vec<Option<NoticeAbout>> {
+        self.c.facts.about(user, rows)
     }
 
     /// `after` given: what is newer than that id, oldest first (catching up). Else the newest

@@ -385,6 +385,7 @@ impl Core {
             max_sample_rate: None,
             subtitle_index: None,
             burn_text: false,
+            start_ms: None,
         };
         Ok((s, session.item, req))
     }
@@ -414,6 +415,7 @@ impl Core {
             max_sample_rate: None,
             subtitle_index: p.subtitle_index,
             burn_text: p.burn,
+            start_ms: None,
         };
         Ok((s, session.item, req))
     }

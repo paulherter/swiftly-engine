@@ -99,6 +99,14 @@ impl engine_domain::requests::AvailabilityRepo for Holds {
 }
 
 fn service_with(mock: Mock, held: Option<engine_domain::Id>) -> (Requests, Mock) {
+    service_at(mock, held, Arc::new(|| 1_764_633_600_000))
+}
+
+fn service_at(
+    mock: Mock,
+    held: Option<engine_domain::Id>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> (Requests, Mock) {
     let store = Store::new();
     let svc = Requests::new(RequestsConfig {
         repo: Arc::new(store.clone()),
@@ -110,7 +118,7 @@ fn service_with(mock: Mock, held: Option<engine_domain::Id>) -> (Requests, Mock)
         settings: Arc::new(store.clone()),
         users: Arc::new(store.clone()),
         sink: Arc::new(NoSink),
-        clock: Arc::new(|| 1_764_633_600_000),
+        clock,
         seal: Seal::new(b"test-master-key"),
         connector: Arc::new(HttpConnector),
         discover: Some(Arc::new(mock.clone())),
@@ -454,6 +462,57 @@ async fn the_home_does_not_wait_for_a_slow_tmdb() {
         !rows.is_empty() && rows.iter().all(|r| r.get("items").is_none()),
         "rows without titles are fine"
     );
+}
+
+#[tokio::test]
+async fn a_client_without_the_rows_never_waits_for_tmdb() {
+    let slow = Mock {
+        delay_ms: 6_000,
+        ..Mock::default()
+    };
+    let (w, app, mock) = rig_with(slow, false);
+    let bob = w.login("bob").await;
+    let t = std::time::Instant::now();
+    let (s, h) = call(&app, Method::GET, "/home?discover=false", &bob, None).await;
+    assert_eq!(s, StatusCode::OK, "{h}");
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(1_500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(h.get("discover").is_none());
+    assert_eq!(h["requests"]["canRequest"], true, "the rest is there");
+    assert!(mock.paths.lock().unwrap().is_empty(), "nobody was asked");
+}
+
+/// The tiles of the start page show an episode under its series: the answer brings it along.
+#[tokio::test]
+async fn the_home_names_the_series_of_its_episodes() {
+    let (w, app, _) = rig();
+    let alice = w.login("alice").await;
+    let list = format!("/items?parentId={}&kind=episode&recursive=true", w.series);
+    let (_, eps) = call(&app, Method::GET, &list, &alice, None).await;
+    let first = eps["items"][0]["id"].as_str().unwrap().to_owned();
+    let begun = Some(serde_json::json!({"positionMs": 600_000}));
+    let (s, v) = call(
+        &app,
+        Method::PATCH,
+        &format!("/user-data/{first}"),
+        &alice,
+        begun,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, h) = call(&app, Method::GET, "/home?discover=false", &alice, None).await;
+    assert_eq!(h["continueWatching"][0]["id"], first.as_str(), "{h}");
+    let one = format!("/items/{}", w.series);
+    let (_, series) = call(&app, Method::GET, &one, &alice, None).await;
+    let told = &h["series"][&first];
+    for k in ["id", "title", "rev"] {
+        assert_eq!(told[k], series[k], "{k}");
+    }
+    let pictures = |v: &Value| v.get("images").cloned().unwrap_or(serde_json::json!({}));
+    assert_eq!(pictures(told), pictures(&series));
 }
 
 #[tokio::test]
@@ -950,6 +1009,10 @@ fn browse_mock() -> Mock {
                 json!({"id": 9, "name": "Saga", "parts": [film(11, "Part 1"), film(12, "Part 2")]}),
             ),
             (
+                "tv/10/season/2".into(),
+                json!({"episodes": [{"episode_number": 1, "name": "Start", "air_date": "2026-01-02", "runtime": 45, "still_path": "/s.jpg"}]}),
+            ),
+            (
                 "movie/10/similar".into(),
                 json!({"results": [film(21, "Like A")]}),
             ),
@@ -1032,6 +1095,38 @@ async fn person_collection_and_related_pages_answer_with_marked_cards() {
 }
 
 #[tokio::test]
+async fn a_season_lists_its_episodes_for_who_may_see_the_series() {
+    let (w, app, mock) = rig_with(browse_mock(), false);
+    let (alice, bob) = (w.login("alice").await, w.login("bob").await);
+    let uri = "/discover/tv/10/season/2";
+    let (s, v) = call(&app, Method::GET, uri, &alice, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({"season": 2, "episodes": [{"number": 1, "title": "Start", "airDate": "2026-01-02", "runtimeMinutes": 45, "still": "/s.jpg"}]})
+    );
+    // Asked again it comes out of the cache.
+    let before = mock.paths.lock().unwrap().len();
+    let (s, _) = call(&app, Method::GET, uri, &bob, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(mock.paths.lock().unwrap().len(), before);
+    let (s, _) = call(&app, Method::GET, "/discover/tv/0/season/2", &alice, None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Above the age limit (the mock knows no rating) the series is "not found", and so is its season.
+    engine_domain::UserRepo::set_policy(
+        &w.repos,
+        w.alice,
+        engine_domain::Policy {
+            parental_rating: Some("6".into()),
+            ..engine_domain::Policy::default()
+        },
+    )
+    .unwrap();
+    let (s, _) = call(&app, Method::GET, uri, &alice, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn the_browse_pages_need_the_request_right_and_the_built_in_service() {
     let (w, _app, _) = rig_with(browse_mock(), false);
     let alice = w.login("alice").await;
@@ -1078,6 +1173,7 @@ async fn the_browse_pages_need_the_request_right_and_the_built_in_service() {
         "/discover/collection/9",
         "/discover/movie/10/similar",
         "/discover/tv/10/recommended",
+        "/discover/tv/10/season/2",
     ] {
         let (s, _) = call(&app2, Method::GET, uri, &alice, None).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
@@ -1178,4 +1274,90 @@ async fn without_the_music_switch_the_rows_an_admin_sorts_name_no_music_and_keep
     let (_, v) = call(&on, Method::GET, at, &root, None).await;
     assert_eq!(music(&v), stored, "nothing stored is lost");
     assert_eq!(v["sliders"][0], rows[0], "the new order holds");
+}
+
+/// The rows of the start page are older than five minutes and TMDB takes 1.5 s: the page comes with
+/// what was kept. (The time is printed: it is the before and after of the start page.)
+#[tokio::test]
+async fn the_home_comes_at_once_with_the_kept_row() {
+    use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
+    let slow = Mock {
+        delay_ms: 1_500,
+        ..Mock::default()
+    };
+    let w = world();
+    let now = Arc::new(AtomicI64::new(1_764_633_600_000));
+    let clock = Arc::clone(&now);
+    let (svc, mock) = service_at(slow, None, Arc::new(move || clock.load(SeqCst)));
+    let app = w.app.clone().layer(axum::Extension(svc.clone()));
+    let bob = w.login("bob").await;
+    call(&app, Method::GET, "/home", &bob, None).await;
+    // The three rows a start page asks for are there.
+    while svc.tmdb_inflight() > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let (_, first) = call(&app, Method::GET, "/home", &bob, None).await;
+    let asked = || mock.paths.lock().unwrap().len();
+    assert_eq!(asked(), 3);
+    now.fetch_add(3_600_000, SeqCst);
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let t = std::time::Instant::now();
+        let (s, h) = call(&app, Method::GET, "/home", &bob, None).await;
+        took.push(t.elapsed());
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            h["discover"], first["discover"],
+            "the same shape and titles"
+        );
+        assert!(h["discover"]["rows"][0]["items"].is_array());
+    }
+    eprintln!("GET /home with an old copy, TMDB takes 1.5 s: {took:?}");
+    assert!(took[0] < std::time::Duration::from_millis(700), "{took:?}");
+    while svc.tmdb_inflight() > 0 || asked() < 6 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked(), 6, "each row was renewed once");
+}
+
+/// Nothing is kept yet and TMDB is slow or hangs: the start page comes without titles in its rows,
+/// the calls go on behind it, and the next one has them.
+#[tokio::test]
+async fn the_first_home_does_not_wait_and_the_next_one_has_the_row() {
+    use std::time::{Duration, Instant};
+    for (delay_ms, comes) in [(1_500, true), (600_000, false)] {
+        let slow = Mock {
+            delay_ms,
+            ..Mock::default()
+        };
+        let w = world();
+        let (svc, mock) = service_with(slow, None);
+        let app = w.app.clone().layer(axum::Extension(svc.clone()));
+        let bob = w.login("bob").await;
+        let t = Instant::now();
+        let (s, h) = call(&app, Method::GET, "/home", &bob, None).await;
+        let took = t.elapsed();
+        assert_eq!(s, StatusCode::OK);
+        assert!(took < Duration::from_millis(800), "{delay_ms}: {took:?}");
+        // The same rows with their names, only the titles are missing.
+        let mut want = golden_rows(Value::Null);
+        want["rows"][0].as_object_mut().unwrap().remove("items");
+        assert_eq!(h["discover"], want);
+        assert_eq!(h["requests"], json!({"canRequest": true, "pending": 0}));
+        if !comes {
+            continue;
+        }
+        while svc.tmdb_inflight() > 0 {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "the calls never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let t = Instant::now();
+        let (_, h) = call(&app, Method::GET, "/home", &bob, None).await;
+        assert!(t.elapsed() < Duration::from_millis(800));
+        assert_eq!(h["discover"]["rows"][0]["items"][0]["tmdbId"], 10, "{h}");
+        assert_eq!(mock.paths.lock().unwrap().len(), 3, "nobody asked twice");
+    }
 }

@@ -1,41 +1,52 @@
 <script lang="ts">
-  import Icon from '#lib/ui/Icon.svelte';
+  import { openRequest, outAlbum, outArtist } from '../../outside-music';
   import StateView from '#lib/ui/StateView.svelte';
-  import { onMount, onDestroy } from 'svelte';
-  import { ApiError, engineUrl, v1 } from '../../api/client';
+  import { onMount, onDestroy, untrack } from 'svelte';
+  import { engineUrl, v1 } from '../../api/client';
   import { errorText } from '../../api/error-text';
-  import type { MbSearch, MusicRequest } from '../../api/music';
+  import type { MusicRequest } from '../../api/music';
   import { settle, loading, type Load } from '../../state/load';
   import { musicFlag } from '../../state/music.svelte';
+  import { followMusic, put } from '../../state/music-live';
   import { session } from '../../state/session.svelte';
-  import { stateLabel } from '../../requests';
-  import { releaseType, wishQueryOk } from '../../music-rules';
-  import { t } from '../../i18n';
+  import { askedWord, foundNone, maySearchAgain, mayTakeBack, sureToTakeBack, takeBackWord } from '../../music-asked';
+    import { t } from '../../i18n';
   import { serverEn } from '../../i18n/said';
-  import Cover from './Cover.svelte';
   import '../wish.css';
+  import DeclineSheet from '../DeclineSheet.svelte';
   import Rail from '../Rail.svelte';
+  import Cover from './Cover.svelte';
   import ReleaseTile from './ReleaseTile.svelte';
   import { loadReleases, cachedReleases } from '../../state/new-releases';
   import type { NewReleases, TopArtists } from '../../api/music';
   import ArtistTile from './ArtistTile.svelte';
   import { loadTopArtists, cachedTopArtists } from '../../state/top-artists';
 
-  // "Musik anfragen" inside Anfragen: look an artist or album up at MusicBrainz, ask for it, follow its state. Swiftly Wish for music.
+  // The music half of Anfragen: what was asked for and how it stands, and two rows to find something. Searching is the job of the one search (MusicFind), asking that of the page behind a tile (Ask). Swiftly Wish for music.
   let { flush = false }: { flush?: boolean } = $props();
   let mine = $state<Load<MusicRequest[]>>(loading);
-  let q = $state('');
-  let found = $state<{ kind: 'idle' } | { kind: 'busy' } | { kind: 'ready'; data: MbSearch } | { kind: 'failed'; text: string }>({ kind: 'idle' });
   let notice = $state('');
   let busy = $state('');
-  // what was asked in this visit, by mbid, so a button turns into the state at once
-  let asked = $state<Record<string, MusicRequest>>({});
   const rights = $derived(musicFlag.rights);
   // Who decides finds what waits first, as in the requests of films.
   const waiting = $derived(rights?.manage && mine.kind === 'ready' ? mine.data.filter((r) => r.state === 'pending') : []);
   const latest = $derived(mine.kind === 'ready' ? (rights?.manage ? mine.data.filter((r) => r.state !== 'pending') : mine.data) : []);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let ctl: AbortController | undefined;
+
+  /** Counts what changed here by hand or by word of the server: an answer asked for before that is older. */
+  let changes = 0;
+  function change(data: MusicRequest[]) {
+    changes++;
+    mine = { kind: 'ready', data };
+  }
+  async function look() {
+    let before: number;
+    let data: MusicRequest[];
+    do {
+      before = changes;
+      data = await v1.musicRequests(!musicFlag.rights?.manage);
+    } while (before !== changes);
+    mine = { kind: 'ready', data };
+  }
 
   async function load() {
     mine = loading;
@@ -43,6 +54,19 @@
     if (!musicFlag.rights) await musicFlag.refresh();
     mine = await settle(() => v1.musicRequests(!musicFlag.rights?.manage), (r) => r.length === 0 && false);
   }
+  // The rows move by themselves: a state, a percent, a request somebody made just now.
+  const shown = $derived(mine.kind === 'ready');
+  $effect(() => {
+    if (!shown) return;
+    const now = () => (mine.kind === 'ready' ? mine.data : []);
+    return untrack(() =>
+      followMusic({
+        look,
+        now,
+        told: (r) => change(put(now(), r, { id: session.user?.id, manage: musicFlag.rights?.manage }))
+      })
+    ).stop;
+  });
   // "Neue Alben": the same MusicBrainz row as on the music start page, shown only to people who may ask. A throttled or failed answer leaves the row away.
   let rel = $state<NewReleases | null>(cachedReleases());
   // "Beliebte Künstler": sitewide charts. The engine answers empty when the row is off or the source is down; then the row stays away.
@@ -62,110 +86,81 @@
     releases(true);
   });
   onDestroy(() => {
-    clearTimeout(timer);
     clearTimeout(relRetry);
-    ctl?.abort();
   });
 
-  function typed() {
-    clearTimeout(timer);
-    ctl?.abort();
-    if (!wishQueryOk(q)) {
-      found = { kind: 'idle' };
-      return;
-    }
-    found = { kind: 'busy' };
-    timer = setTimeout(async () => {
-      ctl = new AbortController();
-      try {
-        found = { kind: 'ready', data: await v1.musicBrainzSearch(q.trim(), ctl.signal) };
-      } catch (e) {
-        if (ctl.signal.aborted) return;
-        // 429 and 502 both mean "try again later"; the engine itself down looks the same to the page.
-        found = { kind: 'failed', text: e instanceof ApiError && e.kind === 'unauthorized' ? errorText(e) : t('Die Suche antwortet gerade nicht. Versuch es gleich noch mal.') };
-      }
-    }, 400);
-  }
-
-  const askText = (e: unknown) =>
-    e instanceof ApiError && e.code === 'request_quota_exceeded'
-      ? t('Dein Limit für Musik-Anfragen ist erreicht. Später geht es wieder.')
-      : e instanceof ApiError && e.kind === 'server' && e.code === 'forbidden'
-        ? t('Das darfst du nicht.')
-        : errorText(e);
-
-  async function ask(kind: 'artist' | 'album', mbid: string, title: string, artist?: string) {
-    if (busy || asked[mbid]) return;
-    busy = mbid;
-    notice = '';
-    try {
-      const r = await v1.musicRequest(kind, mbid, title, artist);
-      asked = { ...asked, [mbid]: r };
-      if (mine.kind === 'ready') mine = { kind: 'ready', data: [r, ...mine.data.filter((x) => x.id !== r.id)] };
-      else mine = { kind: 'ready', data: [r] };
-    } catch (e) {
-      notice = askText(e);
-    } finally {
-      busy = '';
-    }
-  }
   async function withdraw(r: MusicRequest) {
-    if (busy) return;
+    if (busy || !(await sureToTakeBack(r))) return;
     busy = r.id;
     notice = '';
     try {
       await v1.musicWithdraw(r.id);
-      if (mine.kind === 'ready') mine = { kind: 'ready', data: mine.data.filter((x) => x.id !== r.id) };
-      asked = Object.fromEntries(Object.entries(asked).filter(([, v]) => v.id !== r.id));
+      if (mine.kind === 'ready') change(mine.data.filter((x) => x.id !== r.id));
     } catch (e) {
       notice = errorText(e);
     } finally {
       busy = '';
     }
   }
-  async function decide(r: MusicRequest, yes: boolean) {
+  let declining = $state<MusicRequest | null>(null);
+  const swap = (n: MusicRequest) => {
+    if (mine.kind === 'ready') change(mine.data.map((x) => (x.id === n.id ? n : x)));
+  };
+  const approve = (r: MusicRequest) => doing(r, () => v1.musicApprove(r.id));
+  const again = (r: MusicRequest) => doing(r, () => v1.musicRetry(r.id));
+  async function doing(r: MusicRequest, run: () => Promise<MusicRequest>) {
     if (busy) return;
     busy = r.id;
+    notice = '';
     try {
-      const n = yes ? await v1.musicApprove(r.id) : await v1.musicDecline(r.id);
-      if (mine.kind === 'ready') mine = { kind: 'ready', data: mine.data.map((x) => (x.id === n.id ? n : x)) };
+      swap(await run());
     } catch (e) {
       notice = errorText(e);
     } finally {
       busy = '';
     }
   }
-  const stateOf = (mbid: string, list: MusicRequest[]) => asked[mbid] ?? list.find((x) => x.mbid === mbid);
+  const stateOf = (mbid: string) => (mine.kind === 'ready' ? openRequest(mine.data, mbid) : undefined);
+  /** The engine's own route for what is not here; it answers nothing where there is no picture, then the sign stays. */
+  const pictureOf = (r: MusicRequest) => (r.kind === 'artist' ? `/swiftly/v1/music/artist-picture/${r.mbid}` : r.kind === 'album' ? `/swiftly/v1/music/cover/release-group/${r.mbid}` : undefined);
+  /** The page of an album or an artist; a single song has none. */
+  const pageOf = (r: MusicRequest) => (r.kind === 'artist' ? outArtist({ mbid: r.mbid, name: r.title, url: pictureOf(r) }) : r.kind === 'album' ? outAlbum({ mbid: r.mbid, name: r.title, artist: r.artist, url: pictureOf(r) }) : undefined);
+  const who = $derived({ id: session.user?.id, manage: rights?.manage });
+  /** The own way out; for what somebody else waits for there is "Ablehnen". */
+  const mayLeave = (r: MusicRequest) => mayTakeBack(r, who) && !(r.state === 'pending' && r.userId !== who.id);
   const kindName = (k: string) => (k === 'artist' ? t('Künstler') : k === 'album' ? t('Album') : t('Titel'));
 </script>
 
 {#snippet rows(list: MusicRequest[])}
   <ul class="wlist">
     {#each list as r (r.id)}
-      {@const st = stateLabel(r)}
+      {@const st = askedWord(r)}
+      {@const to = pageOf(r)}
+      {@const picture = pictureOf(r)}
       <li class="wrow">
-        <div class="wtx"><b>{r.title}</b><span class="wsub">{[kindName(r.kind), r.artist, r.userId === session.user?.id ? '' : r.userName].filter(Boolean).join(' · ')}</span>{#if r.state === 'declined' && r.error}<span class="wsub">{t('Grund: {reason}', { reason: r.error })}</span>{:else if r.errorCode === 'nobody_has_it'}<span class="wsub">{r.state === 'processing' ? t('Gerade bietet das niemand an. Der Server sucht weiter.') : t('Gerade bietet das niemand an.')}</span>{:else if r.state === 'failed' && r.error && r.error in serverEn}<span class="wsub">{t(r.error)}</span>{/if}</div>
+        <span class="s-art s-c" class:s-rnd={r.kind === 'artist'}><Cover url={picture ? engineUrl(picture) : undefined} name={r.title} person={r.kind === 'artist'} /></span>
+        <div class="wtx">
+          <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+          <svelte:element this={to ? 'a' : 'span'} class="wto" href={to}><b>{r.title}</b><span class="wsub">{[kindName(r.kind), r.artist, r.userId === session.user?.id ? '' : r.userName].filter(Boolean).join(' · ')}</span></svelte:element>{#if r.state === 'declined' && r.error}<span class="wsub">{t('Grund: {reason}', { reason: r.error })}</span>{:else if r.errorCode === 'nobody_has_it'}<span class="wsub">{foundNone(r) ? t('Gerade bietet das niemand an. Der Server sucht weiter.') : t('Gerade bietet das niemand an.')}</span>{:else if r.state === 'failed' && r.error && r.error in serverEn}<span class="wsub">{t(r.error)}</span>{/if}</div>
         <span class="wstate {st.tone}">{st.text}</span>
-        {#if r.state === 'pending'}<div class="wacts">
-        {#if rights?.manage}
-          <button class="wb go" disabled={busy !== ''} onclick={() => decide(r, true)}>{t('Freigeben')}</button>
-          <button class="wb" disabled={busy !== ''} onclick={() => decide(r, false)}>{t('Ablehnen')}</button>
-        {:else}
-          <button class="wb" disabled={busy !== ''} aria-busy={busy === r.id} onclick={() => withdraw(r)}>{t('Zurückziehen')}</button>
-        {/if}
+        {#if (r.state === 'pending' && who.manage) || maySearchAgain(r, who) || mayLeave(r)}<div class="wacts">
+          {#if r.state === 'pending' && who.manage}
+            <button class="wb go" disabled={busy !== ''} onclick={() => approve(r)}>{t('Freigeben')}</button>
+            <button class="wb" disabled={busy !== ''} onclick={() => (declining = r)}>{t('Ablehnen')}</button>
+          {/if}
+          {#if maySearchAgain(r, who)}<button class="wb" disabled={busy !== ''} onclick={() => again(r)}>{t('Erneut suchen')}</button>{/if}
+          {#if mayLeave(r)}<button class="wb" disabled={busy !== ''} aria-busy={busy === r.id} onclick={() => withdraw(r)}>{takeBackWord(r)}</button>{/if}
         </div>{/if}
       </li>
     {/each}
   </ul>
 {/snippet}
 
+{#if declining}{@const r = declining}<DeclineSheet decline={async (reason) => swap(await v1.musicDecline(r.id, reason))} close={() => (declining = null)} />{/if}
+
 <div class="content" class:pad-top={!flush}>
-  <form class="searchfield mw" role="search" onsubmit={(e) => e.preventDefault()}>
-    <Icon name="magnifying-glass" role="menu" />
-    <input type="search" bind:value={q} oninput={typed} placeholder={t('Künstler oder Album suchen')} aria-label={t('Musik suchen, die du anfragen willst')} maxlength="100" autocomplete="off" enterkeyhint="search" />
-  </form>
   {#if notice}<div class="banner" role="alert">{notice}</div>{/if}
-  {#if waiting.length > 0 && found.kind === 'idle'}
+  {#if waiting.length > 0}
     <section class="wsec">
       <h2>{t('Wartet auf dich')}</h2>
       {@render rows(waiting)}
@@ -175,58 +170,19 @@
   {#if rights && !rights.request}
     <!-- Without the right, or while no service is connected that could bring it. -->
     <p class="wquiet">{rights.manage ? t('Verbinde zuerst Lidarr in den Einstellungen.') : t('Du kannst gerade keine Musik anfragen. Hier siehst du, was angefragt wurde.')}</p>
-  {:else if found.kind === 'busy'}
-    <div class="wlist busy" aria-busy="true">{#each Array(3) as _, n (n)}<div class="msk" style="height: var(--size-music-row)"></div>{/each}</div>
-  {:else if found.kind === 'failed'}
-    <p class="banner" role="alert">{found.text}</p>
-  {:else if found.kind === 'ready'}
-    {@const list = mine.kind === 'ready' ? mine.data : []}
-    {#if found.data.artists.length === 0 && found.data.albums.length === 0}
-      <p class="wquiet">{t('Dazu hat MusicBrainz nichts gefunden.')}</p>
-    {/if}
-    {#if found.data.artists.length > 0}
-      <section class="wsec">
-        <h2>{t('Künstler')}</h2>
-        <ul class="wlist">
-          {#each found.data.artists as a (a.mbid)}
-            {@const r = stateOf(a.mbid, list)}
-            <li class="wrow">
-              <span class="cover s-art s-rnd"><Cover name={a.name} person width={96} /></span>
-              <div class="wtx"><b>{a.name}</b><span class="wsub">{[a.disambiguation, a.country].filter(Boolean).join(' · ')}</span></div>
-              {#if r}<span class="wstate {stateLabel(r).tone}">{stateLabel(r).text}</span>{:else}<button class="wb" disabled={busy !== ''} aria-busy={busy === a.mbid} onclick={() => ask('artist', a.mbid, a.name)}>{t('Anfragen')}</button>{/if}
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-    {#if found.data.albums.length > 0}
-      <section class="wsec">
-        <h2>{t('Alben')}</h2>
-        <ul class="wlist">
-          {#each found.data.albums as a (a.mbid)}
-            {@const r = stateOf(a.mbid, list)}
-            <li class="wrow">
-              <span class="cover s-art s-c"><Cover url={engineUrl(a.coverUrl)} name={a.title} width={96} /></span>
-              <div class="wtx"><b>{a.title}</b><span class="wsub">{[a.artist, releaseType(a.primaryType), a.year].filter(Boolean).join(' · ')}</span></div>
-              {#if r}<span class="wstate {stateLabel(r).tone}">{stateLabel(r).text}</span>{:else}<button class="wb" disabled={busy !== ''} aria-busy={busy === a.mbid} onclick={() => ask('album', a.mbid, a.title, a.artist)}>{t('Anfragen')}</button>{/if}
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
   {:else}
     {#if rights?.request && rel?.available}
-      {@const fresh = rel.items.filter((r) => !stateOf(r.mbid, mine.kind === 'ready' ? mine.data : []))}
+      {@const fresh = rel.items.filter((r) => !stateOf(r.mbid))}
       {#if fresh.length > 0}
         <Rail title={t('Neue Alben')} hint={t('Von Künstlern in deiner Musik')}>
-          {#each fresh as r (r.mbid)}<ReleaseTile release={r} canAsk={busy === ''} onask={() => ask('album', r.mbid, r.title, r.artist)} />{/each}
+          {#each fresh as r (r.mbid)}<ReleaseTile release={r} />{/each}
         </Rail>
       {/if}
     {/if}
 
     {#if rights?.request && top?.available && top.items.length > 0}
       <Rail title={t('Beliebte Künstler')} hint={t('Weltweit viel gehört')}>
-        {#each top.items as a (a.mbid)}<ArtistTile artist={a} asked={stateOf(a.mbid, mine.kind === 'ready' ? mine.data : [])} canAsk={busy === ''} onask={() => ask('artist', a.mbid, a.name)} />{/each}
+        {#each top.items as a (a.mbid)}<ArtistTile artist={a} asked={stateOf(a.mbid)} />{/each}
       </Rail>
     {/if}
   {/if}
@@ -243,34 +199,43 @@
 </div>
 
 <style>
-  .mw {
-    display: flex;
-    width: 100%;
-    box-sizing: border-box;
-    height: var(--size-search-height);
-    max-width: 560px;
-    margin: 0;
+  .s-art {
+    width: var(--p-56);
+    height: var(--p-56);
   }
 
-  .mw input {
-    height: 100%;
-    font: inherit;
-    font-size: var(--type-row);
-  }
-
-  .busy {
-    row-gap: var(--space-2);
-  }
-
-  .cover {
-    flex: none;
-    width: var(--size-music-bar);
-    aspect-ratio: 1;
-  }
-
+  /* On a phone the state and the buttons stand under the words, beside the picture. */
   @media (max-width: 759px) {
-    .mw {
-      height: var(--size-field-height);
+    .wrow {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: var(--space-2) var(--space-tight-mid);
     }
+
+    .wrow > .wacts {
+      grid-column: 2 / -1;
+    }
+  }
+
+  /* The side bar takes more or less of the window, so the row itself decides: the words keep their place, and buttons without room go below. */
+  @media (min-width: 760px) {
+    .wrow {
+      flex-wrap: wrap;
+    }
+
+    .wrow > .wtx {
+      min-width: var(--p-160);
+    }
+
+    .wrow > .wacts {
+      margin-left: auto;
+    }
+  }
+
+  .wto {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-tight);
+    min-width: 0;
   }
 </style>

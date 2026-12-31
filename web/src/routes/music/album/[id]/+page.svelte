@@ -10,7 +10,8 @@
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { likes } from '#lib/state/likes.svelte';
-  import { loading, settle, type Load } from '#lib/state/load';
+  import { albumPage } from '#lib/pages';
+  import { Visit } from '#lib/state/visit.svelte';
   import Rail from '#lib/ui/Rail.svelte';
   import { playAll } from '#lib/ui/music/actions';
   import { adminRows } from '#lib/ui/music/admin-rows.svelte';
@@ -22,24 +23,16 @@
   import Songs from '#lib/ui/music/Songs.svelte';
 
   // An album (app: WideAlbumPage.swift): the head, the songs by discs, then more of the same artist.
-  let view = $state<Load<AlbumPage>>(loading);
   let others = $state.raw<AlbumCard[]>([]);
-  const id = $derived(page.params.id ?? '');
-  async function load() {
-    const i = id;
-    const next = await settle(() => v1.musicAlbum(i));
-    if (i !== id) return;
-    view = next;
-    others = [];
-    const by = next.kind === 'ready' && next.data.album.artist;
-    if (by) v1.musicArtist(by.id).then((a) => i === id && (others = a.albums.filter((x) => x.id !== i)), () => {});
-  }
-  $effect(() => {
-    void id;
-    view = loading;
-    void load();
-  });
+  const visit = new Visit(albumPage, () => page.params.id ?? '');
+  const view = $derived(visit.view);
   const album = $derived(view.kind === 'ready' ? view.data.album : undefined);
+  const byId = $derived(album?.artist?.id);
+  $effect(() => {
+    const [i, by] = [visit.id, byId];
+    others = [];
+    if (by) v1.musicArtist(by).then((a) => i === visit.id && (others = a.albums.filter((x) => x.id !== i)), () => {});
+  });
   $effect(() => { if (album) frame.title = album.title; });
   stands(() => (album ? (album.cover ? { kind: 'cover', cover: album.cover } : { kind: 'plain' }) : undefined));
   const menu = (b: HTMLElement, d: AlbumPage) =>
@@ -53,14 +46,14 @@
         'line',
         { n: 'plus', label: t('Zu Playlist hinzufügen'), pick: () => addToPlaylist(d.tracks.map((x) => x.id)) },
         ...(d.album.artist ? (['line', { n: 'person', label: t('Zu {name}', { name: d.album.artist.name }), pick: () => void goto(resolve('/music/artist/[id]', { id: d.album.artist!.id })) }] as const) : []),
-        ...adminRows(d, () => void load())
+        ...adminRows(d, () => void visit.load())
       ]
     });
 </script>
 
 <svelte:head><title>{album?.title ?? t('Album')} · Swiftly</title></svelte:head>
 
-<Page {view} retry={load}>
+<Page {view} of={visit.id} retry={visit.load}>
   {#snippet ready(d)}
     {@const by = d.album.artist}
     {#snippet line()}{#if by}<a href={resolve('/music/artist/[id]', { id: by.id })}>{by.name}</a>{/if}{/snippet}

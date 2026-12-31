@@ -104,6 +104,17 @@ impl FromStr for RequestState {
     }
 }
 
+/// Why a request ended although nothing went wrong: somebody took the title out of Radarr or Sonarr, out of Lidarr, or
+/// deleted it here.
+pub const REMOVED_THERE: &str = "Radarr oder Sonarr kennt diesen Titel nicht mehr.";
+pub const REMOVED_IN_LIDARR: &str = "Lidarr no longer has it";
+pub const REMOVED_HERE: &str = "Dieser Titel wird nicht mehr geladen. Frag ihn neu an.";
+
+/// Was the title taken out on purpose? Then the request is over, and nobody is told of a failure.
+pub fn was_removed(error: Option<&str>) -> bool {
+    error.is_some_and(|e| [REMOVED_THERE, REMOVED_IN_LIDARR, REMOVED_HERE].contains(&e))
+}
+
 /// How much of a title the library holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Have {
@@ -864,6 +875,16 @@ pub trait RequestRepo: Send + Sync {
     /// Deletes only while the stored state is still `expected`. `false`: somebody else changed or
     /// deleted it first, nothing was deleted.
     fn delete_if_state(&self, id: Id, expected: RequestState) -> Result<bool>;
+    /// Makes it the request of `user`, for `seasons` only (a film: none), while the stored state is still `expected`. `false`:
+    /// somebody else changed or deleted it first.
+    fn hand_over(
+        &self,
+        id: Id,
+        user: Id,
+        seasons: &[u32],
+        expected: RequestState,
+        now: i64,
+    ) -> Result<bool>;
     /// Newest first.
     fn list(&self, f: &RequestFilter) -> Result<Vec<Request>>;
     /// Every request that still waits for a file.
@@ -1185,6 +1206,11 @@ pub trait AvailabilityRepo: Send + Sync {
     /// The library item (movie or series) with this TMDB id, for the "open it" link of a tile.
     fn library_item(&self, _kind: RequestKind, _tmdb_id: i64) -> Result<Option<Id>> {
         Ok(None)
+    }
+    /// Every library item with this TMDB id, the one of [`AvailabilityRepo::library_item`] first: a title can be in
+    /// several libraries, and not everybody may open the first.
+    fn library_items(&self, kind: RequestKind, tmdb_id: i64) -> Result<Vec<Id>> {
+        Ok(self.library_item(kind, tmdb_id)?.into_iter().collect())
     }
 }
 

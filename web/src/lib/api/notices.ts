@@ -1,6 +1,19 @@
 // The inbox "Mitteilungen" of the signed-in person (crates/engine-api-swiftly/API.md, Notices). Own account only.
 import { call, qs } from './core';
 
+/** What a notice is about right now. `itemId`: it is here and may be opened (of a song the album). */
+export interface NoticeAbout {
+  kind: 'movie' | 'series' | 'artist' | 'album' | 'track';
+  itemId: string | null;
+  /** The mark of its picture in the library: a new picture has a new one. */
+  imageTag?: string | null;
+  tmdbId: number | null;
+  mbid: string | null;
+  /** A path at TMDB. */
+  poster: string | null;
+  /** Music that is not here: a route of the engine. */
+  pictureUrl: string | null;
+}
 export interface Notice {
   id: number;
   event: string;
@@ -8,6 +21,8 @@ export interface Notice {
   /** Names and numbers for the text, never a sentence. */
   args: Record<string, unknown>;
   itemId: string | null;
+  /** Missing from an older engine, null for a notice about no title. */
+  about?: NoticeAbout | null;
   requestId: string | null;
   issueId: string | null;
   /** Unix ms. */

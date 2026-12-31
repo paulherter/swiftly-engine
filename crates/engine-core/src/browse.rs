@@ -140,10 +140,9 @@ impl Core {
         let page = self.items_ex(
             s,
             ItemQuery {
-                ids,
-                kinds: vec![ItemKind::Movie, ItemKind::Series, ItemKind::Video],
                 limit: 1,
-                ..ItemQuery::default()
+                skip_total: true,
+                ..Self::titles_among(ids)
             },
             false,
         )?;

@@ -41,7 +41,7 @@
 
 <Wait {view} again={() => void lidarr.load()}>
   {#snippet children(x)}
-    <Cells title={t('Verbindung')}>
+    <Cells title={t('Verbindung')} number={probe?.state === 'bad' ? probe.number : undefined}>
       <Cell n="link" title={t('Adresse')} value={bare(x.url)} end="go" onclick={() => (sheet = true)} />
       <Cell n="key" title={t('API-Schlüssel')} value="••••••••••••" end="go" onclick={() => (sheet = true)} />
       <Cell n="sync" title={t('Verbindung prüfen')} verb={t('Prüfen')} sub={probe?.why} badSub={probe?.state === 'bad'} value={word} badValue={probe?.state === 'bad'} disabled={probe?.state === 'wait'} onclick={() => void lidarr.test(true)} />

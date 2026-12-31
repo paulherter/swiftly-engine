@@ -3,6 +3,7 @@ mod common;
 mod folders;
 mod golden;
 mod http_api;
+mod http_reading;
 mod imp4;
 mod import;
 mod jf10;

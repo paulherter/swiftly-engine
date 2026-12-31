@@ -827,9 +827,6 @@ fn artist_or_name(c: &Core, s: &Session, id: Id) -> Result<Result<Id, String>, E
     })
 }
 
-/// Most songs or albums of a guest a list reads.
-const GUEST_MAX: usize = 500;
-
 /// Narrows a list to an artist id. A guest has no item to stand under, so the list names the
 /// songs (or the albums of those songs). `false`: nobody goes by that id, the list is empty.
 fn under_artist(
@@ -849,13 +846,14 @@ fn under_artist(
         Err(e) => return Err(e),
     };
     q.parent = None;
-    q.ids = if albums {
+    let ids = if albums {
         albums_of(&songs)
     } else {
         songs.iter().map(|t| t.row.id).collect()
     };
-    q.ids.truncate(GUEST_MAX);
-    Ok(!q.ids.is_empty())
+    let some = !ids.is_empty();
+    q.filter.among = Some(ids);
+    Ok(some)
 }
 
 /// The albums of some songs, each once.
@@ -1071,7 +1069,7 @@ async fn albums(
                     || !q.genres.is_empty()
                     || !q.years.is_empty()
                     || q.parent.is_some()
-                    || !q.ids.is_empty()
+                    || q.filter.among.is_some()
                     || q.is_favorite.is_some()
                 {
                     let mut all_q = q.clone();

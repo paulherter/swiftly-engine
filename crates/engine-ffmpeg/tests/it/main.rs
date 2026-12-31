@@ -3,6 +3,7 @@ mod b1_real;
 mod burnin_real;
 mod chapters;
 mod common;
+mod disguised;
 mod ladder;
 mod ladder_real;
 mod manager;

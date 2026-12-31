@@ -23,8 +23,10 @@ mod flags;
 mod handover;
 mod lidarr;
 mod looks;
+mod outside;
 mod shelf;
 mod slskd;
+mod stuck;
 mod usenet;
 mod verify;
 pub use flags::{AlbumPage, ArtistPage, Flagged, FlaggedSearch, RequestRef};
@@ -82,6 +84,8 @@ pub struct MusicRequests {
     looks_lock: Arc<Mutex<()>>,
     /// Tracks of the usual edition by release group, as MusicBrainz told since the start (`shelf`).
     sizes: Arc<Mutex<HashMap<String, u32>>>,
+    /// What Lidarr found lately (`outside`).
+    found: outside::Found,
 }
 
 /// What a caller asks for.
@@ -155,6 +159,7 @@ impl MusicRequests {
             rounds: Arc::default(),
             looks_lock: Arc::default(),
             sizes: Arc::default(),
+            found: Arc::default(),
         }
     }
 
@@ -473,10 +478,14 @@ impl MusicRequests {
                 .map_err(|e| EngineError::invalid("state", e.to_string()))?;
             r.approved_by = Some(a.id);
         }
-        // An album that came once and is not whole (any more) can be asked for again.
-        let again = r.kind == MusicRequestKind::Album
-            && self.avail.is_some()
-            && self.shelf_now(&r.mbid) != shelf::Shelf::Whole;
+        // An album that came once and is not whole (any more) can be asked for again. So can an
+        // artist: only the page knows whether albums are open, and Lidarr ends it at once if not.
+        let again = self.avail.is_some()
+            && match r.kind {
+                MusicRequestKind::Album => self.shelf_now(&r.mbid) != shelf::Shelf::Whole,
+                MusicRequestKind::Artist => true,
+                MusicRequestKind::Track => false,
+            };
         let made = if again {
             self.c.repo.insert_again(&r)?
         } else {
@@ -515,6 +524,7 @@ impl MusicRequests {
                 r.approved_by = None;
             }
             let plain = r.state == RequestState::Declined
+                || stuck::says_nothing(&r)
                 || matches!(r.error.as_deref(), Some(NO_SINGLE_SONGS | NO_WHOLE_ARTISTS));
             if r.error.is_some() && !plain {
                 r.error = Some(
@@ -559,8 +569,9 @@ impl MusicRequests {
         if r.user_id == a.id || self.rights_unchecked(a)?.view_all() {
             Ok(self.redact(a, r))
         } else {
-            // Somebody else's earlier request for the same title: not shown, but not made twice.
-            Err(EngineError::NotFound)
+            // Somebody else's earlier request for the same title: not handed out, but not made
+            // twice. The answer is that of the films.
+            Err(EngineError::invalid("request", "already requested"))
         }
     }
 
@@ -671,11 +682,15 @@ impl MusicRequests {
         Ok(r)
     }
 
-    /// The owner may withdraw a request nobody acted on yet; managers may delete any.
+    /// The owner may take a request back as long as nothing of it is here; managers may delete any.
     /// Returns whether `a` is a manager.
     fn check_delete(&self, a: &Actor, r: &MusicRequest) -> Result<bool> {
         let manage = self.rights_unchecked(a)?.manage();
-        if !manage && (r.user_id != a.id || r.state != RequestState::Pending) {
+        let here = matches!(
+            r.state,
+            RequestState::PartiallyAvailable | RequestState::Available
+        );
+        if !manage && (r.user_id != a.id || here) {
             return Err(EngineError::Forbidden);
         }
         Ok(manage)
@@ -687,10 +702,15 @@ impl MusicRequests {
         if self.check_delete(a, &r)? {
             self.c.repo.delete(id)?;
         } else if !self.c.repo.delete_if_state(id, r.state)? {
-            // Somebody acted on it in the same moment: it is no longer the owner's to withdraw.
+            // Somebody acted on it in the same moment: the owner has to look at it again first.
             return Err(EngineError::Forbidden);
         }
-        if r.user_id == a.id {
+        // What cost nothing of the limit costs nothing afterwards either.
+        let free = self
+            .brought(r.user_id)?
+            .iter()
+            .any(|(b, _)| *b == id.to_string());
+        if r.user_id == a.id && !free {
             self.log_deleted(&r)?;
         }
         Ok(())
@@ -705,7 +725,9 @@ impl MusicRequests {
         let r = self.visible(a, id)?;
         self.check_delete(a, &r)?;
         self.slskd_stop(&r).await;
-        self.lidarr_stop(&r).await;
-        self.delete(a, id)
+        self.delete(a, id)?;
+        // Lidarr takes its time (it may refresh the artist first): nobody waits for that.
+        self.lidarr_stop(&r);
+        Ok(())
     }
 }

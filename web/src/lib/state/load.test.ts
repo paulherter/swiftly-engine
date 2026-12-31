@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { settle } from './load';
+import { recall, remember, settle } from './load';
 import { ApiError } from '../api/client';
 import { t } from '../i18n';
 
@@ -15,5 +15,19 @@ describe('settle', () => {
   it('error shows a sentence for people and hides a developer note', async () => {
     expect(await settle(async () => { throw new ApiError('server', 'Dieser Name ist vergeben.'); })).toEqual({ kind: 'error', message: 'Dieser Name ist vergeben.' });
     expect(await settle(async () => { throw new ApiError('server', 'boom'); })).toEqual({ kind: 'error', message: t('Das hat nicht geklappt. Versuch es noch mal.') });
+  });
+});
+
+describe('remember', () => {
+  it('that there is nothing is known, too, and takes the place of what was there', () => {
+    remember('x', { kind: 'ready', data: [1] });
+    remember('x', { kind: 'empty' });
+    expect(recall('x')).toEqual({ kind: 'empty' });
+  });
+  it('a failure is never kept and takes nothing away', () => {
+    remember('y', { kind: 'empty' });
+    remember('y', { kind: 'offline' });
+    remember('y', { kind: 'error', message: 'x' });
+    expect(recall('y')).toEqual({ kind: 'empty' });
   });
 });

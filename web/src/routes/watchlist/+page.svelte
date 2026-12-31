@@ -11,9 +11,14 @@
 
   // What a person keeps for later: titles of this server, and below them those it does not have yet.
   let outside = $state<WatchTitle[]>([]);
+  // Reading the list marks what has come meanwhile: the shelf above reads again.
+  let came = $state('');
   $effect(() => {
     requestsApi.watchlist().then(
-      (l) => (outside = l.filter((w) => !w.itemId)),
+      (l) => {
+        outside = l.filter((w) => !w.itemId);
+        came = l.flatMap((w) => w.itemId ?? []).join();
+      },
       () => (outside = [])
     );
   });
@@ -30,6 +35,7 @@
 
 <svelte:head><title>{t('Merkliste')} · Swiftly</title></svelte:head>
 
+{#key came}
 <Shelf base={{ favorite: true, kind: 'movie,series', recursive: true }} hue={320} bare={!outside.length}>
   {#snippet title()}<h1 class="libtitle">{t('Merkliste')}</h1>{/snippet}
   {#snippet empty()}
@@ -42,6 +48,7 @@
     </div>
   {/if}
 </Shelf>
+{/key}
 
 <style>
   .none {

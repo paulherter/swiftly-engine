@@ -526,7 +526,7 @@ pub async fn video_genres(
 
 /// The A-Z strip of a list: the same filters as `GET /items` (kind, library, recursive, favorite, genre, begun,
 /// played), one pass over the sort titles in list order, the letters from the vendored Player rule (`AlphabetIndex`:
-/// articles, umlauts, "#"). Any order but by name from A is refused. Bounded: at most 40 pages of 1000 titles are read.
+/// articles, umlauts, "#"). Any order but by name from A is refused. Bounded: at most 40,000 titles are read.
 pub async fn item_letters(
     State(st): State<V1State>,
     a: Authed,
@@ -559,25 +559,7 @@ pub async fn item_letters(
         ..ItemQuery::default()
     };
     let s = a.session;
-    let titles = blocking(&st.core, move |c| {
-        let mut titles: Vec<(String, String)> = Vec::new();
-        for n in 0..40u32 {
-            let mut page_q = q.clone();
-            page_q.start = n * ItemQuery::MAX_LIMIT;
-            let page = c.items(&s, page_q)?;
-            let got = page.items.len();
-            titles.extend(
-                page.items
-                    .into_iter()
-                    .map(|v| (v.row.title, v.row.sort_title)),
-            );
-            if got < ItemQuery::MAX_LIMIT as usize {
-                break;
-            }
-        }
-        Ok(titles)
-    })
-    .await?;
+    let titles = blocking(&st.core, move |c| c.listed_titles(&s, q, 40_000)).await?;
     let refs: Vec<(&str, Option<&str>)> = titles
         .iter()
         .map(|(t, s)| (t.as_str(), Some(s.as_str()).filter(|s| !s.is_empty())))
@@ -838,10 +820,33 @@ pub async fn home(
 ) -> Result<Json<w::Home>, ApiError> {
     let de = crate::discover::wants_german(&headers);
     let music = crate::discover::MusicSide::new(&on, music, cat, top);
-    let (discover, requests) = crate::discover::home_fields(&st, &a, svc, proxy, music, de).await;
-    let s = a.session;
+    let s = a.session.clone();
     let limit = p.limit.unwrap_or(20);
-    let h = blocking(&st.core, move |c| c.home(&s, limit)).await?;
+    let rows = p.discover.unwrap_or(true);
+    // Side by side: the rows to request may wait for TMDB, the library does not wait for them.
+    let ((discover, requests), h) = tokio::join!(
+        crate::discover::home_fields(&st, &a, svc, proxy, music, de, rows),
+        blocking(&st.core, move |c| c.home(&s, limit))
+    );
+    let h = h?;
+    let known: std::collections::HashMap<Id, &engine_core::ItemView> =
+        h.series.iter().map(|v| (v.row.id, v)).collect();
+    let series = h
+        .continue_watching
+        .iter()
+        .chain(&h.next_up)
+        .filter(|v| v.row.kind == ItemKind::Episode)
+        .filter_map(|v| {
+            let of = known.get(&v.series.as_ref()?.0)?;
+            let of = w::HomeSeries {
+                id: of.row.id,
+                title: of.row.title.clone(),
+                rev: of.row.rev,
+                images: map::image_refs(&of.images),
+            };
+            Some((v.row.id.to_string(), of))
+        })
+        .collect();
     let items = |v: &[engine_core::ItemView]| v.iter().map(map::item_view).collect::<Vec<_>>();
     Ok(Json(w::Home {
         continue_watching: items(&h.continue_watching),
@@ -857,12 +862,15 @@ pub async fn home(
             .collect(),
         discover,
         requests,
+        series,
     }))
 }
 
 #[derive(Deserialize, Default)]
 pub struct HomeParams {
     limit: Option<u32>,
+    /// `false` leaves out `discover`, which may take up to two seconds while TMDB is slow.
+    discover: Option<bool>,
 }
 
 #[derive(Deserialize)]

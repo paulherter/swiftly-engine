@@ -1,6 +1,6 @@
 // Requests (Seerr) and discovery.
 import { call, qs } from './core';
-import type { DiscoverCard, DiscoverDetail, FoundPerson, PersonFilms, RequestRights, RequestRow } from './types';
+import type { DiscoverCard, DiscoverDetail, FoundPerson, PersonFilms, RequestRights, RequestRow, SeasonEpisode } from './types';
 
 /** What a manager may choose while approving (`POST /requests/{id}/approve`); every field is optional. */
 export interface ApproveChoices { server?: string; profile?: number; root?: string; tags?: number[]; seasons?: number[]; languageProfile?: number }
@@ -54,6 +54,8 @@ export const requestsApi = {
   discoverDetail: (kind: 'movie' | 'tv', tmdbId: number) =>
     // With a Seerr behind it the card's fields stand beside the seasons, not under `card`.
     call<DetailAnswer>('GET', `/discover/${kind}/${tmdbId}`).then((d): DiscoverDetail => ({ ...d, card: { ...((d.card ?? d) as DiscoverCard), inLibrary: d.inLibrary ?? false }, inLibrary: d.inLibrary ?? false, seasonsHave: d.seasonsHave ?? [] })),
+  /** The episodes of one season, in the library or not. */
+  discoverSeason: (tmdbId: number, season: number) => call<{ episodes: SeasonEpisode[] }>('GET', `/discover/tv/${tmdbId}/season/${season}`).then((r) => r.episodes),
   /** What people who liked this title watch (TMDB's `similar` only compares genres and keywords); only the built-in service has them (404 with a Seerr). */
   discoverRecommended: (kind: 'movie' | 'tv', tmdbId: number) => call<{ results: DiscoverCard[] }>('GET', `/discover/${kind}/${tmdbId}/recommended`).then((r) => r.results),
   /** A person by TMDB's number with their titles; only the built-in service has them (404 with a Seerr). */

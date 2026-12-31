@@ -937,3 +937,203 @@ async fn a_way_back_stands_on_the_status_page_and_alarms_no_phone() {
         l.app.close();
     }
 }
+
+/// Every notice about a title says which, whenever it was written: its page and its picture hang on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_say_what_they_are_about_the_old_ones_too() {
+    use engine_domain::music_requests::{MusicRequest, MusicRequestKind, MusicRequestRepo};
+    let l = lab().await;
+    let s = l.app.store().unwrap();
+    let films = l.library("Films", LibraryKind::Movies);
+    let here = l.title(films, ItemKind::Movie, "Here", None, 1);
+    let picture = engine_domain::ImageRow {
+        id: Id::from_bytes([77; 16]),
+        owner: engine_domain::ImageOwner::Item,
+        owner_id: here,
+        kind: "primary".into(),
+        idx: 0,
+        source: "local".into(),
+        path: "/x.jpg".into(),
+        width: None,
+        height: None,
+        blurhash: None,
+        dominant_rgb: None,
+        tag: "one".into(),
+        fetched_at: 1,
+    };
+    engine_domain::ImageRepo::set(s, picture).unwrap();
+    l.ask_as(l.kid, 1);
+    l.ask_as(l.kid, 2);
+    s.db()
+        .write_blocking(|tx| {
+            tx.conn()
+                .execute("UPDATE request SET poster = '/p.jpg'", [])
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let mbid = |n: u8| format!("{n:08}-0000-4000-8000-000000000000");
+    for (n, kind) in [
+        (3, MusicRequestKind::Album),
+        (4, MusicRequestKind::Artist),
+        (5, MusicRequestKind::Track),
+    ] {
+        MusicRequestRepo::insert_unique(
+            s,
+            &MusicRequest {
+                id: Id::from_bytes([n; 16]),
+                user_id: l.kid,
+                kind,
+                mbid: mbid(n),
+                title: "T".into(),
+                artist: None,
+                state: RequestState::Failed,
+                approved_by: None,
+                created_at: 1,
+                updated_at: 1,
+                error: None,
+            },
+        )
+        .unwrap();
+    }
+    let music = l.library("Music", LibraryKind::Music);
+    let band = l.title(music, ItemKind::Artist, "Band", None, 0);
+    let first = l.title(music, ItemKind::Album, "First", Some(band), 0);
+    let row = |event, n: Option<u8>, item_id, args: Value| {
+        let row = NewNotice {
+            user_id: l.kid,
+            event,
+            item_id,
+            request_id: n.map(|n| Id::from_bytes([n; 16])),
+            issue_id: None,
+            args,
+            created_at: 1,
+        };
+        NoticeRepo::insert(s, &row).unwrap().unwrap();
+    };
+    use NotifyEvent as E;
+    row(E::RequestAvailable, Some(1), None, json!({}));
+    row(E::RequestDeclined, Some(2), None, json!({}));
+    row(E::MusicRequestFailed, Some(3), None, json!({}));
+    row(E::MusicRequestFailed, Some(4), None, json!({}));
+    row(E::MusicRequestFailed, Some(5), None, json!({}));
+    let album = |count: u32| json!({"albumId": first.to_string(), "count": count});
+    row(E::NewAlbum, None, Some(band), album(1));
+    row(E::NewAlbum, None, Some(band), album(3));
+    row(E::Test, None, None, json!({}));
+    let v = ok(&l.app, Method::GET, "/me/notices?after=0", &l.session, None).await;
+    let l2: Vec<_> = v["notices"].as_array().unwrap().iter().collect();
+    let about = |n: usize| &l2[n]["about"];
+    let (item, none) = (here.to_string(), Value::Null);
+    assert_eq!(
+        *about(0),
+        json!({"kind": "movie", "itemId": item, "imageTag": "one", "tmdbId": 1, "mbid": null, "poster": "/p.jpg", "pictureUrl": null})
+    );
+    assert_eq!(l2[0]["itemId"], json!(item));
+    assert_eq!(
+        *about(1),
+        json!({"kind": "movie", "itemId": null, "imageTag": null, "tmdbId": 2, "mbid": null, "poster": "/p.jpg", "pictureUrl": null})
+    );
+    let album = format!("/swiftly/v1/music/cover/release-group/{}", mbid(3));
+    let artist = format!("/swiftly/v1/music/artist-picture/{}", mbid(4));
+    for (n, kind, picture) in [
+        (2, "album", json!(album)),
+        (3, "artist", json!(artist)),
+        (4, "track", none.clone()),
+    ] {
+        assert_eq!(about(n)["kind"], kind);
+        assert_eq!(about(n)["pictureUrl"], picture);
+        // Older apps open an `itemId` as a film.
+        assert_eq!((&l2[n]["itemId"], &about(n)["itemId"]), (&none, &none));
+    }
+    let of = |n: usize| (about(n)["kind"].clone(), about(n)["itemId"].clone());
+    assert_eq!(of(5), (json!("album"), json!(first.to_string())));
+    assert_eq!(of(6), (json!("artist"), json!(band.to_string())));
+    assert_eq!(*about(7), none);
+    // What is closed to them is not named by its number.
+    l.policy(|p| {
+        p.enable_all_folders = false;
+        p.enabled_folders = vec![];
+    });
+    let v = ok(&l.app, Method::GET, "/me/notices", &l.session, None).await;
+    assert!(!v.to_string().contains(&item), "{v}");
+    l.app.close();
+}
+
+/// Somebody who wanted what another person had asked for already hears it too, by the same rules as everywhere, and nobody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_wanted_the_same_hears_that_it_is_here_and_a_stranger_does_not() {
+    let l = lab().await;
+    let s = l.app.store().unwrap();
+    // Only their own requests: the right to read all of them would show the row anyway.
+    l.rights(RequestPerm::REQUEST_ALL);
+    let films = l.library("Films", LibraryKind::Movies);
+    let arrives = |n: u8, too: bool| {
+        l.title(films, ItemKind::Movie, &format!("Film {n}"), None, n);
+        l.ask(n);
+        let id = Id::from_bytes([n; 16]);
+        if too {
+            let v = json!([{"user": l.kid, "seasons": []}]);
+            SettingRepo::set(s, &format!("requests.also.{id}"), v, 1).unwrap();
+        }
+        s.db()
+            .write_blocking(move |tx| {
+                tx.conn()
+                    .execute(
+                        "UPDATE request SET state = 'available' WHERE id = ?1",
+                        [id.as_bytes()],
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        l.hub().emit(Event::RequestChanged { request: id });
+        id
+    };
+    let stranger = arrives(1, false);
+    let wanted = arrives(2, true);
+    until("the notice of the second one", || {
+        (l.rows() == 1).then_some(())
+    })
+    .await;
+    let row = NoticeRepo::list_recent(s, l.kid, 99).unwrap().remove(0);
+    assert_eq!(
+        (row.event, row.request_id),
+        (NotifyEvent::RequestAvailable, Some(wanted))
+    );
+    assert_eq!(l.bell().await, [row.id]);
+    // The same row for a request they never wanted stays hidden.
+    let own = |request| NewNotice {
+        user_id: l.kid,
+        event: NotifyEvent::RequestAvailable,
+        item_id: None,
+        request_id: Some(request),
+        issue_id: None,
+        args: json!({"title": "T"}),
+        created_at: 1,
+    };
+    NoticeRepo::insert(s, &own(stranger)).unwrap().unwrap();
+    assert_eq!((l.rows(), l.bell().await), (2, vec![row.id]));
+    // Told once, also when the row was cleared away meanwhile.
+    s.db()
+        .write_blocking(|tx| {
+            tx.conn().execute("DELETE FROM notice", []).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    l.hub().emit(Event::RequestChanged { request: wanted });
+    let third = arrives(3, true);
+    until("the notice of the third one", || {
+        (l.rows() == 1).then_some(())
+    })
+    .await;
+    let row = NoticeRepo::list_recent(s, l.kid, 99).unwrap().remove(0);
+    assert_eq!(row.request_id, Some(third));
+    // A library that is closed to them hides it.
+    l.policy(|p| {
+        p.enable_all_folders = false;
+        p.enabled_folders = vec![];
+    });
+    assert!(l.bell().await.is_empty());
+    l.app.close();
+}

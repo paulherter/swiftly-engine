@@ -15,10 +15,12 @@ use super::MusicRequests;
 use super::shelf::Shelf;
 use crate::Actor;
 
-/// The request the caller can see for a hit.
+/// The request that stands for a hit, whoever made it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RequestRef {
-    pub id: String,
+    /// Only for the owner and for who may see all requests: nobody else learns that id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub state: &'static str,
 }
 
@@ -63,9 +65,12 @@ pub struct AlbumPage {
 pub struct ArtistPage {
     pub artist: Flagged<MusicArtistHit>,
     pub albums: Vec<Flagged<MusicAlbumHit>>,
+    /// Only the best known albums: the source that knows all of them did not answer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
-/// Requests the caller sees, newest first, that still count (not declined, not failed).
+/// What was asked for, by anybody, and still counts (not declined, not failed).
 struct Seen(HashMap<(MusicRequestKind, String), RequestRef>);
 
 impl Seen {
@@ -74,30 +79,38 @@ impl Seen {
     }
 }
 
-/// How many of the caller's newest requests are looked at for the flags.
-const SEEN_MAX: u32 = 500;
+/// How many of the newest requests are looked at for the flags, and how many one read brings.
+const SEEN_MAX: u32 = 1000;
+const SEEN_PAGE: u32 = 200;
 
 impl MusicRequests {
     fn seen(&self, a: &Actor) -> Seen {
-        let list = self
-            .list(
-                a,
-                MusicRequestFilter {
-                    limit: SEEN_MAX,
-                    ..Default::default()
-                },
-            )
-            .unwrap_or_default();
+        let all = self.rights_unchecked(a).is_ok_and(|r| r.view_all());
         let mut m = HashMap::new();
         // Newest first: the first one per key wins.
-        for r in list {
-            if matches!(r.state, RequestState::Declined | RequestState::Failed) {
-                continue;
+        for offset in (0..SEEN_MAX).step_by(SEEN_PAGE as usize) {
+            let list = self
+                .c
+                .repo
+                .list(&MusicRequestFilter {
+                    limit: SEEN_PAGE,
+                    offset,
+                    ..Default::default()
+                })
+                .unwrap_or_default();
+            let last = list.len() < SEEN_PAGE as usize;
+            for r in list {
+                if matches!(r.state, RequestState::Declined | RequestState::Failed) {
+                    continue;
+                }
+                m.entry((r.kind, r.mbid)).or_insert(RequestRef {
+                    id: (all || r.user_id == a.id).then(|| r.id.to_string()),
+                    state: r.state.as_str(),
+                });
             }
-            m.entry((r.kind, r.mbid.clone())).or_insert(RequestRef {
-                id: r.id.to_string(),
-                state: r.state.as_str(),
-            });
+            if last {
+                break;
+            }
         }
         Seen(m)
     }
@@ -118,13 +131,20 @@ impl MusicRequests {
     }
 
     fn flag_artist(&self, s: &Seen, h: MusicArtistHit) -> Flagged<MusicArtistHit> {
+        let here = self.have_artist(&h.mbid);
+        let request = s.of(MusicRequestKind::Artist, &h.mbid);
         Flagged {
-            in_library: self.have_artist(&h.mbid),
-            requested: s.of(MusicRequestKind::Artist, &h.mbid),
+            in_library: here,
+            requested: self.unless_over(request, !here),
             library_album_id: None,
             library_artist_id: None,
             hit: h,
         }
+    }
+    /// A request that ended says nothing about what is not here, or not whole (any more).
+    fn unless_over(&self, q: Option<RequestRef>, open: bool) -> Option<RequestRef> {
+        let over = open && self.avail.is_some();
+        q.filter(|q| !over || q.state != RequestState::Available.as_str())
     }
     /// An album tile of a page: also carries the library item id.
     fn flag_album_linked(&self, s: &Seen, h: MusicAlbumHit) -> Flagged<MusicAlbumHit> {
@@ -138,12 +158,10 @@ impl MusicRequests {
     }
     fn flag_album(&self, s: &Seen, h: MusicAlbumHit) -> Flagged<MusicAlbumHit> {
         let whole = self.have_album(&h.mbid);
-        // A request that ended says nothing about an album that is not whole (any more).
-        let over = self.avail.is_some() && !whole;
         let request = s.of(MusicRequestKind::Album, &h.mbid);
         Flagged {
             in_library: whole,
-            requested: request.filter(|q| !over || q.state != RequestState::Available.as_str()),
+            requested: self.unless_over(request, !whole),
             library_album_id: None,
             library_artist_id: None,
             hit: h,
@@ -221,7 +239,7 @@ impl MusicRequests {
         }
     }
 
-    pub fn flag_artist_page(&self, a: &Actor, d: MusicArtistDetail) -> ArtistPage {
+    pub fn flag_artist_page(&self, a: &Actor, d: MusicArtistDetail, partial: bool) -> ArtistPage {
         let s = self.seen(a);
         let mut artist = self.flag_artist(&s, d.artist);
         if artist.in_library {
@@ -231,13 +249,18 @@ impl MusicRequests {
                 .and_then(|v| v.artist_item(&artist.hit.mbid).ok().flatten())
                 .map(|i| i.to_string());
         }
+        let albums: Vec<_> = d
+            .albums
+            .into_iter()
+            .map(|h| self.flag_album_linked(&s, h))
+            .collect();
+        // Albums are open again: the whole artist can be asked for once more.
+        let open = albums.iter().any(|a| !a.in_library);
+        artist.requested = self.unless_over(artist.requested, open);
         ArtistPage {
+            partial,
             artist,
-            albums: d
-                .albums
-                .into_iter()
-                .map(|h| self.flag_album_linked(&s, h))
-                .collect(),
+            albums,
         }
     }
 }

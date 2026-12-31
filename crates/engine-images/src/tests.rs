@@ -365,6 +365,141 @@ fn warm_stops_when_the_pause_hook_says_stop() {
     assert_eq!(rep.made, 1, "stopped before the second width");
 }
 
+#[test]
+fn warm_makes_the_small_sizes_of_every_picture_before_the_first_large_one() {
+    let d = tempfile::tempdir().unwrap();
+    let wide = png(d.path(), "backdrop.png", 1400, 700);
+    let poster = png(d.path(), "poster.png", 400, 600);
+    let svc = ImageService::new(d.path().join("cache"), 1);
+    let targets = [
+        WarmTarget {
+            path: wide,
+            widths: vec![64, 480, 1280],
+        },
+        WarmTarget {
+            path: poster.clone(),
+            widths: vec![320],
+        },
+    ];
+    let calls = std::cell::Cell::new(0);
+    let rep = svc.warm(&targets, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() <= 3
+    });
+    assert_eq!(rep.made, 3);
+    let mut req = Request::new(poster, OutFormat::Webp);
+    req.max_width = Some(320);
+    assert_eq!(
+        svc.warm_one(&req).unwrap(),
+        WarmOutcome::Cached,
+        "the tile of the last title does not wait for the large picture of the first"
+    );
+    // The next run makes the rest and nothing twice.
+    let rest = svc.warm(&targets, &|| true);
+    assert_eq!((rest.made, rest.cached, rest.failed), (1, 3, 0));
+    let again = svc.warm(&targets, &|| panic!("nothing is left"));
+    assert_eq!((again.made, again.cached), (0, 4));
+}
+
+#[test]
+fn warm_reads_a_picture_once_for_all_its_small_sizes() {
+    let d = tempfile::tempdir().unwrap();
+    let src = png(d.path(), "poster.png", 500, 500);
+    let whole = fs::read(&src).unwrap();
+    let modified = fs::metadata(&src).unwrap().modified().unwrap();
+    let svc = ImageService::new(d.path().join("cache"), 1);
+    let calls = std::cell::Cell::new(0);
+    let rep = svc.warm(
+        &[WarmTarget {
+            path: src.clone(),
+            widths: vec![64, 200, 320],
+        }],
+        &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                // Same length, same time, same header, no picture: reading it again would fail.
+                let mut broken = whole.clone();
+                broken[60..].fill(0);
+                fs::write(&src, broken).unwrap();
+                let f = fs::File::options().write(true).open(&src).unwrap();
+                f.set_modified(modified).unwrap();
+            }
+            true
+        },
+    );
+    assert_eq!((rep.made, rep.failed), (3, 0));
+}
+
+#[test]
+fn a_picture_that_changes_while_it_is_warmed_is_read_again() {
+    let d = tempfile::tempdir().unwrap();
+    let src = png(d.path(), "poster.png", 500, 500);
+    let svc = ImageService::new(d.path().join("cache"), 1);
+    let calls = std::cell::Cell::new(0);
+    svc.warm(
+        &[WarmTarget {
+            path: src.clone(),
+            widths: vec![64, 320],
+        }],
+        &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                image::RgbImage::from_pixel(500, 500, image::Rgb([250, 0, 0]))
+                    .save(&src)
+                    .unwrap();
+                let f = fs::File::options().write(true).open(&src).unwrap();
+                f.set_modified(SystemTime::now() + Duration::from_secs(5))
+                    .unwrap();
+            }
+            true
+        },
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut req = Request::new(src, OutFormat::Webp);
+    req.max_width = Some(320);
+    let done = rt.block_on(svc.render(req)).unwrap();
+    let px = image::open(&done.path).unwrap().to_rgb8();
+    assert!(px.get_pixel(160, 160).0[0] > 230, "the new picture");
+}
+
+/// The fast resize is the same filter: nobody can see a difference to the one of the `image` crate.
+#[test]
+fn smaller_pictures_look_as_before() {
+    let detail = |x: u32, y: u32| {
+        let v = f64::from(x * x + y * y) / 900.0;
+        ((v.sin() * 0.5 + 0.5) * 255.0) as u8
+    };
+    let rgb = DynamicImage::ImageRgb8(image::RgbImage::from_fn(600, 400, |x, y| {
+        image::Rgb([detail(x, y), (x / 3) as u8, detail(y, x / 2)])
+    }));
+    let rgba = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(600, 400, |x, y| {
+        image::Rgba([detail(x, y), (y / 2) as u8, 90, (x / 3) as u8])
+    }));
+    let gray = DynamicImage::ImageLuma8(image::GrayImage::from_fn(600, 400, |x, y| {
+        image::Luma([detail(x, y)])
+    }));
+    for img in [rgb, rgba, gray] {
+        for (w, h) in [(480, 320), (320, 213), (64, 43)] {
+            let new = resize(&img, w, h);
+            let old = img.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
+            assert_eq!((new.width(), new.height()), (w, h));
+            assert_eq!(new.color(), old.color());
+            let (new, old) = (new.to_rgba8(), old.to_rgba8());
+            let sum: f64 = new
+                .as_raw()
+                .iter()
+                .zip(old.as_raw())
+                .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2))
+                .sum();
+            let psnr = 10.0 * (65025.0 / (sum / new.as_raw().len() as f64).max(1e-9)).log10();
+            assert!(psnr > 45.0, "{:?} {w}x{h}: {psnr:.1} dB", img.color());
+        }
+    }
+}
+
 /// Orientation 6 (a phone held upright) turns a 4x2 picture into a 2x4 one; 3 keeps the size.
 #[test]
 fn exif_orientation_is_applied() {

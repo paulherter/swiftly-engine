@@ -8,15 +8,17 @@
   import State from '#lib/parts/State.svelte';
   import { onDestroy, onMount } from 'svelte';
   import { ApiError, v1 } from '#lib/api/client';
-  import type { AccessNote, DetectedImport, ImportReport, LibrariesReport, OldServer, PathMap } from '#lib/api/import';
+  import type { AccessNote, DetectedImport, ImportReport, LibrariesReport, OldServer, PathMap, Progress } from '#lib/api/import';
   import { percent } from '#lib/format';
   import { t } from '#lib/i18n';
-  import { IMPORT_DIR, canLeaveOut, canTake, isPartial, looksLikeImportPath, mapsOf, matchedText, missingRoots, reduce, typedMaps, unmatchedSorted, worthShowing, type Event, type ImportState } from './flow';
+  import { IMPORT_DIR, canLeaveOut, canTake, isPartial, looksLikeImportPath, mapsOf, matchedText, missingRoots, reduce, titlesMissing, typedMaps, unmatchedSorted, worthShowing, type Event, type ImportState } from './flow';
   import AppsSheet from './AppsSheet.svelte';
   import { FROM, PORT, readsAgain, whyMove } from './move';
+  import NotShown from './NotShown.svelte';
+  import SharedLists from './SharedLists.svelte';
   import { cleanUrl, isOpen } from './seerr';
   import { isShelf } from '../state/shelves';
-  import { access, kindName, leftBehind, libKind, limitName, notesByKind, num as n, oldLibraryLine, skippedLine } from './words';
+  import { access, kindName, leftBehind, libKind, limitName, notesByKind, num as n, oldLibraryLine, skippedLine, stepLine } from './words';
 
   // `onfinish` is the wizard's "Weiter"; in the admin area it stays empty.
   // `onlanguage` tells the wizard which language came along; `ontitle` gives it the headline of the moment (without it the headline stands here).
@@ -41,9 +43,13 @@
   // Old libraries that have no place here, by name.
   let left = $state<string[]>([]);
   let gone = false;
-  onDestroy(() => (gone = true));
-  const send = (e: Event) => (s = reduce(s, e));
-  const fail = (error: unknown) => send({ type: 'error', error, message: whyMove(error, way === 'file' ? 'jellyfin' : from, way === 'file') });
+  // What only looks ends with this page.
+  const looks = new AbortController();
+  onDestroy(() => ((gone = true), looks.abort()));
+  let at = $state<Progress | null>(null);
+  const watch = () => ((at = null), { signal: looks.signal, seen: (p: Progress) => void (at = p) });
+  const send = (e: Event) => ((at = null), (s = reduce(s, e)));
+  const fail = (error: unknown) => gone || send({ type: 'error', error, message: whyMove(error, way === 'file' ? 'jellyfin' : from, way === 'file') });
   const pathOk = $derived(looksLikeImportPath(dbFile) && (imagesDir.trim() === '' || looksLikeImportPath(imagesDir)));
   const address = $derived(cleanUrl(url));
   const ready = $derived(way === 'file' ? pathOk : address !== null && key.trim() !== '');
@@ -59,10 +65,10 @@
   });
 
   const live = (dryRun: boolean): OldServer => ({ source: from, mode: 'api', url: address ?? '', token: key.trim(), dryRun });
-  const request = (dryRun: boolean) => (way === 'file' ? v1.jellyfin({ dbFile: dbFile.trim(), imagesDir: imagesDir.trim() || undefined, pathMaps: maps, dryRun }) : v1.move({ ...live(dryRun), pathMaps: maps }));
+  const request = (dryRun: boolean) => (way === 'file' ? v1.jellyfin({ dbFile: dbFile.trim(), imagesDir: imagesDir.trim() || undefined, pathMaps: maps, dryRun }, watch()) : v1.move({ ...live(dryRun), pathMaps: maps }, watch()));
   const old = (dryRun: boolean) => {
     const more = { pathMaps: typedMaps(typed), leaveOut: without };
-    return way === 'file' ? v1.oldLibraries({ dbFile: dbFile.trim(), ...more, dryRun }) : v1.moveLibraries({ ...live(dryRun), ...more });
+    return way === 'file' ? v1.oldLibraries({ dbFile: dbFile.trim(), ...more, dryRun }, watch()) : v1.moveLibraries({ ...live(dryRun), ...more }, watch());
   };
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -162,6 +168,10 @@
   const shown = $derived(showAll ? sorted : sorted.slice(0, 8));
 </script>
 
+{#snippet waiting(say: string)}
+  <div class="gate-wait"><i class="s-spin"></i><div><p class="gate-say" role="status">{say}</p>{#if stepLine(at)}<p class="gate-say count">{stepLine(at)}</p>{/if}</div></div>
+{/snippet}
+
 {#snippet rows(list: [string, string][])}
   <div class="s-group s-c">
     {#each list as [label, value] (label)}<div class="s-srow"><span>{label}</span><span class="s-val">{value}</span></div>{/each}
@@ -229,15 +239,21 @@
   {#if missed}
     <p class="gate-say">{t('Nicht übernommen:')} {missed}</p>
   {/if}
+  <SharedLists n={rep.playlists?.shared} />
+  {#if rep.collections?.not_shown?.length}
+    <h3 class="gate-sec">{t('Staffeln und Folgen in Sammlungen')}</h3>
+    <NotShown list={rep.collections.not_shown} />
+  {/if}
   {#if isPartial(rep)}
     <h3 class="gate-sec">{t('Nicht zugeordnet')} · {n(rep.unmatched_total)}</h3>
     <div class="s-group s-c">
       {#each shown as u (u.kind + u.name + u.year)}
         <div class="s-srow"><span><b>{u.name}</b><small>{kindName(u.kind)}{#if u.year} · {u.year}{/if}</small></span>{#if u.has_watch_data}<span class="s-val">{t('mit Verlauf')}</span>{/if}</div>
       {/each}
+      {#if rep.playlists?.private_empty}<div class="s-srow"><span>{t('Private Wiedergabelisten')}</span><span class="s-val">{n(rep.playlists.private_empty)}</span></div>{/if}
     </div>
     {#if sorted.length > 8 && !showAll}<Btn kind="word" onclick={() => (showAll = true)}>{t('Alle {n} zeigen', { n: sorted.length })}</Btn>{/if}
-    <p class="gate-say">{t('Tauchen diese Titel später beim Scannen auf, bekommen sie ihren Verlauf automatisch.')}</p>
+    {#if titlesMissing(rep)}<p class="gate-say">{t('Tauchen diese Titel später beim Scannen auf, bekommen sie ihren Verlauf automatisch.')}</p>{/if}
   {/if}
 {/snippet}
 
@@ -273,7 +289,7 @@
     </form>
     {#if showApps}<AppsSheet close={() => (showApps = false)} />{/if}
   {:else if s.kind === 'checking'}
-    <div class="gate-wait" role="status"><i class="s-spin"></i><p class="gate-say">{way === 'file' ? t('Wir lesen die Datei. Es wird noch nichts geändert.') : t('Wir sehen beim alten Server nach. Es wird noch nichts geändert.')}</p></div>
+    {@render waiting(way === 'file' ? t('Wir lesen die Datei. Es wird noch nichts geändert.') : t('Wir sehen beim alten Server nach. Es wird noch nichts geändert.'))}
   {:else if s.kind === 'libraries'}
     <div class="s-group s-c">
       {#each s.plan.libraries as l (l.source)}
@@ -312,7 +328,7 @@
     {/if}
     <Btn kind="word" quiet onclick={withoutLibraries}>{t('Ohne Mediatheken weiter')}</Btn>
   {:else if s.kind === 'taking' || s.kind === 'scanning'}
-    <div class="gate-wait" role="status"><i class="s-spin"></i><p class="gate-say">{t('Danach kommen deine Personen und ihre Verläufe dran.')}</p></div>
+    {@render waiting(t('Danach kommen deine Personen und ihre Verläufe dran.'))}
     {#if s.kind === 'scanning'}
       <p class="gate-say">{t('Bei großen Sammlungen dauert das. Du kannst weitermachen und die Personen später unter „Umzug“ holen.')}</p>
       <Btn kind="word" onclick={later}>{t('Personen später übernehmen')}</Btn>
@@ -322,7 +338,7 @@
     <Btn class="s-send" onclick={start}>{t('Übernehmen')}</Btn>
     <Btn kind="word" quiet onclick={() => send({ type: 'back' })}>{t('Zurück')}</Btn>
   {:else if s.kind === 'running'}
-    <div class="gate-wait" role="status"><i class="s-spin"></i><p class="gate-say">{t('Das kann bei großen Mediatheken ein paar Minuten dauern. Du kannst diese Seite offen lassen.')}</p></div>
+    {@render waiting(t('Das kann bei großen Mediatheken ein paar Minuten dauern. Du kannst diese Seite offen lassen.'))}
   {:else if s.kind === 'done'}
     {@render summary(s.report)}
     <p class="gate-say">{t('Du kannst den Umzug später noch mal starten. Dann ändert sich nur, was neu ist.')}</p>
@@ -358,6 +374,10 @@
     text-align: center;
   }
 
+  .count {
+    font-variant-numeric: tabular-nums;
+  }
+
   .top b {
     color: var(--color-text-primary);
     font-variant-numeric: tabular-nums;
@@ -377,6 +397,10 @@
 
   .gate-say {
     text-align: center;
+  }
+
+  .gate-form :global(.s-cells) {
+    text-align: left;
   }
 
   .where :global(.s-lab) {

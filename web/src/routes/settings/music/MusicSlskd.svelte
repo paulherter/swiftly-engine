@@ -3,6 +3,8 @@
   import { onMount } from 'svelte';
   import { admin, type SlskdProbe, type SlskdView } from '#lib/api/admin';
   import { errorText } from '#lib/api/error-text';
+  import { numberOf, type ErrorNumber } from '#lib/api/core';
+  import ErrorCode from '#lib/parts/ErrorCode.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
   import Icon from '#lib/ui/Icon.svelte';
   import StateView from '#lib/ui/StateView.svelte';
@@ -20,7 +22,7 @@
   let saved = $state(false);
   let busy = $state(false);
   let testing = $state(false);
-  let msg = $state<{ bad: boolean; text: string } | null>(null);
+  let msg = $state<{ bad: boolean; text: string; number?: ErrorNumber } | null>(null);
   let confirmDrop = $state(false);
   // The form opens on demand; the page shows one row with the state.
   let open = $state(false);
@@ -58,7 +60,7 @@
       const p = await admin.slskdTest({ url: url.trim(), ...(key.trim() ? { apiKey: key.trim() } : {}), ...(dir.trim() ? { downloadsDir: dir.trim() } : {}) });
       msg = { bad: !p.status.loggedIn || p.downloadsDirOk === false, text: probeText(p) };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     testing = false;
   }
@@ -77,7 +79,7 @@
       fill(v);
       msg = { bad: false, text: t('Gespeichert') };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     busy = false;
   }
@@ -93,7 +95,7 @@
     } catch (e) {
       // In the middle of a search it is only switched off.
       await load();
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     confirmDrop = false;
     busy = false;
@@ -107,7 +109,7 @@
       const r = await admin.slskdRun();
       msg = { bad: false, text: t('Fertig: {a} gesucht, {b} geholt, {c} übernommen', { a: r.searched, b: r.grabbed, c: r.imported }) };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     busy = false;
   }
@@ -157,6 +159,7 @@
         <input type="number" min="0" step="10" inputmode="numeric" bind:value={speed} />
       </label>
       <p class="mf-msg" class:ad-err={msg?.bad} role="status">{msg?.text ?? ''}</p>
+      <ErrorCode number={msg?.number} />
       <div class="mf-acts">
         <button class="ad-btn primary" type="submit" disabled={busy}>{t('Speichern')}</button>
         <button class="ad-btn" type="button" disabled={!canTest || testing} onclick={test}>{t('Verbindung testen')}</button>

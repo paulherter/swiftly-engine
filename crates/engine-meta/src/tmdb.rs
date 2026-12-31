@@ -27,6 +27,8 @@ const MAX_CAST: usize = 30;
 const DOWN_FOR: Duration = Duration::from_secs(60);
 /// Writers and producers of one title, each (a long series names dozens; Jellyfin keeps 15 of the crew).
 const MAX_CREW: usize = 15;
+/// Pictures come from a host of their own, so they go out this many times faster than questions.
+const PICTURE_RATE: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TmdbError {
@@ -166,6 +168,8 @@ pub struct TmdbClient<T> {
     language: String,
     country: String,
     limiter: Limiter,
+    /// The queue of the pictures: a page full of posters never stands before a question.
+    pictures: Limiter,
     /// English answers used when the localized text is empty, kept so one item costs one extra call.
     fallback: Mutex<std::collections::HashMap<String, Value>>,
     /// When a call without extras failed last, with no good answer since: it is TMDB, not one title.
@@ -235,6 +239,7 @@ impl<T: HttpTransport> TmdbClient<T> {
             language: language.to_owned(),
             country: country.to_uppercase(),
             limiter: Limiter::new(per_second),
+            pictures: Limiter::new(per_second.saturating_mul(PICTURE_RATE)),
             fallback: Mutex::new(std::collections::HashMap::new()),
             down: Mutex::new(None),
         }
@@ -265,7 +270,11 @@ impl<T: HttpTransport> TmdbClient<T> {
         if !host_allowed(&url) {
             return Err(TmdbError::HostNotAllowed);
         }
-        self.limiter.wait().await;
+        if url.host_str() == Some(IMAGE_HOST) {
+            self.pictures.wait().await;
+        } else {
+            self.limiter.wait().await;
+        }
         let url_is_tmdb_api = url.host_str() == Some(API_HOST);
         let mut req = HttpRequest::new(Method::Get, url);
         // The key belongs to TMDB's API host only, never to the keyless TVmaze host.

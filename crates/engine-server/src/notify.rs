@@ -15,9 +15,9 @@ use engine_domain::{
     DeviceRepo, Id, ItemKind, ItemRepo, NotifyEvent, NotifyRepo, SettingRepo, UserRepo,
 };
 use engine_notify::{
-    DEFAULT_RELAY_URL, Gate, IssueBrief, ItemBrief, Lookup, Msg, MusicBrief, NoticeFacts, Notices,
-    NoticesConfig, Notify, NotifyConfig, Relay, RelayConfig, RelayState, RelayTiming, RequestBrief,
-    RequestExtra, Schedule, ServerFacts,
+    DEFAULT_RELAY_URL, Gate, IssueBrief, ItemBrief, Lookup, Msg, MusicBrief, NoticeAbout,
+    NoticeFacts, Notices, NoticesConfig, Notify, NotifyConfig, Relay, RelayConfig, RelayState,
+    RelayTiming, RequestBrief, RequestExtra, Schedule, ServerFacts,
 };
 use engine_requests::crypto::Seal;
 use swiftly_proto::v1::{HealthStatus, Severity};
@@ -246,6 +246,14 @@ impl Facts {
                 p.allows_external_title(item, rating.as_deref())
             })
         };
+        let decides_music =
+            || engine_requests::manages_music(&self.store.0, user, p.is_administrator);
+        // Somebody else's request, but they wanted the same.
+        let asked_too = |n: &Notice| {
+            n.request_id.is_some_and(|r| {
+                engine_requests::asked_too(&self.store.0, r).is_ok_and(|l| l.contains(&user))
+            })
+        };
         // The title of a request or an issue. With several copies one that is open is enough. Without
         // one "it is there" has to wait for the title itself when rules could hide it.
         let title_ok = |event, copies: &[Id]| {
@@ -270,18 +278,16 @@ impl Facts {
                         return open(n.item_id)
                             && (open(album(n)) || (sees_all && album(n).is_none()));
                     }
-                    E::RequestApproved
-                    | E::RequestAvailable
-                    | E::RequestDeclined
-                    | E::RequestFailed => own || rights.view_all(),
+                    E::RequestAvailable => own || rights.view_all() || asked_too(n),
+                    E::RequestApproved | E::RequestDeclined | E::RequestFailed => {
+                        own || rights.view_all()
+                    }
                     E::RequestPending => rights.manage(),
                     E::MusicRequestApproved
                     | E::MusicRequestAvailable
-                    | E::MusicRequestDeclined
-                    | E::MusicRequestFailed => own,
-                    E::MusicRequestPending => {
-                        engine_requests::manages_music(&self.store.0, user, p.is_administrator)
-                    }
+                    | E::MusicRequestDeclined => own,
+                    E::MusicRequestFailed => own || decides_music(),
+                    E::MusicRequestPending => decides_music(),
                     E::IssueCreated => rights.manage_issues(),
                     E::IssueComment | E::IssueResolved => {
                         rights.manage_issues()
@@ -316,6 +322,103 @@ impl Facts {
     }
 }
 
+impl Facts {
+    fn titles(&self, user: Id, rows: &[Notice]) -> engine_domain::Result<Vec<Option<NoticeAbout>>> {
+        let asked = |n: &&Notice| n.request_id.is_some() || n.issue_id.is_some();
+        let asked: Vec<i64> = rows.iter().filter(asked).map(|n| n.id).collect();
+        let subjects = if asked.is_empty() {
+            HashMap::new()
+        } else {
+            self.store.0.notice_subjects(&asked)?
+        };
+        let copies = |n: &Notice| subjects.get(&n.id).map_or(&[][..], |s| &s.copies);
+        let mut ids: Vec<Id> = rows.iter().flat_map(copies).copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let sights = self.core.title_sights(user, &ids)?;
+        let here = |n: &Notice| {
+            let mut l = copies(n).iter().copied();
+            l.find(|id| sights.get(id) == Some(&TitleSight::Open))
+        };
+        let marked = |mut a: NoticeAbout| {
+            let picture = a
+                .item
+                .and_then(|i| self.core.image(i, &["primary"], 0).ok());
+            a.tag = picture.map(|i| i.tag);
+            a
+        };
+        let of = |n| self.title(n, here(n)).map(marked);
+        Ok(rows.iter().map(of).collect())
+    }
+
+    /// `here`: the open title of the library behind its request or issue.
+    fn title(&self, n: &Notice, here: Option<Id>) -> Option<NoticeAbout> {
+        let video = |kind, tmdb_id, poster| NoticeAbout {
+            kind: match kind {
+                RequestKind::Movie => "movie",
+                RequestKind::Tv => "series",
+            },
+            item: here,
+            tmdb_id,
+            mbid: None,
+            poster,
+            tag: None,
+        };
+        let mine = |kind, item| NoticeAbout {
+            kind,
+            item,
+            tmdb_id: None,
+            mbid: None,
+            poster: None,
+            tag: None,
+        };
+        use NotifyEvent as E;
+        match n.event {
+            E::NewEpisode => Some(mine("series", n.item_id)),
+            // One album is named and opens; of several it is the artist.
+            E::NewAlbum => {
+                let album = n.args["albumId"]
+                    .as_str()
+                    .and_then(|a| a.parse::<Id>().ok());
+                Some(
+                    match album.filter(|_| n.args["count"].as_i64() == Some(1)) {
+                        Some(album) => mine("album", Some(album)),
+                        None => mine("artist", n.item_id),
+                    },
+                )
+            }
+            E::MusicRequestApproved
+            | E::MusicRequestAvailable
+            | E::MusicRequestDeclined
+            | E::MusicRequestFailed
+            | E::MusicRequestPending => {
+                use engine_domain::music_requests::{MusicRequestKind as K, MusicRequestRepo};
+                let r = MusicRequestRepo::get(&self.store.0, n.request_id?).ok()?;
+                let album = || ItemRepo::by_id(&self.store.0, here?).ok()??.parent_id;
+                Some(NoticeAbout {
+                    mbid: Some(r.mbid.clone()),
+                    ..match r.kind {
+                        K::Artist => mine("artist", here),
+                        K::Album => mine("album", here),
+                        K::Track => mine("track", album()),
+                    }
+                })
+            }
+            _ => match (n.request_id, n.issue_id) {
+                (Some(r), _) => {
+                    let r = RequestRepo::get(&self.store.0, r).ok()?;
+                    Some(video(r.kind, r.tmdb_id, r.poster))
+                }
+                (None, Some(i)) => {
+                    let i = IssueRepo::get(&self.store.0, i).ok()?;
+                    Some(video(i.kind, Some(i.tmdb_id), i.poster))
+                }
+                (None, None) => None,
+            },
+        }
+    }
+}
+
 impl NoticeFacts for Facts {
     fn open_titles(&self, user: Id, titles: &[Id]) -> HashSet<Id> {
         self.core
@@ -331,6 +434,26 @@ impl NoticeFacts for Facts {
             tracing::warn!(error = %e, "notices stay hidden, their rules are not readable");
             vec![false; rows.len()]
         })
+    }
+
+    fn about(&self, user: Id, rows: &[Notice]) -> Vec<Option<NoticeAbout>> {
+        self.titles(user, rows).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "notices come without their pictures");
+            vec![None; rows.len()]
+        })
+    }
+
+    fn arrived_for(&self, request: Id) -> Vec<Id> {
+        RequestRepo::get(&self.store.0, request)
+            .and_then(|r| engine_requests::arrived_for(&self.store.0, &r))
+            .unwrap_or_default()
+    }
+
+    fn told_too(&self, request: Id, users: &[Id]) {
+        let s = &self.store.0;
+        if let Err(e) = engine_requests::told_too(s, request, users, crate::now_ms()) {
+            tracing::warn!(error = %e, "who was told that a request is here is not remembered");
+        }
     }
 
     fn issue_managers(&self) -> Vec<Id> {

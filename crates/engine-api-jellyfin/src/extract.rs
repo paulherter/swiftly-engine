@@ -32,8 +32,10 @@ pub fn client_auth(parts: &Parts, q: &Q) -> ClientAuth {
         api_key,
     );
     // The web UI's session cookie reads pictures and streams (GET/HEAD only, SameSite=Strict); it never
-    // authorizes a write here, and a header or `api_key` always wins (SEC-S10).
+    // authorizes a write here, and a header or `api_key` always wins (SEC-S10). Never the socket: a browser sends the
+    // cookie along for pages of other services on the same host too, and a socket's answers are not held back by CORS.
     if auth.token.is_none()
+        && !parts.uri.path().eq_ignore_ascii_case("/socket")
         && api_key_allowed(&parts.method, parts.uri.path())
         && let Some(c) = cookie_value(parts, SESSION_COOKIE)
     {

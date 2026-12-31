@@ -12,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use engine_api_seerr::Upstream;
 use engine_db::Store;
-use engine_domain::{Policy, UserRepo};
+use engine_domain::requests::{AvailabilityRepo, RequestKind, SeasonHave};
+use engine_domain::{Id, Policy, UserRepo};
 use engine_requests::arr::HttpConnector;
 use engine_requests::crypto::Seal;
 use engine_requests::{Requests, RequestsConfig};
@@ -156,13 +157,19 @@ async fn send(
 }
 
 async fn rig() -> (crate::common::World, Router, Seen) {
+    rig_with(world(), |store| Arc::new(store.clone())).await
+}
+
+async fn rig_with(
+    w: crate::common::World,
+    avail: impl FnOnce(&Store) -> Arc<dyn AvailabilityRepo>,
+) -> (crate::common::World, Router, Seen) {
     let (url, seen) = start().await;
-    let w = world();
     let store = Store::new();
     let svc = Requests::new(RequestsConfig {
         repo: Arc::new(store.clone()),
         arr: Arc::new(store.clone()),
-        avail: Arc::new(store.clone()),
+        avail: avail(&store),
         settings: Arc::new(store.clone()),
         users: Arc::new(store.clone()),
         sink: Arc::new(NoSink),
@@ -237,6 +244,37 @@ async fn a_state_filter_fills_the_page_and_every_request_route_goes_to_seerr() {
         (StatusCode::OK, json!("Some Film"))
     );
     assert_eq!(v["request"]["state"], "processing");
+}
+
+/// The library is this server's, whoever holds the requests.
+struct Here(Id);
+impl AvailabilityRepo for Here {
+    fn movie_in_library(&self, _: i64) -> engine_domain::Result<bool> {
+        Ok(true)
+    }
+    fn series_seasons(
+        &self,
+        _: Option<i64>,
+        _: Option<i64>,
+    ) -> engine_domain::Result<Option<Vec<SeasonHave>>> {
+        Ok(None)
+    }
+    fn library_item(&self, _: RequestKind, _: i64) -> engine_domain::Result<Option<Id>> {
+        Ok(Some(self.0))
+    }
+}
+
+#[tokio::test]
+async fn a_title_from_seerr_names_its_page_here_to_who_may_open_it() {
+    let w = world();
+    let secret = w.secret_movie;
+    let (w, app, _seen) = rig_with(w, move |_| Arc::new(Here(secret))).await;
+    for (user, item) in [("alice", Some(json!(secret.to_string()))), ("bob", None)] {
+        let t = w.login(user).await;
+        let (s, v) = send(&app, Method::GET, "/discover/movie/862", &t, None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v.get("itemId"), item.as_ref(), "{user}: {v}");
+    }
 }
 
 /// Seerr says who asked; only an administrator reads it here. Without a name in Seerr's answer there is no field.

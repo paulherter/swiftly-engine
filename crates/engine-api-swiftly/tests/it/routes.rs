@@ -88,6 +88,7 @@ async fn anonymous_set_is_the_fixed_list() {
             .replace("{name}", "2.vtt")
             .replace("{command}", "pause")
             .replace("{index}", "2")
+            .replace("{season}", "2")
             .replace("{token}", &"0".repeat(64))
             .replace("{kind}", "primary")
             .replace("{code}", "ABC123")

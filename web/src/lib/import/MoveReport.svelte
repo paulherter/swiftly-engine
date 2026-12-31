@@ -6,6 +6,8 @@
   import Cells from '../parts/Cells.svelte';
   import { unmatchedSorted } from './flow';
   import NewNames from './NewNames.svelte';
+  import NotShown from './NotShown.svelte';
+  import SharedLists from './SharedLists.svelte';
   import { problemText } from './seerrMove';
   import { access, kindName, limitName, notesByKind, num } from './words';
   let { report, left = [], seerr }: { report: ImportReport | null; /** libraries that did not come over */ left?: string[]; seerr: SeerrReport | null } = $props();
@@ -31,6 +33,8 @@
   </Cells>
   <NewNames list={report.users.renamed} />
   {#if report.users.reset_required}<Cells><Cell n="key" title={t('Neues Passwort nötig')} sub={report.users.reset_names?.join(', ')} value={num(report.users.reset_required)} badValue /></Cells>{/if}
+  <SharedLists n={report.playlists?.shared} />
+  <NotShown list={report.collections?.not_shown} title={t('Staffeln und Folgen in Sammlungen')} />
   {#if report.short_lists}<Cells><Cell n="warnO" title={t('Der alte Server hat nicht alles geliefert')} sub={t('Es kann etwas fehlen. Starte den Umzug später noch mal.')} /></Cells>{/if}
   {#if left.length}<Cells title={t('Nicht übernommen')}>{#each left as name, i (i)}<Cell n="folder" title={name} />{/each}</Cells>{/if}
   {#if notes.before.length}
@@ -41,12 +45,14 @@
   {@render people(t('Hier fehlt noch etwas'), notes.later)}
   {@render people(t('Bitte einmal durchsehen'), notes.unknown)}
   {@render people(t('Weniger Zugriff als vorher'), notes.less)}
-  {#if lost.length}
+  {@const secret = report.playlists?.private_empty}
+  {#if lost.length || secret}
     <Cells title={t('Nicht gefunden')}>
       {#each all ? lost : lost.slice(0, FEW) as u (u.kind + u.name + u.year)}
-        <Cell n={u.kind === 'movie' ? 'movies' : 'series'} title={u.name} sub={[kindName(u.kind), u.year].filter(Boolean).join(' · ')} value={u.has_watch_data ? t('Mit Verlauf') : ''} />
+        <Cell n={u.kind === 'movie' ? 'movies' : u.kind === 'collection' ? 'stack' : u.kind === 'playlist' ? 'playlist' : u.kind === 'artist' ? 'person' : 'series'} title={u.name} sub={[kindName(u.kind), u.year].filter(Boolean).join(' · ')} value={u.has_watch_data ? t('Mit Verlauf') : ''} />
       {/each}
       {#if lost.length > FEW && !all}<Cell n="hist" title={t('Alle {n} zeigen', { n: lost.length })} onclick={() => (all = true)} />{/if}
+      {#if secret}<Cell n="playlist" title={t('Private Wiedergabelisten')} value={num(secret)} />{/if}
     </Cells>
   {/if}
 {:else if seerr}

@@ -7,6 +7,8 @@ use axum::response::{IntoResponse, Response};
 use engine_domain::EngineError;
 use swiftly_proto::v1::ErrorBody;
 
+use crate::error_numbers::{number, number_of, page_of};
+
 tokio::task_local! {
     /// The id of the request being handled; set by the base middleware.
     pub static REQUEST_ID: String;
@@ -286,16 +288,33 @@ pub fn describe(e: &EngineError) -> (StatusCode, &'static str, String) {
     }
 }
 
+/// The log says the same number the person reads. A connected service that fails is worth a line; what one person may not
+/// do or typed wrong is not (its message can hold what they typed).
+fn note(status: StatusCode, code: &str, number: Option<&str>, e: &EngineError) {
+    let number = number.unwrap_or_default();
+    // E53x is about the person who asks: a limit, a blocked title.
+    let service =
+        (number.starts_with("E5") || number.starts_with("E6")) && !number.starts_with("E53");
+    if status.is_server_error() {
+        tracing::error!(number, code, error = %e, "request failed");
+    } else if service {
+        tracing::warn!(number, code, "request refused");
+    } else {
+        tracing::debug!(number, code, "request refused");
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = describe(&self.0);
-        if status.is_server_error() {
-            tracing::error!(error = %self.0, "request failed");
-        }
+        let number = number_of(&self.0, code);
+        note(status, code, number, &self.0);
         let body = ErrorBody {
             code: code.into(),
             message,
             request_id: current_request_id(),
+            number: number.map(Into::into),
+            number_page: page_of(number),
         };
         let mut r = (status, Json(body)).into_response();
         let retry = match &self.0 {
@@ -338,10 +357,14 @@ impl Rejected {
 
 impl IntoResponse for Rejected {
     fn into_response(self) -> Response {
+        let number = number(self.1, "");
+        tracing::debug!(number, code = self.1, "request refused");
         let body = ErrorBody {
             code: self.1.into(),
             message: self.2,
             request_id: current_request_id(),
+            number: number.map(Into::into),
+            number_page: page_of(number),
         };
         (self.0, Json(body)).into_response()
     }

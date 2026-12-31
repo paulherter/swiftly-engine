@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.0-beta.4
+
+- Music requests: a tap on an album or an artist opens its page and asks for nothing. Only the button there asks, and a whole artist is confirmed first, with the number of albums.
+- Music requests: the list shows covers, a row opens the album or artist, and state and percent move by themselves.
+- Music requests: what somebody else asked for shows how it stands instead of a button that fails.
+- Music requests: when Lidarr finds nothing the request says so, and whoever manages requests can search again. After the days set under "Give up stuck requests" it fails, as with films.
+- Music requests: you can take your own request back until something of it is here, and remove one that was declined or failed. Declining asks first and takes a reason.
+- Music requests: a whole artist can be requested again once albums are missing.
+- Music requests: on the page of an artist live albums and compilations have a row of their own.
+- Music requests: a requested album stays wanted in Lidarr after the first search. Before, Lidarr could switch a new artist off again, and nothing that came later was fetched.
+- Music requests: open requests are put right once in Lidarr: the update switches on artists that came into Lidarr with such a request, and leaves an artist you had before and switched off as it is. An artist also stays off as long as Lidarr has other albums of it marked that nobody requested, so nothing else is fetched. Taking a request back only switches off what the request switched on.
+- Music requests: when Lidarr is busy with a long job, the request says so instead of failing.
+- Music: a search answers after a moment also when Lidarr hangs, and it goes ahead of the albums that are looked up for artist pages.
+- Moving from Jellyfin: a large old server is read much faster. The search asks only for people, libraries and folders, and what people watched is read only where there is something.
+- Moving from Jellyfin: the page shows how far it is, like "person 4 of 25". A second search joins the one that runs, and closing the page ends it. Before, every search went on to its end and took memory.
+- Moving from Jellyfin: the report names empty collections and playlists, collections with seasons or episodes, and favorite artists that were not found. Known limits: a collection keeps its seasons and episodes but shows only films, series and videos so far; a favorite artist who is only a guest on songs is not taken over; a collection comes without its own picture and description.
+- Collections, people, playlists and artists with more than 500 titles open whole.
+- Series: the list of seasons also shows the ones that are not on the server, with their episodes and a button to request each. A series opened from the requests has the same page.
+- Requests: an own request can be withdrawn until something of it is here, also one that needed no approval. Radarr or Sonarr stops looking and drops the download; what they were looking for before stays. When somebody else asked for the same, it goes on for them. 4K stands wherever somebody approves.
+- Requests: everybody who wanted a title hears when it is here, for a series with the seasons they asked for. A title on the watchlist becomes a favorite once it came.
+- Requests: titles are matched by their number at TMDB, so one with another name in your library is found, too.
+- Requests: seasons that were deleted no longer show as requested, and the window for deleting only says a service is looking for something when it is.
+- Notifications have the picture of their title, and a tap opens it. What somebody deleted on purpose is no longer reported as failed.
+- Discover answers at once from what the server already knows and is renewed behind it, also while TMDB does not answer.
+- Speed: the start page, films, series and the library load faster, and a page seen before stands at once. The start page no longer waits for TMDB.
+- Speed: after a scan the small pictures come first and are made several times faster. A picture keeps its address until it changes, so browsers and apps do not load it again.
+- Speed: a film starts faster in the browser. Converting starts at the right place at once, the first piece is shorter, and the line is measured at most once an hour.
+- Playback: a film whose sound or picture ends early plays to its end, and the next episode follows. Before, the browser could stand still a few seconds before the end.
+- Pages have a largest width on wide screens. Player and Music share the same margins, and switching between pages no longer flashes placeholders.
+- Music: lyrics glide from line to line, as in Swiftly Music.
+- Invitations say so when their link only works at home.
+- Requests: Radarr and Sonarr can show who asked for a title, as a tag with the name. It is off; the switch is with each connection under Settings > Requests. When a request is taken back, its tag goes too. Tags you set yourself stay.
+- Errors have a number, like E502 for a wrong Radarr key. It stands under the message and in the log, and leads to a page with the cause and what helps.
+
 ## 0.1.0-beta.3
 
 - First setup: a folder you switch off is no library any more. Before, it was added anyway.

@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-jellyfin"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "blake3",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-opensubsonic"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "blake3",
@@ -795,6 +795,7 @@ dependencies = [
  "engine-domain",
  "engine-ffmpeg",
  "engine-requests",
+ "futures-util",
  "http-body-util",
  "md-5",
  "rand 0.9.5",
@@ -808,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-seerr"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "blake3",
@@ -836,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api-swiftly"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -855,6 +856,7 @@ dependencies = [
  "engine-scrobble",
  "engine-subtitles",
  "engine-testkit",
+ "flate2",
  "futures-util",
  "http-body-util",
  "rand 0.9.5",
@@ -875,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "engine-auth"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "argon2",
  "blake3",
@@ -892,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "engine-bench"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-core",
  "engine-db",
@@ -904,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "engine-core"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "engine-auth",
@@ -927,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "engine-db"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-db-shim",
  "engine-domain",
@@ -947,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "engine-db-shim"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-db",
  "engine-testkit",
@@ -955,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "engine-domain"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -966,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "engine-ffmpeg"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "engine-domain",
@@ -980,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "engine-hub"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-domain",
  "futures-util",
@@ -990,11 +992,12 @@ dependencies = [
 
 [[package]]
 name = "engine-images"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "blurhash",
  "engine-media",
+ "fast_image_resize",
  "image",
  "tempfile",
  "thiserror",
@@ -1004,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "engine-import"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "blake3",
@@ -1015,6 +1018,7 @@ dependencies = [
  "engine-notify",
  "engine-requests",
  "image",
+ "peak_alloc",
  "proptest",
  "reqwest",
  "rusqlite",
@@ -1025,12 +1029,13 @@ dependencies = [
  "swiftly-proto",
  "tempfile",
  "tokio",
+ "tracing",
  "unicode-normalization",
 ]
 
 [[package]]
 name = "engine-livetv"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "bytes",
@@ -1053,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "engine-media"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1064,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "engine-meta"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "engine-db",
@@ -1085,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "engine-notify"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1111,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "engine-requests"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -1137,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "engine-scan"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "blake3",
  "engine-bench",
@@ -1156,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "engine-scrobble"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-domain",
  "engine-requests",
@@ -1173,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "engine-server"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1228,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "engine-subtitles"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-core",
  "engine-domain",
@@ -1245,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "engine-testkit"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "engine-domain",
  "serde_json",
@@ -1254,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "engine-update"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "ed25519-dalek",
  "rustix",
@@ -1268,9 +1273,10 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "axum",
+ "flate2",
  "http-body-util",
  "rust-embed",
  "tokio",
@@ -1304,6 +1310,20 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fast_image_resize"
+version = "5.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbc7fe45cf92b43817ff62a3723e862b85bd1d06288f63007f7645d1d2f7a060"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "document-features",
+ "image",
+ "num-traits",
+ "thiserror",
+]
 
 [[package]]
 name = "fastrand"
@@ -2421,6 +2441,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
+
+[[package]]
 name = "pear"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3342,7 +3368,7 @@ dependencies = [
 
 [[package]]
 name = "swiftly-proto"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "serde",
  "serde_json",

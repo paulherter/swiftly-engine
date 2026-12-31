@@ -24,7 +24,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use engine_domain::notice::{Notice, NoticeDevice, NoticePref};
 use engine_domain::{EngineError, Event, Id, NotifyEvent};
-use engine_notify::{Batch, Lang, NewDevice, Notices, RelayState, check_relay_url, words};
+use engine_notify::{
+    Batch, Lang, NewDevice, NoticeAbout, Notices, RelayState, check_relay_url, words,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -150,16 +152,39 @@ fn alert_of(prefs: &[NoticePref], n: &Notice) -> bool {
             .is_some_and(|p| p.alert)
 }
 
+/// `pictureUrl`: music that is not here, by the engine's own routes (204: no picture).
+fn about_json(a: &NoticeAbout) -> Value {
+    let picture = match (a.kind, &a.mbid) {
+        ("album", Some(m)) => Some(format!("/swiftly/v1/music/cover/release-group/{m}")),
+        ("artist", Some(m)) => Some(format!("/swiftly/v1/music/artist-picture/{m}")),
+        _ => None,
+    };
+    json!({
+        "kind": a.kind,
+        "itemId": a.item.map(|i| i.to_string()),
+        "imageTag": a.tag,
+        "tmdbId": a.tmdb_id,
+        "mbid": a.mbid,
+        "poster": a.poster,
+        "pictureUrl": picture,
+    })
+}
+
 /// One notice on the wire. `alert` tells the app whether to raise a local notification.
-fn notice_json(n: &Notice, prefs: &[NoticePref], lang: Lang) -> Value {
+fn notice_json(n: &Notice, about: Option<&NoticeAbout>, prefs: &[NoticePref], lang: Lang) -> Value {
     let w = words(n.event, &n.args, lang);
+    // Only of a film or a show: older apps open it as one.
+    let here = about.filter(|a| matches!(a.kind, "movie" | "series"));
+    let here = here.filter(|_| n.event == NotifyEvent::RequestAvailable);
+    let item = n.item_id.or_else(|| here?.item);
     json!({
         "id": n.id,
         "event": n.event.as_str(),
         "titleKey": n.title_key,
         "args": n.args,
         "text": {"title": w.title, "sub": w.sub},
-        "itemId": n.item_id.map(|i| i.to_string()),
+        "itemId": item.map(|i| i.to_string()),
+        "about": about.map(about_json),
         "requestId": n.request_id.map(|i| i.to_string()),
         "issueId": n.issue_id.map(|i| i.to_string()),
         "createdAt": n.created_at,
@@ -224,7 +249,7 @@ fn newer(
 async fn list(a: Caller, s: Svc, V1Query(q): V1Query<ListQuery>) -> Out {
     let s = svc(s)?;
     let (user, lang, device) = (a.user, a.lang, a.device.map(|d| d.id));
-    let (rows, prefs, unread) = blk(&s, move |s| {
+    let (rows, about, prefs, unread) = blk(&s, move |s| {
         let limit = q.limit.unwrap_or(50).clamp(1, 200);
         let rows = match q.after {
             None => {
@@ -242,13 +267,14 @@ async fn list(a: Caller, s: Svc, V1Query(q): V1Query<ListQuery>) -> Out {
             // The list counts more than its receipt.
             let _ = s.ack_read(d, &rows.iter().map(|n| n.id).collect::<Vec<_>>());
         }
-        Ok::<_, EngineError>((rows, s.settings(user)?, s.unread_count(user)?))
+        let about = s.about(user, &rows);
+        Ok::<_, EngineError>((rows, about, s.settings(user)?, s.unread_count(user)?))
     })
     .await?;
     // Never back: a notice that was hidden before comes with its old id.
     let cursor = rows.iter().map(|n| n.id).max().max(q.after);
     Ok(Json(json!({
-        "notices": rows.iter().map(|n| notice_json(n, &prefs, lang)).collect::<Vec<_>>(),
+        "notices": rows.iter().zip(&about).map(|(n, a)| notice_json(n, a.as_ref(), &prefs, lang)).collect::<Vec<_>>(),
         "unread": unread,
         "cursor": cursor,
     })))
@@ -669,6 +695,7 @@ struct Listener {
 /// One answer of [`Listener::page`].
 struct Page {
     batch: Batch,
+    about: Vec<Option<NoticeAbout>>,
     prefs: Vec<NoticePref>,
     judged: tokio::time::Instant,
 }
@@ -691,7 +718,8 @@ impl Listener {
             let batch = self
                 .s
                 .next_for(Some(self.dev.id), user, after, PAGE, skip)?;
-            Ok::<_, EngineError>((prefs, batch))
+            let about = self.s.about(user, &batch.rows);
+            Ok::<_, EngineError>((prefs, batch, about))
         };
         let got = read();
         // After the reading, which can take long: these answers are about right now.
@@ -707,8 +735,9 @@ impl Listener {
             Ok(()) if self.core.person_in_hours(user) => {}
             _ => return Ok(None),
         }
-        Ok(got.ok().map(|(prefs, batch)| Page {
+        Ok(got.ok().map(|(prefs, batch, about)| Page {
             batch,
+            about,
             prefs,
             judged: tokio::time::Instant::now(),
         }))
@@ -798,7 +827,7 @@ async fn run(mut socket: WebSocket, to: Listener, after: Option<i64>, ping_every
         tokio::select! {
             r = read => {
                 page = None;
-                let Page { batch, prefs, judged } = match r {
+                let Page { batch, about, prefs, judged } = match r {
                     Ok(Ok(Some(p))) => p,
                     Ok(Err(why)) => {
                         close(&mut socket, CLOSE_REVOKED, why).await;
@@ -809,12 +838,12 @@ async fn run(mut socket: WebSocket, to: Listener, after: Option<i64>, ping_every
                 passed = false;
                 due |= batch.more;
                 let mut whole = true;
-                for n in &batch.rows {
+                for (n, a) in batch.rows.iter().zip(&about) {
                     if judged.elapsed() > STALE {
                         (due, whole) = (true, false);
                         break;
                     }
-                    let m = json!({"type": "notice", "notice": notice_json(n, &prefs, to.lang)});
+                    let m = json!({"type": "notice", "notice": notice_json(n, a.as_ref(), &prefs, to.lang)});
                     if !send(&mut socket, &m, stall).await { return; }
                     cursor = cursor.max(n.id);
                     sent.insert(n.id);

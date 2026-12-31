@@ -56,6 +56,25 @@ async fn download_names_the_file_and_streaming_a_folder_is_not_found() {
     assert_eq!(r.json()["error"]["code"], 70);
 }
 
+/// Without the download right the file is not handed out, playing stays as it is, and the app is told not to offer it.
+#[tokio::test]
+async fn download_needs_the_download_right_and_playing_does_not() {
+    let w = world();
+    let role = async || w.call("alice", "getUser").await["user"]["downloadRole"] == true;
+    assert!(role().await);
+    let mut p = UserRepo::get(&w.store, w.alice).unwrap().unwrap().policy;
+    p.enable_content_downloading = false;
+    UserRepo::set_policy(&w.store, w.alice, p).unwrap();
+    let r = w
+        .get(&format!("/rest/download?id={}&{AUTH}&f=json", w.song1))
+        .await;
+    assert_ne!(r.body, w.flac, "the file went out");
+    assert_eq!(r.json()["error"]["code"], 50);
+    assert!(!role().await);
+    let r = w.get(&format!("/rest/stream?id={}&{AUTH}", w.song1)).await;
+    assert_eq!((r.status, &r.body), (StatusCode::OK, &w.flac));
+}
+
 #[tokio::test]
 async fn cover_art_of_an_album_and_of_its_song() {
     let w = world();

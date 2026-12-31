@@ -70,30 +70,9 @@ impl Requests {
         }
         let mut sorted = query.to_vec();
         sorted.sort();
-        let language = self.source()?.language();
-        let key = format!("{language}:{path}?{sorted:?}");
-        if let Some(v) = self.raw_fresh(&key) {
-            return Ok(v);
-        }
-        // Equal calls at the same time wait for one; the entry goes away with the guard, also
-        // when the caller gives up. Past the bound a call just goes on alone.
-        let gate = {
-            let mut rt = self.rt();
-            if rt.tmdb.inflight.len() >= CACHE_MAX && !rt.tmdb.inflight.contains_key(&key) {
-                None
-            } else {
-                Some(Arc::clone(rt.tmdb.inflight.entry(key.clone()).or_default()))
-            }
-        };
-        let Some(gate) = gate else {
-            return self.raw_fetch(path, &sorted, key).await;
-        };
-        let _entry = rows::InflightEntry::new(Arc::clone(&self.rt), key.clone(), Arc::clone(&gate));
-        let _turn = gate.lock().await;
-        match self.raw_fresh(&key) {
-            Some(v) => Ok(v),
-            None => self.raw_fetch(path, &sorted, key).await,
-        }
+        self.kept(&rows::Call::Raw(path.to_owned(), sorted))
+            .await?
+            .json()
     }
 
     /// One TMDB read for a Seerr route.

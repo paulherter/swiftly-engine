@@ -1,5 +1,5 @@
 // Sign-in: the v1 session routes and Quick Connect (Jellyfin routes, anonymous).
-import { ApiError, call, deviceId, root } from './core';
+import { ApiError, call, deviceId, root, together } from './core';
 import { browserName } from './browser-name';
 import type { LoginResponse, System } from './types';
 
@@ -9,7 +9,8 @@ export interface PublicUser { id: string; name: string; hasPassword: boolean; ha
 export const thisDevice = () => ({ deviceId: deviceId(), deviceName: browserName(), client: 'Swiftly Web', clientVersion: '0.1.0' });
 
 export const authApi = {
-  system: () => call<System>('GET', '/system'),
+  // The frame of music waits for it, and the bar asks the moment it is there.
+  system: () => together<System>('/system', 100),
   /** Who may be picked at sign-in. Only the home network is told; from outside the list is empty. */
   household: () => call<PublicUser[]>('GET', '/auth/users'),
   login: (username: string, password: string) =>

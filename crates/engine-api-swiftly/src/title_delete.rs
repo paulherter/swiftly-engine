@@ -57,14 +57,29 @@ impl IntoResponse for Refused {
             }
             _ => StatusCode::BAD_REQUEST,
         };
+        let number = delete_number(&s);
+        tracing::warn!(number, code = s.code.as_str(), "delete refused");
         let body = json!({
             "code": s.code,
             "values": s.values,
             "message": message(&s),
             "requestId": current_request_id(),
+            "number": number,
         });
         (status, Json(body)).into_response()
     }
+}
+
+/// The number of a refusal; a silent service or a wrong key has the one of that service.
+fn delete_number(s: &Said) -> Option<&'static str> {
+    let service = s.values.as_ref().and_then(|v| v.get("service")?.as_str());
+    let what = match s.code {
+        DeleteCode::ServiceSilent | DeleteCode::ServiceGone => "silent",
+        DeleteCode::ServiceKey => "key",
+        _ => "",
+    };
+    let case = format!("{}.{what}", service.unwrap_or_default().to_lowercase());
+    crate::error_numbers::number(s.code.as_str(), &case)
 }
 
 /// The sentence for the person who asked for the delete. While another delete of the title runs "nothing was deleted" would be wrong,

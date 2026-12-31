@@ -7,7 +7,7 @@
   import { openMenu } from '../parts/menu';
   import Row from '../parts/Row.svelte';
   import Sheet from '../parts/Sheet.svelte';
-  import { approveBody, seasonPicks, serversFor, standardWords, type SeasonPick } from '../requests';
+  import { approveBody, kindWord, seasonPicks, serversFor, standardWords, type SeasonPick } from '../requests';
   import PickRow from './PickRow.svelte';
   import SeasonRows from './SeasonRows.svelte';
 
@@ -72,6 +72,7 @@
   {#if !loaded}
     <div class="wait" aria-busy="true"><span class="s-sk s-c"></span><span class="s-sk s-c"></span><span class="s-sk s-c"></span></div>
   {:else}
+    {#if request.is4k}<p class="s-say">{request.title} · {kindWord(request)}</p>{/if}
     <SeasonRows {list} bind:picked />
     {#if servers.length === 0}<p class="s-say">{t('Radarr und Sonarr antworten gerade nicht. Du kannst trotzdem freigeben, der Server nimmt seine Standardwerte.')}</p>{:else}<PickRow title={t('Server')} value={server} list={servers.map((s): [string, string] => [s.id, s.name])} change={pickServer} />{/if}
     {#if svc?.profiles.length}<PickRow title={t('Qualitätsprofil')} value={profile} list={[[null, usual.profile], ...svc.profiles.map((p): [number, string] => [p.id, p.name])]} change={(v) => (profile = v)} />{/if}

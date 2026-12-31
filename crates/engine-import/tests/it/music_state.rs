@@ -215,6 +215,36 @@ fn state_of_a_title_jellyfin_no_longer_has_is_counted_as_skipped() {
     assert_eq!(state_of(&store, "anna"), expected());
 }
 
+/// The favourite artists the report names as not found.
+fn lost_artists(r: &Report) -> Vec<&str> {
+    let of = r.unmatched.iter().filter(|u| u.kind == "artist");
+    of.map(|u| u.name.as_str()).collect()
+}
+
+/// An artist who is only a guest on songs has no entry in the engine: the report names them once, whoever
+/// had them as a favourite.
+#[test]
+fn favourite_artists_without_an_entry_are_named_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let jf = jellyfin(dir.path());
+    jf.user(2, "ben", None, false, None);
+    jf.item(16, ARTIST, "Guest", None, None, None);
+    jf.item(17, ARTIST, "guest ", None, None, None);
+    jf.item(18, ARTIST, "Only heard", None, None, None);
+    jf.data(1, 16, "k16", false, 0, 0, true, None);
+    jf.data(2, 16, "k16", false, 0, 0, true, None);
+    jf.data(2, 17, "k17", false, 0, 0, true, None);
+    jf.data(2, 18, "k18", false, 1, 0, false, None);
+    let store = engine();
+    let first = run(&store, &jf.path, &opts()).unwrap();
+    assert_eq!(lost_artists(&first), ["Guest"]);
+    assert_eq!(first.unmatched_total as usize, first.unmatched.len());
+    assert_eq!(state_of(&store, "anna"), expected());
+    let second = run(&store, &jf.path, &opts()).unwrap();
+    assert_eq!(lost_artists(&second), ["Guest"]);
+    assert!(second.is_noop());
+}
+
 #[test]
 fn a_dry_run_of_the_music_state_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -310,6 +340,28 @@ fn a_running_jellyfin_carries_favourite_music_and_played_tracks() {
     assert!(first.notes[0].starts_with("No password came along for anna."));
     let second = run_source(&store, &reader, &opts(), None).unwrap();
     assert_eq!((second.data.created, second.data.updated), (0, 0));
+}
+
+#[test]
+fn a_running_jellyfin_names_favourite_artists_without_an_entry() {
+    let mut data = fake_data();
+    let mut guest = data.items[0].clone();
+    guest["Id"] = json!(guid(16).replace('-', "").to_lowercase());
+    guest["Name"] = json!("Guest");
+    data.items.push(guest);
+    let srv = start(Fake {
+        data,
+        mode: Mode::Normal,
+        product: "Jellyfin Server",
+        token: "tok",
+        cap: 500,
+        hits: Default::default(),
+    });
+    let store = engine();
+    let reader = HttpReader::new(Flavor::Jellyfin, srv.url.clone(), "tok");
+    let r = run_source(&store, &reader, &opts(), None).unwrap();
+    assert_eq!(lost_artists(&r), ["Guest"]);
+    assert_eq!(state_of(&store, "anna"), expected());
 }
 
 #[test]

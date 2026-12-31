@@ -86,12 +86,39 @@ fn user_row(store: &Store, id: Id) {
         .unwrap();
 }
 
+/// The films that are here by now.
+#[derive(Default)]
+struct Come(std::sync::Mutex<Vec<(i64, Id)>>);
+impl engine_domain::requests::AvailabilityRepo for Come {
+    fn movie_in_library(&self, tmdb: i64) -> engine_domain::Result<bool> {
+        Ok(self.library_item(RequestKind::Movie, tmdb)?.is_some())
+    }
+    fn series_seasons(
+        &self,
+        _: Option<i64>,
+        _: Option<i64>,
+    ) -> engine_domain::Result<Option<Vec<engine_domain::requests::SeasonHave>>> {
+        Ok(None)
+    }
+    fn library_item(&self, _: RequestKind, tmdb: i64) -> engine_domain::Result<Option<Id>> {
+        let l = self.0.lock().unwrap();
+        Ok(l.iter().find(|x| x.0 == tmdb).map(|x| x.1))
+    }
+}
+
 fn rig() -> (World, Requests) {
+    rig_with(None)
+}
+
+fn rig_with(come: Option<Arc<Come>>) -> (World, Requests) {
     let store = Store::new();
     let svc = Requests::new(RequestsConfig {
         repo: Arc::new(store.clone()),
         arr: Arc::new(store.clone()),
-        avail: Arc::new(store.clone()),
+        avail: match come {
+            Some(c) => c,
+            None => Arc::new(store.clone()),
+        },
         settings: Arc::new(store.clone()),
         users: Arc::new(store.clone()),
         sink: Arc::new(NoSink),
@@ -430,4 +457,34 @@ async fn the_show_switches_are_admin_only_and_the_server_enforces_them() {
         .map(|s| s["season"].as_u64().unwrap())
         .collect();
     assert_eq!(n, [0, 1, 2]);
+}
+
+/// What was kept for later and came is marked like every title of the library; what came into a closed library is not here.
+#[tokio::test]
+async fn a_title_that_came_moves_from_the_outside_list_to_the_favourites() {
+    let come = Arc::new(Come::default());
+    let (w, _svc) = rig_with(Some(Arc::clone(&come)));
+    let bob = w.login("bob").await;
+    for id in [603, 604, 605] {
+        let uri = format!("/requests/watchlist/movie/{id}");
+        let r = w.send(call(Method::PUT, &uri, &bob, None)).await;
+        assert_eq!(r.status, StatusCode::OK);
+    }
+    *come.0.lock().unwrap() = vec![(603, w.movie), (604, w.secret_movie)];
+    let list = async || {
+        let v = w.send(get("/requests/watchlist").token(&bob)).await.json();
+        let of = |t: &Value| (t["tmdbId"].as_i64().unwrap(), t["itemId"].clone());
+        let mut l: Vec<_> = v["titles"].as_array().unwrap().iter().map(of).collect();
+        l.sort_by_key(|x| x.0);
+        l
+    };
+    let left = [(604, Value::Null), (605, Value::Null)];
+    let first = list().await;
+    assert_eq!(first[0], (603, json!(w.movie.to_string())));
+    assert_eq!(first[1..], left);
+    let marked = w.send(get("/items?favorite=true").token(&bob)).await.json();
+    let marked = marked["items"].as_array().unwrap();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0]["id"], w.movie.to_string());
+    assert_eq!(list().await, left);
 }

@@ -67,7 +67,7 @@
     {@const same = t('Wie oben')}
     {@const off = !lists}
     {@const langs = lists?.languageProfiles ?? []}
-    <Cells title={t('Verbindung')}>
+    <Cells title={t('Verbindung')} number={probe?.state === 'bad' ? probe.number : undefined}>
       <Cell n="link" title={t('Adresse')} value={bare(x.url)} end="go" onclick={() => (sheet = 'way')} />
       <Cell n="key" title={t('API-Schlüssel')} value="••••••••••••" end="go" onclick={() => (sheet = 'way')} />
       <Cell n="sync" title={t('Verbindung prüfen')} verb={t('Prüfen')} sub={probe?.why} badSub={probe?.state === 'bad'} value={word} badValue={probe?.state === 'bad'} disabled={probe?.state === 'wait'} onclick={() => void arr.test(id, true)} />
@@ -76,6 +76,7 @@
       <Choice n="sliders" title={t('Qualitätsprofil')} list={idChoices(lists?.profiles, x.profileId, std)} value={x.profileId ?? null} disabled={off} change={(v) => set(x, { profileId: v })} />
       <Choice n="folder" title={t('Zielordner')} list={folderChoices(lists?.rootFolders, x.rootFolder, std)} value={x.rootFolder ?? null} disabled={off} change={(v) => set(x, { rootFolder: v })} />
       <Cell n="tag" title={t('Tags')} value={namesOf(tagRows(lists), x.tags ?? [])} end="menu" disabled={!lists?.tags.length} onclick={() => (sheet = 'tags')} />
+      <Cell n="person" title={t('Wer angefragt hat, als Tag')} on={x.tagRequests ?? false} onclick={() => set(x, { tagRequests: !(x.tagRequests ?? false) })} />
       {#if x.kind === 'radarr'}
         <Choice n="cal" title={t('Verfügbar ab')} list={FROM} value={x.minimumAvailability ?? null} change={(v) => set(x, { minimumAvailability: v })} />
       {:else}

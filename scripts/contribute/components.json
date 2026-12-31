@@ -122,6 +122,7 @@
    "MusicWish.svelte": "A part of one page.",
    "MusicFind.svelte": "A part of one page.",
    "PhotoViewer.svelte": "A part of one page.",
+   "NoticePic.svelte": "A part of the bell.",
    "EpisodeBatch.svelte": "A part of one page.",
    "CastEditor.svelte": "A part of one page.",
    "AddToPlaylist.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
@@ -791,6 +792,18 @@
    ]
   },
   {
+   "id": "error-number",
+   "name": "Number of an error",
+   "group": "states",
+   "needs": [
+    "an error with a page that helps"
+   ],
+   "purpose": "The number under the text of an error, small; it leads to the page with the cause and what helps.",
+   "web": [
+    "ErrorCode"
+   ]
+  },
+  {
    "id": "toast",
    "name": "Short message",
    "group": "states",
@@ -925,9 +938,24 @@
    "needs": [
     "the seasons and episodes of a series"
    ],
-   "purpose": "The seasons of a series and the episodes of the chosen one.",
+   "purpose": "The seasons of a series, on the server or not, and the episodes of the chosen one.",
    "web": [
-    "Episodes"
+    "SeriesTabs",
+    "Episodes",
+    "SeasonAway"
+   ]
+  },
+  {
+   "id": "asking",
+   "name": "Asking for a title",
+   "group": "headers",
+   "needs": [
+    "the buttons to ask for a film, a series or one season, and to decide on a request"
+   ],
+   "purpose": "What a person may do about a title or a season that is not here: ask, or see where the request stands and decide on it.",
+   "web": [
+    "Asking",
+    "AskedBy"
    ]
   },
   {

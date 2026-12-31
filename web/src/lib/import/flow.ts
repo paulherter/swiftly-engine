@@ -96,6 +96,8 @@ export const matchedPercent = (r: ImportReport): number => {
 export const matchedText = (r: ImportReport): string => String(matchedPercent(r)).replace('.', lang === 'de' ? ',' : '.');
 /** Some titles did not match: the result is "partial", not "all good". */
 export const isPartial = (r: ImportReport) => r.unmatched_total > 0;
+/** Real titles are missing, not only what is in a collection or playlist or an artist: titles find their history when they turn up. */
+export const titlesMissing = (r: ImportReport) => r.unmatched.some((u) => !['collection', 'playlist', 'artist'].includes(u.kind));
 /** Unmatched items that carry watch data matter most: they are listed first. */
 export const unmatchedSorted = (r: ImportReport) => [...r.unmatched].sort((a, b) => Number(b.has_watch_data) - Number(a.has_watch_data) || a.name.localeCompare(b.name));
 /** The server's import folder, shown in the UI as the place to copy files to. */

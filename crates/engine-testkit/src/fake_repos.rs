@@ -255,6 +255,7 @@ impl State {
         let rating = i.official_rating.as_deref().filter(|r| !r.is_empty());
         !f.exclude_kinds.contains(&i.kind)
             && !f.exclude_ids.contains(&i.id)
+            && f.among.as_ref().is_none_or(|a| a.contains(&i.id))
             && f.below.iter().all(|g| below(g))
             && f.name_starts_with
                 .as_ref()

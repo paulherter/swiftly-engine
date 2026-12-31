@@ -26,9 +26,9 @@ export const playlistLine = (items: Item[]): string =>
 export const rowLine = (i: Item, series?: SeriesRef): string => [...(i.kind === 'episode' ? [series?.title, episodeCode(i)] : [i.year]), duration(i.runtimeMs)].filter(Boolean).join(' · ');
 
 /** The picture for the head of the page: the first wide one, else the first poster. */
-export function wideOf(items: { id: string; rev: number; images?: Item['images'] }[]): { id: string; kind: 'backdrop' | 'primary'; rev: number; color?: string } | null {
+export function wideOf(items: Pick<Item, 'id' | 'rev' | 'images'>[]): { id: string; kind: 'backdrop' | 'primary'; of: Pick<Item, 'rev' | 'images'>; color?: string } | null {
   const of = (kind: 'backdrop' | 'primary') => items.find((i) => i.images?.[kind]);
   const it = of('backdrop') ?? of('primary');
   const kind = it && heroPicture(it.images);
-  return it && kind ? { id: it.id, kind, rev: it.rev, color: it.images?.[kind]?.color } : null;
+  return it && kind ? { id: it.id, kind, of: it, color: it.images?.[kind]?.color } : null;
 }

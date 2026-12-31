@@ -22,8 +22,8 @@ export const musicEn: Record<string, string> = {
   'Als Nächstes': 'Up next', Leeren: 'Clear', 'Läuft gerade': 'Now playing', 'Aus „{album}“': 'From “{album}”', Danach: 'After that', 'Die Warteschlange ist leer': 'The queue is empty', 'Spiel ein Album oder einen Titel, dann steht hier, was kommt.': 'Play an album or a song and what comes next shows here.',
   'Danach kommt nichts mehr.': 'Nothing after this.', '{n} schon gespielt': '{n} already played', '{title} entfernen': 'Remove {title}', '{title} verschieben, mit den Pfeiltasten': 'Move {title}, with the arrow keys',
   'Musik-Player': 'Music player', 'Wiederholen aus': 'Repeat off', 'Alles wiederholen': 'Repeat all', 'Titel wiederholen': 'Repeat one', Pause: 'Pause', Schließen: 'Close', 'Ton an': 'Unmute', 'Ton aus': 'Mute', Lautstärke: 'Volume',
-  'Künstler oder Album suchen': 'Search an artist or album', 'Musik suchen, die du anfragen willst': 'Search for music to request', 'Du kannst gerade keine Musik anfragen. Hier siehst du, was angefragt wurde.': 'You cannot request music right now. Here you see what was requested.', 'Verbinde zuerst Lidarr in den Einstellungen.': 'First connect Lidarr in the settings.',
-  'Die Suche antwortet gerade nicht. Versuch es gleich noch mal.': 'The search does not answer right now. Try again in a moment.', 'Dazu hat MusicBrainz nichts gefunden.': 'MusicBrainz found nothing for that.',
+  'Du kannst gerade keine Musik anfragen. Hier siehst du, was angefragt wurde.': 'You cannot request music right now. Here you see what was requested.', 'Verbinde zuerst Lidarr in den Einstellungen.': 'First connect Lidarr in the settings.',
+  'Die Suche antwortet gerade nicht. Versuch es gleich noch mal.': 'The search does not answer right now. Try again in a moment.',
   'Dein Limit für Musik-Anfragen ist erreicht. Später geht es wieder.': 'You have reached your limit for music requests. Try again later.', 
   'Musik holen': 'Add music', 
   Musikbibliothek: 'Music library', 'Wird hochgeladen …': 'Uploading …', 'Dateien wählen': 'Choose files', 'Ordner wählen': 'Choose a folder',
@@ -38,5 +38,6 @@ export const musicEn: Record<string, string> = {
   'Der Musikordner ist schreibgeschützt.': 'The music folder is read-only.',
   'Die Zip-Datei lässt sich nicht lesen.': 'The zip file cannot be read.', 'Zu viele Dateien in der Zip-Datei.': 'Too many files in the zip file.', 'Konnte nicht gespeichert werden.': 'Could not be saved.',
   'Das ist mehr als der Server annimmt ({mb} MB).': 'That is more than the server takes ({mb} MB).', '{n} Dateien angenommen': '{n} files accepted', 'Der Server liest sie jetzt ein. Sie tauchen in Kürze unter Musik auf.': 'The server is reading them now. They show up under Music shortly.',
-  'Noch keine Musikbibliothek': 'No music library yet', 'Lege unter Mediatheken zuerst einen Musikordner an.': 'First add a music folder under Libraries.'
+  'Noch keine Musikbibliothek': 'No music library yet', 'Lege unter Mediatheken zuerst einen Musikordner an.': 'First add a music folder under Libraries.',
+  'Live & Sammlungen': 'Live & compilations', 'Angefragt · {n} %': 'Requested · {n}%', 'Teilweise vorhanden': 'Partly on your server', 'Was davon gerade lädt, wird abgebrochen.': 'Whatever of it is loading right now is stopped.'
 };

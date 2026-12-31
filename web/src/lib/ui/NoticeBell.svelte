@@ -1,7 +1,7 @@
 <script lang="ts">
   // The bell in the top bar: unread count and the list of "Mitteilungen" (GET /me/notices). A row opens what it is about
   // and marks itself read; "Alle gelesen" marks the rest. The cross takes one away, "Alle entfernen" all of them. Loading, empty and error each have their own look.
-  import Art from './Art.svelte';
+  import NoticePic from './NoticePic.svelte';
   import Btn from '../parts/Btn.svelte';
   import Pop from '../parts/Pop.svelte';
   import Round from '../parts/Round.svelte';
@@ -15,7 +15,8 @@
   import { settle, loading, type Load } from '../state/load';
   import { noticeCount } from '../state/notices.svelte';
   import { features } from '../state/features.svelte';
-  import { noticeAge, noticeHref, noticeText } from '../notices';
+  import { noticeAge, noticeHref, noticePage, noticeText, type NoticePage } from '../notices';
+  import { outAlbum, outArtist } from '../outside-music';
   import { t, lang } from '../i18n';
 
   let open = $state(false);
@@ -73,11 +74,23 @@
     to?.focus();
   }
   const removeAll = (list: NoticeList) => change(list, [], noticesApi.removeAll(Math.max(...list.notices.map((n) => n.id))));
+  function wayTo(at: NoticePage, n: Notice): string {
+    const text = (v: unknown) => (typeof v === 'string' ? v : '');
+    switch (at.page) {
+      case 'item': return resolve('/item/[id]', { id: at.id });
+      case 'album': return resolve('/music/album/[id]', { id: at.id });
+      case 'artist': return resolve('/music/artist/[id]', { id: at.id });
+      case 'request': return `${resolve('/requests/[kind]/[id]', { kind: at.kind, id: at.id })}?r=${at.request}`;
+      default: return (at.page === 'outAlbum' ? outAlbum : outArtist)({ mbid: at.mbid, name: text(n.args.title), artist: text(n.args.artist) });
+    }
+  }
   function pick(n: Notice) {
     if (view.kind === 'ready' && n.readAt === null) mark(view.data, [n.id]);
-    const to = noticeHref(n, features.musicPages);
+    const [at, to] = [noticePage(n, features.musicPages), noticeHref(n, features.musicPages)];
     close();
-    if (to === '/item/[id]' && n.itemId) void goto(resolve('/item/[id]', { id: n.itemId }));
+    if (at) return void goto(wayTo(at, n));
+    if (to === '/music/artist/[id]' && n.itemId) void goto(resolve('/music/artist/[id]', { id: n.itemId }));
+    else if (to === '/item/[id]' && n.itemId) void goto(resolve('/item/[id]', { id: n.itemId }));
     else if (to === '/issues' || to === '/requests' || to === '/music/requests' || to === '/settings/people') void goto(resolve(to));
   }
   const unreadNow = $derived(view.kind === 'ready' ? view.data.notices.filter((n) => n.readAt === null).length : 0);
@@ -104,7 +117,7 @@
           {@const x = noticeText(n, t)}
           <div class="line">
             <button type="button" class="s-note" onclick={() => pick(n)}>
-              <span class="s-pic s-c"><Art id={n.itemId ?? ''} has={!!n.itemId} kind="primary" width={96} symbol={n.event === 'new_episode' ? 'tv' : n.event === 'password_needed' ? 'people' : 'film'} /></span>
+              <NoticePic {n} />
               <span class="s-tx"><b>{x.title}</b><small>{[x.sub, noticeAge(n.createdAt, now, t, lang)].filter(Boolean).join(' · ')}</small></span>
               {#if n.readAt === null}<i class="s-new"><span class="vh">{t('Ungelesen')}</span></i>{/if}
             </button>
@@ -126,29 +139,6 @@
 
   .wait .s-sk {
     height: var(--p-54);
-  }
-
-  .s-note > .s-pic {
-    --r: var(--r-s);
-    --icon: var(--p-16);
-
-    position: relative;
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: var(--p-36);
-    height: var(--p-54);
-    overflow: hidden;
-    background: var(--color-surface-raised);
-    color: var(--color-text-tertiary);
-  }
-
-  .s-pic :global(img) {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
 
   .s-tx {

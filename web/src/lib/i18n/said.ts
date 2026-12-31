@@ -41,6 +41,7 @@ export const serverEn: Record<string, string> = {
   'MusicBrainz antwortet nicht. Versuch es später noch mal.': 'MusicBrainz is not answering. Try again later.',
   '{name} ist gerade nicht erreichbar. Es wird später noch mal versucht.': '{name} cannot be reached right now. It will be tried again later.',
   '{name} antwortet mit Fehler {code}. Es wird später noch mal versucht.': '{name} answers with error {code}. It will be tried again later.',
+  'Lidarr ist gerade beschäftigt. Es geht gleich weiter.': 'Lidarr is busy right now. It goes on in a moment.',
   '{name} hat die Anfrage abgelehnt (Fehler {code}):': '{name} refused the request (error {code}):',
   'Radarr antwortet nicht. Ein Admin sollte die Verbindung in den Einstellungen prüfen.': 'Radarr is not answering. An admin should check the connection in the settings.',
   'Sonarr antwortet nicht. Ein Admin sollte die Verbindung in den Einstellungen prüfen.': 'Sonarr is not answering. An admin should check the connection in the settings.',

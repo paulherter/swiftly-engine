@@ -2,7 +2,8 @@
 //! covers from the Cover Art Archive address, cached answers, the User-Agent and the limits.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use engine_domain::EngineError;
 use engine_meta::{MusicBrainzClient, MusicSearch};
@@ -403,4 +404,95 @@ async fn an_artist_page_passes_a_lasting_slow_down_on() {
         Err(EngineError::Busy { .. })
     ));
     assert_eq!(m.requests().len(), 2, "one more try, not more");
+}
+
+/// A MusicBrainz that takes its time and writes down what it was asked. Every artist has two
+/// pages of albums, so reading one takes three calls.
+#[derive(Clone)]
+struct Slow(Arc<Mutex<Vec<String>>>, Duration);
+
+impl Slow {
+    fn asked(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl HttpTransport for Slow {
+    async fn send(&self, r: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let (path, query) = (r.url.path(), r.url.query().unwrap_or_default());
+        let body = match (path, query.contains("query=")) {
+            ("/ws/2/artist", _) => artists(),
+            ("/ws/2/release-group", true) => groups(),
+            ("/ws/2/release-group", false) => {
+                let n = u8::from(query.contains("offset=1"));
+                json!({"release-group-count": 2, "release-groups": [
+                    {"id": format!("9c9f1380-2516-4fc9-a3e6-f9f61941d09{n}"), "title": format!("Album {n}")}]})
+                .to_string()
+            }
+            _ => json!({"id": ARTIST, "name": "Radiohead"}).to_string(),
+        };
+        self.0.lock().unwrap().push(format!("{path}?{query}"));
+        tokio::time::sleep(self.1).await;
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.into_bytes(),
+            url: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_artist_is_read_once_and_to_the_end_also_when_nobody_waits_any_longer() {
+    use engine_domain::music_requests::MusicCatalog;
+    let t = Slow(Arc::default(), Duration::from_millis(60));
+    let s = MusicSearch::new(MusicBrainzClient::with_rate(t.clone(), 1000));
+    let short = Duration::from_millis(30);
+    let (a, b) = tokio::join!(
+        tokio::time::timeout(short, s.artist_detail(ARTIST)),
+        tokio::time::timeout(short, s.artist_detail(ARTIST)),
+    );
+    assert!(a.is_err() && b.is_err(), "both visitors gave up");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while t.asked().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the reading goes on without them");
+    let d = s.artist_detail(ARTIST).await.unwrap().unwrap();
+    assert_eq!(d.albums.len(), 2);
+    assert_eq!(t.asked().len(), 3, "{:?}", t.asked());
+}
+
+#[tokio::test]
+async fn a_search_goes_ahead_of_the_artists_that_are_being_read() {
+    use engine_domain::music_requests::MusicCatalog;
+    let t = Slow(Arc::default(), Duration::from_millis(80));
+    let s = Arc::new(MusicSearch::new(MusicBrainzClient::with_rate(
+        t.clone(),
+        20,
+    )));
+    let reads: Vec<_> = (0..5)
+        .map(|n| {
+            let s = Arc::clone(&s);
+            let id = format!("5b11f4ce-a62d-471e-81fc-a69a8278c7d{n}");
+            tokio::spawn(async move { s.artist_detail(&id).await })
+        })
+        .collect();
+    while t.asked().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let before = t.asked().len();
+    s.search_text("Radiohead").await.unwrap();
+    let asked = t.asked();
+    let ours: Vec<usize> = (before..asked.len())
+        .filter(|i| asked[*i].contains("query="))
+        .map(|i| i - before)
+        .collect();
+    // One call may have had its turn already; none comes in between.
+    assert!(ours[0] <= 1 && ours[1] == ours[0] + 1, "{asked:#?}");
+    for r in reads {
+        assert_eq!(r.await.unwrap().unwrap().unwrap().albums.len(), 2);
+    }
 }

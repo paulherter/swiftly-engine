@@ -334,9 +334,6 @@ const MUSIC_PARENTS: [&str; 4] = [
     "contributingartistids",
 ];
 
-/// The most songs or albums listed for a person who is only named on songs.
-const GUEST_MAX: usize = 500;
-
 fn start_index(q: &Q) -> ApiResult<u32> {
     let start = q.u32("startindex")?.unwrap_or(0);
     if start > 10_000_000 {
@@ -483,28 +480,18 @@ pub(crate) async fn items_inner_with(
         return crate::playlists::playlists_page(&st, a).await;
     }
     // A box set is no folder on disk: its children are its members (Jellyfin: the linked children,
-    // sorted by premiere date unless the client sorts). An empty `ids` list would mean "no filter",
-    // so an empty box set is answered here.
+    // sorted by premiere date unless the client sorts).
     if let Some(parent) = query.parent {
         let s = a.session.clone();
         let members = blocking(&st.core, move |c| c.collection_member_ids(&s, parent)).await?;
         if let Some(members) = members {
             query.parent = None;
-            query.ids = if query.ids.is_empty() {
-                members
-            } else {
-                members
-                    .into_iter()
-                    .filter(|m| query.ids.contains(m))
-                    .collect()
-            };
-            if query.ids.is_empty() {
-                return Ok(Json(QueryResult {
-                    items: Vec::new(),
-                    total_record_count: 0,
-                    start_index: Some(i64::from(query.start)),
-                }));
-            }
+            // `Ids` picks among the members, here: a filter by ids takes no more than 500.
+            let picked: std::collections::HashSet<Id> =
+                std::mem::take(&mut query.ids).into_iter().collect();
+            let mut members = members;
+            members.retain(|m| picked.is_empty() || picked.contains(m));
+            query.filter.among = Some(members);
             if query.sort.is_empty() {
                 query.sort = vec![(SortField::PremiereDate, SortOrder::Ascending)];
             }
@@ -528,25 +515,21 @@ pub(crate) async fn items_inner_with(
                 Err(EngineError::NotFound) => return Ok(None),
                 Err(e) => return Err(e),
             };
+            let mut seen = std::collections::HashSet::new();
             let mut ids: Vec<Id> = Vec::new();
             for v in &songs {
                 let album = || v.music.as_ref()?.album.as_ref().map(|al| al.0);
                 let id = if albums { album() } else { Some(v.row.id) };
-                if let Some(id) = id.filter(|i| !ids.contains(i)) {
+                if let Some(id) = id.filter(|i| seen.insert(*i)) {
                     ids.push(id);
                 }
             }
-            ids.truncate(GUEST_MAX);
             Ok(Some(ids))
         })
         .await?;
         if let Some(ids) = found {
             query.parent = None;
-            if ids.is_empty() {
-                filters::nothing(&mut query);
-            } else {
-                query.ids = ids;
-            }
+            query.filter.among = Some(ids);
         }
     }
     if let Some(id) = a.query.id("adjacentto")? {

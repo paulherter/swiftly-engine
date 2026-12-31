@@ -8,8 +8,8 @@ use engine_db::Store;
 use engine_domain::{Id, ItemKind, Policy, Provider, Result, UserItemData};
 
 use crate::doubt::Doubt;
-use crate::matcher::{self, EIndex, Method};
-use crate::report::{DataReport, Renamed, Report, Unmatched, UsersReport};
+use crate::matcher::{self, EIndex, Method, norm_name};
+use crate::report::{DataReport, NotShown, Renamed, Report, Unmatched, UsersReport};
 use crate::rights::{self, Access, Person};
 use crate::source::{MusicKind, SourceReader, SrcData, SrcDb, SrcItem, SrcKind, SrcUser};
 use crate::stock::{MarkWrite, Stock};
@@ -952,6 +952,15 @@ fn build(
 
     // Watch data, folded per (user, engine key). Music (artists, albums, tracks) is keyed the same way.
     let music_keys = crate::music::match_music(jf, ix, &opts.path_maps);
+    // For the report only: artists of the old server, and the favourite ones without an entry here
+    // (only a guest on songs). A name the engine has more than once is not missing.
+    let artists: HashMap<Id, &str> = jf
+        .music
+        .iter()
+        .filter(|a| a.kind == MusicKind::Artist)
+        .map(|a| (a.id, a.name.trim()))
+        .collect();
+    let mut lost_artists: BTreeMap<String, &str> = BTreeMap::new();
     let dr: &mut DataReport = &mut plan.report.data;
     dr.skipped = jf.skipped_data_rows;
     let mut folded: BTreeMap<(usize, String), (Rec, bool, bool)> = BTreeMap::new();
@@ -992,6 +1001,11 @@ fn build(
             (k.clone(), false)
         } else {
             let Some(it) = by_id.get(&d.item) else {
+                if d.favourite
+                    && let Some(name) = artists.get(&d.item)
+                {
+                    lost_artists.entry(artist_key(name)).or_insert(name);
+                }
                 dr.dropped += 1;
                 continue;
             };
@@ -1085,6 +1099,12 @@ fn build(
     plan.report.changes.marks_set = u32::try_from(marks.len()).unwrap_or(u32::MAX);
     plan.marks = marks.into_values().collect();
     crate::playlists::plan_playlists(jf, ix, &m, &user_idx, &opts.path_maps, &mut plan);
+    for g in ix.music.iter().filter(|g| g.kind == MusicKind::Artist) {
+        lost_artists.remove(&artist_key(&g.title));
+    }
+    for name in lost_artists.values() {
+        plan.report.without_titles("artist", name);
+    }
     plan.report.notes.extend(jf.notes.iter().cloned());
     if plan.report.users.reset_required > 0 {
         plan.report.notes.push(format!(
@@ -1093,6 +1113,16 @@ fn build(
         ));
     }
     plan
+}
+
+/// Artists of one key are one name in the report; a name of signs only ("!!!") stands for itself.
+fn artist_key(name: &str) -> String {
+    let key = norm_name(name);
+    if key.is_empty() {
+        name.trim().to_owned()
+    } else {
+        key
+    }
 }
 
 /// Says which limits of the old server an account that stays as it is does not have.
@@ -1165,6 +1195,13 @@ fn collections(
     plan: &mut Plan,
 ) {
     let lib_of: HashMap<Id, Id> = ix.items.iter().map(|i| (i.id, i.library)).collect();
+    // What a collection holds without showing it (`titles_among` in engine-core).
+    let parts: HashSet<Id> = ix
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind.as_str(), "season" | "episode"))
+        .map(|i| i.id)
+        .collect();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Accounts that see a group here which the old server hid from them.
     let mut open_groups: BTreeSet<String> = BTreeSet::new();
@@ -1213,6 +1250,9 @@ fn collections(
         }
         let Some(library) = members.iter().find_map(|e| lib_of.get(e).copied()) else {
             cr.skipped_empty += 1;
+            if jf.unsure_collections || same.iter().any(|c| !c.members.is_empty()) {
+                plan.report.without_titles("collection", name);
+            }
             continue;
         };
         let existing = ix
@@ -1228,6 +1268,14 @@ fn collections(
             cr.existing += 1;
         } else {
             cr.created += 1;
+        }
+        // Only for the report: they are in it like the others.
+        let unseen = members.iter().filter(|e| parts.contains(*e)).count();
+        if unseen > 0 && cr.not_shown.len() < 200 {
+            cr.not_shown.push(NotShown {
+                name: name.to_owned(),
+                count: u32::try_from(unseen).unwrap_or(u32::MAX),
+            });
         }
         cr.members_added += u32::try_from(missing.len()).unwrap_or(u32::MAX);
         // A new one has the tags somebody has a rule about, and its rating as long as that takes it

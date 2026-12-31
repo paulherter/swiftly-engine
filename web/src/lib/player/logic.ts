@@ -1,3 +1,4 @@
+import type { ErrorNumber } from '../api/core';
 import type { Item, PlanResponse, PlanStream } from '../api/types';
 
 /** How the picture reaches the screen: the file itself (Range) or an HLS stream (hls.js or native). */
@@ -9,7 +10,7 @@ export type PlayerView =
   | { kind: 'offline' }
   /** The engine refused the start (429 + Retry-After): wait `waitS` seconds, then ask again. `attempt` = how many waits so far (1-based). */
   | { kind: 'busy'; attempt: number; waitS: number }
-  | { kind: 'error'; message: string; /** The stream itself failed in this browser: point to the app. */ app?: boolean }
+  | { kind: 'error'; message: string; /** The stream itself failed in this browser: point to the app. */ app?: boolean; /** `E201`, to look up */ number?: ErrorNumber }
   | { kind: 'unsupported'; reason: UnsupportedReason; causes: UnsupportedReason[]; plan?: PlanResponse }
   | { kind: 'ready'; plan: PlanResponse; path: PlayPath };
 
@@ -61,6 +62,11 @@ export function unsupportedReason(reasons: string[]): UnsupportedReason {
     ['container_unsupported', 'container']
   ];
   return order.find(([r]) => reasons.includes(r))?.[1] ?? 'other';
+}
+
+/** The number for "your browser can't play this" (docs/error-codes.json); none where the cause is not known. */
+export function unsupportedNumber(r: UnsupportedReason): ErrorNumber | undefined {
+  return r === 'other' ? undefined : { id: r === 'transcoding_off' ? 'E302' : r === 'transcoding_not_allowed' ? 'E303' : 'E304', page: true };
 }
 
 /** The subtitle of the screen: one state, never `loading` + `failed` + `track?` flags. */
@@ -240,13 +246,15 @@ export function hlsCodecs(method: string | undefined): { video?: 'copy'; audio?:
  * The HLS address for a plan. With the plan's method the streams the browser takes are copied; without it the
  * engine picks copy or convert per stream.
  * Segments cannot send a header; the session cookie (same origin, GET only) authorizes them, so no token is in the address.
+ * `startMs`: where the film begins; the engine starts reading there at once.
  */
-export function hlsPath(itemId: string, playSessionId: string, fileId: string, audioIndex?: number, method?: string): string {
+export function hlsPath(itemId: string, playSessionId: string, fileId: string, audioIndex?: number, method?: string, startMs?: number): string {
   const q = new URLSearchParams({ MediaSourceId: fileId, PlaySessionId: playSessionId });
   if (audioIndex !== undefined) q.set('AudioStreamIndex', String(audioIndex));
   const c = hlsCodecs(method);
   if (c.video) q.set('VideoCodec', c.video);
   if (c.audio) q.set('AudioCodec', c.audio);
+  if (startMs !== undefined) q.set('StartMs', String(Math.max(0, Math.round(startMs))));
   return `videos/${itemId}/master.m3u8?${q}`;
 }
 
@@ -318,3 +326,7 @@ export function stallNudge(t: number, ranges: Array<[number, number]>, st: Stall
   const next = ranges.find(([s]) => s > t && s - t <= maxGap);
   return next ? next[0] + 0.01 : null;
 }
+
+/** A running film that ran out of data (the `waiting` event); a jump, the start and the last seconds are none. */
+export const ranDry = (v: Pick<HTMLVideoElement, 'seeking' | 'paused' | 'currentTime' | 'duration'>, started: boolean): boolean =>
+  started && !v.seeking && !v.paused && !(v.duration - v.currentTime < 2);

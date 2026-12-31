@@ -1,18 +1,26 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import type { Item } from '../api/types';
+  import type { Item, SeasonEpisode } from '../api/types';
   import { uniqueById } from '../detail-rules';
   import { duration, progress } from '../format';
   import { hasPicture } from '../home-rules';
-  import { t } from '../i18n';
+  import { lang, t } from '../i18n';
   import { hold } from '../parts/hold';
   import Sign from '../parts/Sign.svelte';
   import { placeMs, placeRunMs } from '../player/logic';
   import { marks } from '../state/marks.svelte';
   import Art from '../ui/Art.svelte';
+  import { poster } from '../ui/poster';
 
   // The episodes of a season in two columns (EpisodesRowsLayout.swift). While `chosen` is a list a press picks instead of playing.
-  let { items, chosen, pick, menu }: { items: Item[]; chosen: string[] | null; pick: (id: string) => void; menu: (el: HTMLElement, e: Item) => void } = $props();
+  // `away`: the episodes of a season that is not here. They are only looked at, a press on one does nothing.
+  type Props = { items?: Item[]; away?: SeasonEpisode[]; chosen?: string[] | null; pick?: (id: string) => void; menu?: (el: HTMLElement, e: Item) => void };
+  let { items = [], away = [], chosen = null, pick, menu }: Props = $props();
+  /** Until it is out an episode has a day instead of a length. */
+  const about = (e: SeasonEpisode) => {
+    const day = e.airDate ? new Date(`${e.airDate}T00:00`) : null;
+    return day && day.getTime() > Date.now() ? day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) : duration((e.runtimeMinutes ?? 0) * 60_000);
+  };
   const row = (e: Item) => {
     const ud = marks.of(e);
     const at = placeMs(ud);
@@ -26,24 +34,33 @@
   {@const r = row(e)}
   {@const on = chosen?.includes(e.id)}
   <span class="pic s-c">
-    <Art has={hasPicture(e.images, 'primary')} symbol="tv" id={e.id} kind="primary" width={320} rev={e.rev} color={e.image?.color} />
+    <Art has={hasPicture(e.images, 'primary')} symbol="tv" id={e.id} kind="primary" width={320} of={e} color={e.image?.color} />
     {#if r.part !== null}<span class="bar"><i style="transform: scaleX({r.part / 100})"></i></span>{/if}
     {#if chosen}<span class="s-badge s-c pickb" class:on><Sign n={on ? 'checkC' : 'circle'} /></span>{:else if r.done}<span class="s-badge s-c"><Sign n="tick" /></span>{/if}
   </span>
+  {@render words(e.episodeNumber, e.title, r.time, e.overview)}
+{/snippet}
+{#snippet words(number: number | undefined, title: string, time: string, text: string | undefined)}
   <span class="ept">
-    <b>{e.episodeNumber ? `${e.episodeNumber}. ` : ''}{e.title}</b>
-    {#if r.time}<span>{r.time}</span>{/if}
-    {#if e.overview}<span class="o">{e.overview}</span>{/if}
+    <b>{number ? `${number}. ` : ''}{title}</b>
+    {#if time}<span>{time}</span>{/if}
+    {#if text}<span class="o">{text}</span>{/if}
   </span>
 {/snippet}
 
 <div class="epg">
   {#each uniqueById(items) as e (e.id)}
     {#if chosen}
-      <button class="ep" id="ep-{e.id}" type="button" aria-pressed={chosen.includes(e.id)} aria-label={t('Folge wählen: {name}', { name: e.title })} onclick={() => pick(e.id)}>{@render inner(e)}</button>
+      <button class="ep" id="ep-{e.id}" type="button" aria-pressed={chosen.includes(e.id)} aria-label={t('Folge wählen: {name}', { name: e.title })} onclick={() => pick?.(e.id)}>{@render inner(e)}</button>
     {:else}
-      <a class="ep" id="ep-{e.id}" href={resolve('/play/[id]', { id: e.id })} aria-label="{t('Abspielen')}: {e.title}" use:hold={(el) => menu(el, e)}>{@render inner(e)}</a>
+      <a class="ep" id="ep-{e.id}" href={resolve('/play/[id]', { id: e.id })} aria-label="{t('Abspielen')}: {e.title}" use:hold={(el) => menu?.(el, e)}>{@render inner(e)}</a>
     {/if}
+  {/each}
+  {#each away as e, n (n)}
+    <div class="ep">
+      <span class="pic s-c" use:poster={{ path: e.still, size: 'still' }}><Art has={false} symbol="tv" id="" kind="primary" width={320} /></span>
+      {@render words(e.number, e.title, about(e), e.overview)}
+    </div>
   {/each}
 </div>
 
@@ -64,7 +81,7 @@
     -webkit-touch-callout: none;
   }
 
-  .ep:active {
+  :is(a, button).ep:active {
     transform: scale(0.98);
     transition-duration: 0s;
   }
@@ -76,6 +93,15 @@
     width: var(--p-148);
     height: var(--p-83);
     aspect-ratio: auto;
+  }
+
+  .pic:global(.has-art) {
+    background-position: center;
+    background-size: cover;
+  }
+
+  .pic:global(.has-art) > :global(*) {
+    display: none;
   }
 
   .ept {
@@ -126,7 +152,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .ep:active {
+    :is(a, button).ep:active {
       transform: none;
     }
   }

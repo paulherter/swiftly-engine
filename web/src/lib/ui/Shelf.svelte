@@ -220,7 +220,7 @@
 <!-- How many there are: beside the title, on a phone behind the chips. -->
 {#snippet many()}{#if view.kind === 'ready'}<span class="libcount">{count(view.data.total - gone)}</span>{/if}{/snippet}
 
-<Glow hue={hue ?? (view.kind === 'loading' || lead ? undefined : null)} id={lead?.id} rev={lead?.rev} />
+<Glow hue={hue ?? (view.kind === 'loading' || lead ? undefined : null)} id={lead?.id} of={lead} />
 <div class="content pad-top titled" style="gap: 0">
   {#if !(bare && nothing)}
     <div class="libhead">

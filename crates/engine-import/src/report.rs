@@ -151,6 +151,17 @@ pub struct CollectionsReport {
     pub members_unmatched: u32,
     /// Collections with no matched member: not created.
     pub skipped_empty: u32,
+    /// Collections that are here with seasons or episodes in them, which a collection does not show yet.
+    /// At most 200.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_shown: Vec<NotShown>,
+}
+
+/// A collection and how many of its titles are in it without being shown.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NotShown {
+    pub name: String,
+    pub count: u32,
 }
 
 /// Playlists. Left out of the JSON while the source has none.
@@ -165,6 +176,12 @@ pub struct PlaylistsReport {
     pub members_unmatched: u32,
     /// No matched member (or no owner): not created.
     pub skipped_empty: u32,
+    /// Those of `skipped_empty` that would be named in `unmatched` but may be private: only how many.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub private_empty: u32,
+    /// Those here that others could see on the old server; here only their owner does.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub shared: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -203,7 +220,10 @@ pub struct Report {
     pub transcoding: TranscodingReport,
     /// Jellyfin rows of types the engine does not import (music, collections, people), by type.
     pub skipped_types: BTreeMap<String, u64>,
-    /// At most 200, series first, items with watch data first.
+    /// At most 200: first collections and playlists (kinds `collection` and `playlist`) that would be
+    /// here without a title, then favourite artists without an entry here (kind `artist`), then series
+    /// first, items with watch data first. Private playlists are not in here
+    /// (`PlaylistsReport::private_empty`), only in `unmatched_total`.
     pub unmatched: Vec<Unmatched>,
     pub unmatched_total: u32,
     /// Lists the old server ended early (see `SrcDb::short_lists`).
@@ -229,6 +249,29 @@ fn is_default(c: &CollectionsReport) -> bool {
 }
 
 impl Report {
+    /// Names a collection or playlist none of whose titles is here, or an artist who has no entry, once.
+    pub(crate) fn without_titles(&mut self, kind: &'static str, name: &str) {
+        const MOST: usize = 100;
+        let lists = |u: &&Unmatched| matches!(u.kind, "collection" | "playlist" | "artist");
+        let at = self.unmatched.iter().take_while(lists).count();
+        let there = |u: &Unmatched| u.kind == kind && u.name == name;
+        if name.is_empty() || self.unmatched[..at].iter().any(there) {
+            return;
+        }
+        self.unmatched_total += 1;
+        if at < MOST {
+            let name = name.to_owned();
+            let list = Unmatched {
+                kind,
+                name,
+                year: None,
+                has_watch_data: false,
+            };
+            self.unmatched.insert(at, list);
+            self.unmatched.truncate(200);
+        }
+    }
+
     pub fn matched_percent(&self) -> f64 {
         let (m, t) = self
             .items

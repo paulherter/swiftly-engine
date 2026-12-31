@@ -81,13 +81,14 @@ export function partFacts(l: DeletePart[], amount: Scale): string {
   const sum = (of: (p: DeletePart) => number) => l.reduce((n, p) => n + of(p), 0);
   const [files, downloads] = [sum((p) => p.files), sum((p) => p.downloads.length)];
   const episodes = episodesOf(l);
-  const seeker = l.find((p) => p.watched && p.service);
+  const seeker = l.find((p) => p.searching && p.service);
+  const ticked = l.find((p) => p.watched && p.service);
   return join([
     episodes > 0 ? episodesText(episodes) : files > 0 && filesText(files),
     amount(l),
     l.length === 1 && l[0].quality === 'hd' && l[0].picture === '4k' && t('Bild in 4K'),
     downloads > 0 && (downloads === 1 ? t('1 Download wird abgebrochen') : t('{n} Downloads werden abgebrochen', { n: downloads })),
-    !files && !downloads && (sum((p) => p.requests) > 0 ? t('Nur angefragt') : !!seeker && t('Noch nichts da, {service} sucht danach', { service: seeker.service ?? '' }))
+    !files && !downloads && (sum((p) => p.requests) > 0 ? t('Nur angefragt') : seeker ? t('Noch nichts da, {service} sucht danach', { service: seeker.service ?? '' }) : !!ticked && t('In {service} noch angehakt', { service: ticked.service ?? '' }))
   ]);
 }
 /** An episode counts once, although it is there in two versions. */
@@ -243,10 +244,18 @@ function several(l: Named[], all: Named[]): { of: 'seasons' | '4k' | 'hd' | 'ver
   return { of: 'versions', n: l.length };
 }
 
+/** Nothing of these is here, loading or asked for, they are only ticked at one service: that is ended, and nothing is deleted. The answer is its name. */
+export function onlyTicked(l: DeletePart[]): string {
+  const one = l[0]?.service;
+  return one && l.every((p) => p.watched && p.service === one && !p.files && !p.downloads.length && !p.requests && !p.stays.length && !p.list?.length) ? one : '';
+}
+
 /** The deed on the button, with how much it is: "2 Staffeln löschen · 19 GB". */
 export function deleteWord(d: DeletePreview, picked: string[]): string {
   const l = d.parts.filter((p) => picked.includes(p.id));
   if (!l.length) return t('Löschen');
+  const service = onlyTicked(l);
+  if (service) return t('In {service} abhaken', { service });
   const film = d.item.kind === 'movie';
   let word: string;
   if (film && d.parts.length === 1) return t('Löschen');
@@ -263,6 +272,7 @@ export function deleteWord(d: DeletePreview, picked: string[]): string {
 
 /** The last line before the button: requests of anybody that go away with the ticked parts, and that there is no way back. One that goes on for a part that stays does not count. */
 export function lastWord(l: DeletePart[], all: DeletePart[]): string {
+  if (onlyTicked(l)) return '';
   const left = new Set(all.filter((p) => !l.some((x) => x.id === p.id)).flatMap((p) => p.requestIds));
   const n = new Set(l.flatMap((p) => p.requestIds).filter((id) => !left.has(id))).size;
   return [n > 0 && (n === 1 ? t('1 Anfrage wird mit entfernt.') : t('{n} Anfragen werden mit entfernt.', { n: count(n) })), t('Lässt sich nicht rückgängig machen.')].filter(Boolean).join(' ');
@@ -270,6 +280,8 @@ export function lastWord(l: DeletePart[], all: DeletePart[]): string {
 
 /** What is said once everything ticked is gone. */
 function goneName(d: DeletePreview, a: DeleteAnswer): string {
+  const service = onlyTicked(d.parts.filter((p) => a.parts.some((x) => x.id === p.id)));
+  if (service && !a.itemGone) return t('In {service} abgehakt', { service });
   // The page is gone, but another version can still be there, in a library of its own, or a service still looks for it.
   const rest = d.parts.some((p) => !a.parts.some((x) => x.id === p.id));
   if (a.itemGone && !rest) return d.item.kind === 'movie' ? t('Film gelöscht') : t('Serie gelöscht');

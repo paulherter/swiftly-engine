@@ -22,7 +22,10 @@ use swiftly_net::{
 
 mod arr_delete;
 mod moved;
+mod take_back;
 mod title_delete;
+
+mod name_tags;
 
 const KEY: &str = "made-key-0123456789";
 
@@ -122,6 +125,8 @@ struct World {
     no_parse: bool,
     /// What it is doing right now.
     commands: Vec<Value>,
+    /// It tells that only once so many have asked.
+    together: Option<std::sync::Arc<tokio::sync::Barrier>>,
     /// What it finds in a search by hand.
     releases: Vec<Value>,
     /// A cancelled download stays in the queue.
@@ -134,6 +139,8 @@ struct World {
     space: Option<(u64, u64)>,
     /// Runs once, right after it deleted a file.
     after_delete: Option<AfterQuiet>,
+    /// The words of its tags; the first one is number 1.
+    tags: Vec<String>,
 }
 
 /// How Sonarr reads the few kinds of names the tests have (`Parser.ParsePath`): the name, then the folder in front of it.
@@ -367,6 +374,40 @@ impl World {
                 200,
                 json!({"appName": self.app.unwrap_or("Radarr"), "version": "7.1.2.11103"}),
             ),
+            (Method::Get, "tag", _) => {
+                let l = self.tags.iter().enumerate();
+                let l: Vec<Value> = l.map(|(i, t)| json!({"id": i + 1, "label": t})).collect();
+                (200, json!(l))
+            }
+            (Method::Post, "tag", _) => {
+                let label = b["label"].as_str().unwrap().to_owned();
+                assert!(!self.tags.contains(&label), "made twice: {label}");
+                self.tags.push(label);
+                (201, json!({"id": self.tags.len()}))
+            }
+            // Only what the body names changes, as in the real services.
+            (Method::Put, kind @ ("movie" | "series"), None) if seg.get(1) == Some(&"editor") => {
+                let (all, ids) = if kind == "movie" {
+                    (&mut self.movies, "movieIds")
+                } else {
+                    (&mut self.series, "seriesIds")
+                };
+                assert_eq!(b.as_object().unwrap().len(), 3, "{b}");
+                for id in b[ids].as_array().unwrap() {
+                    let x = all.get_mut(&id.as_i64().unwrap()).unwrap();
+                    let mut worn = x["tags"].as_array().cloned().unwrap_or_default();
+                    for t in b["tags"].as_array().unwrap() {
+                        worn.retain(|w| w != t);
+                        if b["applyTags"] == "add" {
+                            worn.push(t.clone());
+                        } else {
+                            assert_eq!(b["applyTags"], "remove");
+                        }
+                    }
+                    x["tags"] = json!(worn);
+                }
+                (202, json!([]))
+            }
             (Method::Get, "qualityprofile", _) => (200, json!([{"id": 4, "name": "HD"}])),
             (Method::Get, "rootfolder" | "diskspace", _) => {
                 let l = self.root_folders.clone();
@@ -401,7 +442,7 @@ impl World {
                 Some(l) => (200, json!({"directories": [], "files": l})),
                 None => (404, json!({"message": "NotFound"})),
             },
-            (Method::Get, "tag" | "languageprofile", _) => (200, json!([])),
+            (Method::Get, "languageprofile", _) => (200, json!([])),
             (Method::Get, "queue", _)
                 if self
                     .queue_ends_at
@@ -685,6 +726,10 @@ impl HttpTransport for Wire {
             if let Some(f) = f {
                 tokio::task::spawn_blocking(f).await.unwrap();
             }
+        }
+        let together = self.0.lock().unwrap().together.clone();
+        if let (Some(all), Method::Get, "/command") = (together, r.method, path.as_str()) {
+            all.wait().await;
         }
         let (status, out, fault) = {
             let mut w = self.0.lock().unwrap();

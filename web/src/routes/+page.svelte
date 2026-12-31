@@ -41,12 +41,13 @@
   const isEmpty = (d: Data) => !d.home.continueWatching.length && !d.home.nextUp.length && d.home.latest.every((r) => !r.items.length);
 
   async function fetchData(): Promise<Data> {
+    homeWish.ahead();
     // A layout that can not be read never blocks the home: the default order shows.
     const [all, libs, layout] = await Promise.all([v1.home(), v1.libraries(), meApi.homeLayout().then((l) => l.sections).catch(() => [] as HomeLayoutRow[])]);
     const home = homeWithoutShelves(all, libs);
     const busy = withoutShelves(libs).filter((l: Library) => l.scanState === 'scanning');
     scan = { scanning: busy.length > 0, done: busy.reduce((n, l) => n + (l.scanDone ?? 0), 0), total: busy.reduce((n, l) => n + (l.scanTotal ?? 0), 0) };
-    const [series] = await Promise.all([seriesOf([...home.continueWatching, ...home.nextUp]).catch(() => ({})), homeWish.load(all.requests)]);
+    const [series] = await Promise.all([all.series ?? seriesOf([...home.continueWatching, ...home.nextUp]).catch(() => ({})), homeWish.load(all.requests)]);
     return { home, series, layout };
   }
   async function load() {
@@ -105,7 +106,7 @@
   {@const order = homeOrder(h, view.data.layout)}
   {#snippet rails()}
     {@const lead = h.continueWatching[0] ?? h.nextUp[0] ?? h.latest.find((x) => x.items.length)?.items[0]}
-    {#if lead}{@const of = sr[lead.id] ?? lead}{#if hasPicture(of.images, 'primary')}<Glow id={of.id} rev={of.rev} />{/if}{/if}
+    {#if lead}{@const of = sr[lead.id] ?? lead}{#if hasPicture(of.images, 'primary')}<Glow id={of.id} {of} />{/if}{/if}
     <div class="content pad-top rows" class:enter={fresh}>
       <h1 class="libtitle home">{t('Start')}</h1>
       {#each order as r (r.id)}

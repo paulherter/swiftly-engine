@@ -141,6 +141,14 @@ pub(crate) async fn plan_for(
         )?;
         let own_audio = decision.audio_index.filter(|_| req.audio_index.is_none());
         c.note_plan(&grant.session.id, decision.method, own_audio);
+        if req.audio_index.is_some()
+            || !matches!(
+                decision.method,
+                p::PlayMethod::DirectPlay | p::PlayMethod::NeedsPlayer
+            )
+        {
+            c.warm_index(&source.file);
+        }
         let streams = source
             .info
             .as_ref()

@@ -13,6 +13,14 @@ function stored(): boolean {
  *  Until the server answered, the last known value from this tab counts, so the tab does not flash in and out. */
 class RequestsFlag {
   enabled = $state(stored());
+  /** The server has said in this tab that there are none. */
+  get off(): boolean {
+    try {
+      return !this.enabled && sessionStorage.getItem(KEY) === '0';
+    } catch {
+      return this.ready && !this.enabled;
+    }
+  }
   ready = $state(false);
   async refresh() {
     try {

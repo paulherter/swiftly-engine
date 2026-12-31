@@ -17,7 +17,8 @@ mod worker;
 pub use guard::{check_target_url, mask_url};
 pub use message::{AddedWhat, Msg, Notice, PlayExtra, ServerFacts, render_webhook, rfc3339};
 pub use notices::{
-    Batch, MusicBrief, NewDevice, NoticeFacts, Notices, NoticesConfig, TEST_EVERY, hash_token,
+    Batch, MusicBrief, NewDevice, NoticeAbout, NoticeFacts, Notices, NoticesConfig, TEST_EVERY,
+    hash_token,
 };
 pub use relay::{
     DEFAULT_RELAY_URL, Gate, Relay, RelayConfig, RelayState, RelayTiming, check_relay_url,

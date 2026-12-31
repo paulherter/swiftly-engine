@@ -55,7 +55,8 @@ class Features {
     this.ready = true;
   }
   set(list: string[]) {
-    this.list = list;
+    // The same again is no change: what hangs on it must not ask the server once more.
+    if (list.join() !== this.list.join()) this.list = list;
     try {
       sessionStorage.setItem(KEY, JSON.stringify(list));
     } catch {

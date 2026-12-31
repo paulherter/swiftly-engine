@@ -32,24 +32,53 @@ pub struct SegmentPlan {
     pub segments: Vec<Segment>,
 }
 
+/// Segment length for a player that says where it begins, in seconds, and the longest film it is for.
+const SHORT_SEGMENT_SECS: u32 = 3;
+const SHORT_UP_TO_SECS: f64 = 4.0 * 3600.0;
+
 /// Shortest last segment of a uniform plan, in seconds.
 const MIN_TAIL: f64 = 0.25;
 
 impl SegmentPlan {
     /// Boundaries by ffmpeg's rule from a keyframe list. No keyframes: uniform segments.
     pub fn from_keyframes(idx: &KeyframeIndex, target: f64) -> Self {
+        Self::cut(idx, target, None)
+    }
+
+    /// Shorter segments for a player that begins at `at`, and one of them begins at the last keyframe
+    /// before it: a player shows nothing before it has a whole segment, and what lies before the
+    /// place is loaded for nothing. A very long film keeps the usual length, because every cut stands
+    /// in ffmpeg's command line.
+    pub fn for_start(idx: &KeyframeIndex, at: f64) -> Self {
+        let long = idx.duration > SHORT_UP_TO_SECS;
+        let target = if long {
+            SEGMENT_SECS
+        } else {
+            SHORT_SEGMENT_SECS
+        };
+        Self::cut(idx, f64::from(target), Some(at))
+    }
+
+    fn cut(idx: &KeyframeIndex, target: f64, at: Option<f64>) -> Self {
         if idx.keyframes.is_empty() {
             return Self::uniform(idx.duration, target);
         }
         let mut starts = vec![0.0_f64];
         let mut last = idx.keyframes[0].max(0.0);
+        let begin = at.and_then(|at| idx.keyframes.iter().rev().find(|k| **k <= at).copied());
         for &k in &idx.keyframes[1..] {
-            if k - last >= target {
+            if k - last >= target || (begin == Some(k) && k > last) {
                 starts.push(k);
                 last = k;
             }
         }
         Self::from_starts(&starts, idx.duration)
+    }
+
+    /// The number of the segment that holds the second `at`.
+    pub fn index_at(&self, at: f64) -> u32 {
+        let after = self.segments.partition_point(|s| s.start <= at);
+        u32::try_from(after.saturating_sub(1)).unwrap_or(0)
     }
 
     pub fn uniform(duration: f64, target: f64) -> Self {
@@ -408,6 +437,32 @@ pub fn quick_duration(ffprobe: &Path, file: &Path) -> Option<f64> {
         .filter(|d| d.is_finite() && *d > 0.0)
 }
 
+/// Whether the container itself says where its keyframes stand (Matroska, MP4), so that a seek
+/// lands on one at or before the wanted time and never behind it.
+pub fn seeks_by_index(file: &Path) -> bool {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    std::fs::File::open(file).is_ok_and(|mut f| f.read_exact(&mut b).is_ok())
+        && (b[..4] == [0x1A, 0x45, 0xDF, 0xA3] || &b[4..] == b"ftyp")
+}
+
+/// How far another keyframe has to stand behind the wanted one, beyond what the seek adds, that it
+/// can not be taken for it (pictures are stored a little before they are shown).
+const NEXT_KEYFRAME_CLEAR: f64 = 0.5;
+
+/// Whether a copy-mode seek to the keyframe at `start` needs no [`landing`] probe in a file that
+/// [`seeks_by_index`]: the next keyframe is so far behind that the seek can not reach it. `ffmpeg`
+/// counts the target from the start of the file, which is at most the first keyframe.
+pub fn landing_is_known(keyframes: &[f64], start: f64) -> bool {
+    let Some(first) = keyframes.first() else {
+        return false;
+    };
+    let i = keyframes.partition_point(|k| *k < start - 0.002);
+    let reach = start + crate::argv::SEEK_PAST_KEYFRAME + first.max(0.0) + NEXT_KEYFRAME_CLEAR;
+    keyframes.get(i).is_some_and(|k| (k - start).abs() < 0.002)
+        && keyframes.get(i + 1).is_none_or(|n| *n > reach)
+}
+
 /// Presentation time in seconds of the first video packet a copy-mode seek to `seek` yields.
 pub fn landing(ffmpeg: &Path, cwd: &Path, input: &Path, seek: f64) -> Option<f64> {
     let mut cmd = Command::new(ffmpeg);
@@ -672,6 +727,35 @@ mod tests {
         assert!(t.trim_end().ends_with("#EXT-X-ENDLIST"));
         assert_eq!(t.matches("#EXTINF").count(), 3);
         assert!(t.contains("#EXTINF:1.000000,\nhls1/main/2.mp4?PlaySessionId=a"));
+    }
+
+    #[test]
+    fn the_place_a_player_begins_at_gets_a_short_segment_of_its_own() {
+        let k: Vec<f64> = (0..100).map(f64::from).collect();
+        let p = SegmentPlan::for_start(&idx(&k, 100.0), 40.7);
+        let s = p.segments[p.index_at(40.7) as usize];
+        assert_eq!((s.start, s.dur), (40.0, 3.0));
+        assert!(p.segments.iter().all(|s| s.dur <= 3.0));
+        let whole: f64 = p.segments.iter().map(|s| s.dur).sum();
+        assert!((whole - 100.0).abs() < 1e-6, "nothing is left out");
+        // Few keyframes: the file decides.
+        let p = SegmentPlan::for_start(&idx(&[0.0, 10.0, 20.0], 30.0), 25.0);
+        assert_eq!(p.len(), 3);
+        let long = 5.0 * 3600.0;
+        let k: Vec<f64> = (0..18_000).map(f64::from).collect();
+        assert_eq!(SegmentPlan::for_start(&idx(&k, long), 0.0).len(), 3000);
+    }
+
+    #[test]
+    fn a_landing_is_known_only_where_no_other_keyframe_is_in_reach() {
+        let k = [0.0, 2.0, 4.0, 4.4, 8.0];
+        assert!(landing_is_known(&k, 2.0));
+        assert!(landing_is_known(&k, 8.0), "the last one");
+        assert!(!landing_is_known(&k, 4.0), "4.4 is too close");
+        assert!(!landing_is_known(&k, 3.0), "no keyframe");
+        assert!(!landing_is_known(&[], 0.0));
+        // The file starts at 1.6: ffmpeg aims at 3.7 for the keyframe at 2.0 and could take 3.6.
+        assert!(!landing_is_known(&[1.6, 2.0, 3.6], 2.0));
     }
 
     #[test]

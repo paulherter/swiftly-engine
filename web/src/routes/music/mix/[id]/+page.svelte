@@ -8,7 +8,8 @@
   import { openMenu } from '#lib/parts/menu';
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
-  import { loading, settle, type Load } from '#lib/state/load';
+  import { mixPage } from '#lib/pages';
+  import { Visit } from '#lib/state/visit.svelte';
   import { playAll } from '#lib/ui/music/actions';
   import Detail from '#lib/ui/music/Detail.svelte';
   import Page from '#lib/ui/music/Page.svelte';
@@ -17,21 +18,9 @@
   import Songs from '#lib/ui/music/Songs.svelte';
 
   // One of today's mixes.
-  let view = $state<Load<{ card?: MixCard; tracks: TrackRow[] }>>(loading);
-  const id = $derived(page.params.id ?? '');
-  async function load() {
-    const i = id;
-    const next = await settle(async () => {
-      const [cards, tracks] = await Promise.all([v1.musicMixes(), v1.musicMix(i)]);
-      return { card: cards.find((c) => c.id === i), tracks };
-    });
-    if (i === id) view = next;
-  }
-  $effect(() => {
-    void id;
-    view = loading;
-    void load();
-  });
+  const visit = new Visit(mixPage, () => page.params.id ?? '');
+  const view = $derived(visit.view);
+  const id = $derived(visit.id);
   const name = $derived(view.kind === 'ready' && view.data.card ? mixName(view.data.card) : t('Mix'));
   $effect(() => void (frame.title = name));
   stands(() => {
@@ -43,7 +32,7 @@
 
 <svelte:head><title>{name} · Swiftly</title></svelte:head>
 
-<Page {view} retry={load}>
+<Page {view} of={visit.id} retry={visit.load}>
   {#snippet ready(d)}
     <Detail
       title={name}

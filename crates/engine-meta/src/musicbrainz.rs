@@ -17,6 +17,7 @@ use engine_domain::music_requests::{
 };
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, ItemRow, Provider, ProviderRef, Result};
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
+use tokio::sync::watch;
 
 use crate::job::MetaEnv;
 use crate::tmdb::Limiter;
@@ -73,6 +74,19 @@ impl MbError {
 pub struct MusicBrainzClient<T> {
     transport: T,
     limiter: Arc<Limiter>,
+    /// Searches somebody waits for right now; see [`Self::unhurried`].
+    searches: watch::Sender<usize>,
+    /// Of the unhurried calls only one stands in the limiter's line at a time.
+    line: tokio::sync::Mutex<()>,
+}
+
+/// A search is under way until this is dropped.
+struct Ahead<'a>(&'a watch::Sender<usize>);
+
+impl Drop for Ahead<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
 }
 
 /// One limiter for every production client (the id job and the request search): MusicBrainz
@@ -109,6 +123,8 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         MusicBrainzClient {
             transport,
             limiter: shared_limiter(),
+            searches: watch::Sender::new(0),
+            line: tokio::sync::Mutex::default(),
         }
     }
 
@@ -118,7 +134,23 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         MusicBrainzClient {
             transport,
             limiter: Arc::new(Limiter::new(per_second)),
+            searches: watch::Sender::new(0),
+            line: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Held by a search over all its calls: unhurried ones stay back meanwhile.
+    fn ahead(&self) -> Ahead<'_> {
+        self.searches.send_modify(|n| *n += 1);
+        Ahead(&self.searches)
+    }
+
+    /// The turn of a call that is part of a longer reading: after every search, and one at a time,
+    /// so a search that comes finds at most one of them before it.
+    async fn unhurried(&self) {
+        let _one = self.line.lock().await;
+        let _ = self.searches.subscribe().wait_for(|n| *n == 0).await;
+        self.limiter.wait().await;
     }
 
     async fn search(
@@ -144,7 +176,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         self.get_json(url, MAX_BYTES).await
     }
 
-    /// For pages a person waits on: a short "slow down" (503/429 with a wait of at most
+    /// For the albums of an artist, up to six calls in a row: searches go first. A short "slow down" (503/429 with a wait of at most
     /// `RETRY_WAIT_MAX`) is tried once more after the wait, since MusicBrainz sends it whenever
     /// the IP's whole traffic is a bit above one per second (another engine or tool on the same
     /// network). Background jobs keep [`Self::get_json`] and pause instead.
@@ -153,10 +185,12 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         url: Url,
         max_bytes: usize,
     ) -> std::result::Result<serde_json::Value, MbError> {
-        match self.get_json(url.clone(), max_bytes).await {
+        self.unhurried().await;
+        match self.fetch(url.clone(), max_bytes).await {
             Err(MbError::RateLimited(after)) if after.unwrap_or(1) <= RETRY_WAIT_MAX => {
                 tokio::time::sleep(Duration::from_secs(after.unwrap_or(1).max(1))).await;
-                self.get_json(url, max_bytes).await
+                self.unhurried().await;
+                self.fetch(url, max_bytes).await
             }
             r => r,
         }
@@ -168,6 +202,15 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         max_bytes: usize,
     ) -> std::result::Result<serde_json::Value, MbError> {
         self.limiter.wait().await;
+        self.fetch(url, max_bytes).await
+    }
+
+    /// The call itself; whoever makes it has waited for its turn.
+    async fn fetch(
+        &self,
+        url: Url,
+        max_bytes: usize,
+    ) -> std::result::Result<serde_json::Value, MbError> {
         let mut req = HttpRequest::new(Method::Get, url);
         req.set_header("User-Agent", USER_AGENT);
         req.set_header("Accept", "application/json");
@@ -833,12 +876,17 @@ const SEARCH_LIMIT: u32 = 8;
 /// The request search: artists and albums for one text, cached so the same text is never asked
 /// twice inside [`SEARCH_TTL`], and paced by the client's one-request-a-second limiter.
 pub struct MusicSearch<T> {
-    client: MusicBrainzClient<T>,
+    client: Arc<MusicBrainzClient<T>>,
     cache: Mutex<HashMap<String, (Instant, MusicSearchResult)>>,
     tracks: TtlCache<Vec<MusicTrackHit>>,
     albums: TtlCache<MusicAlbumDetail>,
-    artists: TtlCache<MusicArtistDetail>,
+    artists: Arc<TtlCache<MusicArtistDetail>>,
+    /// The artists being read right now; whoever wants one of them waits for that reading.
+    reading: Arc<Mutex<HashMap<String, watch::Receiver<ArtistRead>>>>,
 }
+
+/// What reading an artist brought; `None` while it goes on.
+type ArtistRead = Option<std::result::Result<Option<MusicArtistDetail>, MbError>>;
 
 /// A small answer cache with the search's lifetime and size cap.
 struct TtlCache<V>(Mutex<HashMap<String, (Instant, V)>>);
@@ -879,11 +927,12 @@ fn mb_err(e: MbError) -> EngineError {
 impl<T: HttpTransport> MusicSearch<T> {
     pub fn new(client: MusicBrainzClient<T>) -> Self {
         MusicSearch {
-            client,
+            client: Arc::new(client),
             cache: Mutex::new(HashMap::new()),
             tracks: TtlCache::new(),
             albums: TtlCache::new(),
-            artists: TtlCache::new(),
+            artists: Arc::new(TtlCache::new()),
+            reading: Arc::default(),
         }
     }
 
@@ -923,6 +972,7 @@ impl<T: HttpTransport> MusicSearch<T> {
             },
         };
         // Two calls, one after the other: the limiter spaces them a second apart.
+        let _ahead = self.client.ahead();
         let artists = self
             .client
             .search_artists(&q, SEARCH_LIMIT)
@@ -948,6 +998,7 @@ impl<T: HttpTransport> MusicSearch<T> {
         if let Some(hit) = self.tracks.get(&key) {
             return Ok(hit);
         }
+        let _ahead = self.client.ahead();
         let r = self
             .client
             .search_recordings(&q, SEARCH_LIMIT)
@@ -955,6 +1006,41 @@ impl<T: HttpTransport> MusicSearch<T> {
             .map_err(mb_err)?;
         self.tracks.put(key, &r);
         Ok(r)
+    }
+}
+
+impl<T: HttpTransport + 'static> MusicSearch<T> {
+    /// An artist with their albums. The reading runs on its own: it is finished and remembered also
+    /// when whoever asked gave up, and nobody starts a second one beside it.
+    async fn artist(&self, id: String) -> std::result::Result<Option<MusicArtistDetail>, MbError> {
+        let mut answer = {
+            let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+            // A reading that broke off has nobody left who tells: it is started anew.
+            let running = reading.get(&id).filter(|r| r.has_changed().is_ok());
+            if let Some(r) = running {
+                r.clone()
+            } else if let Some(d) = self.artists.get(&id) {
+                return Ok(Some(d));
+            } else {
+                let (tell, answer) = watch::channel(None);
+                reading.insert(id.clone(), answer.clone());
+                let (client, artists) = (Arc::clone(&self.client), Arc::clone(&self.artists));
+                let all = Arc::clone(&self.reading);
+                tokio::spawn(async move {
+                    let r = client.artist_detail(&id).await;
+                    if let Ok(Some(d)) = &r {
+                        artists.put(id.clone(), d);
+                    }
+                    all.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    tell.send_replace(Some(r));
+                });
+                answer
+            }
+        };
+        let r = answer.wait_for(Option::is_some).await;
+        r.map_or(Err(MbError::Network), |r| {
+            r.clone().unwrap_or(Err(MbError::Network))
+        })
     }
 }
 
@@ -982,16 +1068,7 @@ impl<T: HttpTransport + 'static> MusicCatalog for MusicSearch<T> {
     }
     fn artist_detail(&self, artist: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
         let id = artist.to_ascii_lowercase();
-        Box::pin(async move {
-            if let Some(d) = self.artists.get(&id) {
-                return Ok(Some(d));
-            }
-            let d = self.client.artist_detail(&id).await.map_err(mb_err)?;
-            if let Some(d) = &d {
-                self.artists.put(id, d);
-            }
-            Ok(d)
-        })
+        Box::pin(async move { self.artist(id).await.map_err(mb_err) })
     }
 }
 

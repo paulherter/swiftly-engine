@@ -83,6 +83,12 @@ impl Requests {
         self.c.avail.library_item(r.kind, tmdb).ok().flatten()
     }
 
+    /// Every library item with this TMDB id. Whether a person may open one is not decided here.
+    pub fn library_items(&self, kind: RequestKind, tmdb_id: i64) -> Vec<Id> {
+        let found = self.c.avail.library_items(kind, tmdb_id);
+        found.unwrap_or_default()
+    }
+
     /// Did the last look at the queues see a download that is not complete yet? Asks neither the database nor a service.
     pub fn loading(&self) -> bool {
         self.rt().downloads.values().any(|q| q.progress < 100)

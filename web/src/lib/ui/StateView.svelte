@@ -24,8 +24,8 @@
 {:else}
   <div class="s-page sv" class:whole={page.route.id === '/item/[id]'}>
     {#if state.kind === 'offline'}<State n="nowifi" title={awayTitle()} text={awayText()} ways={again} alert />
-    {:else if state.kind === 'error' && state.missing}<State n={inMusic() ? 'music' : 'film'} title={t('Das gibt es nicht mehr')} text={page.route.id === '/item/[id]' ? t('Der Titel liegt nicht mehr auf dem Server.') : undefined} ways={home} alert />
-    {:else if state.kind === 'error'}<State n="warn" title={t('Das hat nicht geklappt')} text={state.message === t('Das hat nicht geklappt. Versuch es noch mal.') ? undefined : state.message} ways={again} alert />
+    {:else if state.kind === 'error' && state.missing}<State n={inMusic() ? 'music' : 'film'} title={t('Das gibt es nicht mehr')} text={page.route.id === '/item/[id]' ? t('Der Titel liegt nicht mehr auf dem Server.') : undefined} number={state.number} ways={home} alert />
+    {:else if state.kind === 'error'}<State n="warn" title={t('Das hat nicht geklappt')} text={state.message === t('Das hat nicht geklappt. Versuch es noch mal.') ? undefined : state.message} number={state.number} ways={again} alert />
     {:else}<State n="tray" title={t('Hier ist noch nichts')} ways={fresh} />{/if}
   </div>
 {/if}

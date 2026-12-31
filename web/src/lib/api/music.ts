@@ -36,11 +36,20 @@ export interface TopArtist { mbid: string; name: string; listenCount: number; in
 export interface TopArtists { title: string; available: boolean; items: TopArtist[] }
 
 export type MusicRequestKind = 'artist' | 'album' | 'track';
-export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; approvedBy?: string; error?: string; /** why nothing comes; unknown codes are ignored */ errorCode?: string; createdAt: number; updatedAt: number }
+export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; /** how far the download of an album is, under the name films use (`withProgress`) */ progress?: number; approvedBy?: string; error?: string; /** why nothing comes; unknown codes are ignored */ errorCode?: string; createdAt: number; updatedAt: number }
 export interface MusicRights { perm: number; request: boolean; autoApprove: boolean; manage: boolean; view: boolean; quotaAlbums?: number | null; quotaDays?: number; quotaInherit?: boolean }
 export interface MbArtist { mbid: string; name: string; disambiguation?: string; country?: string }
-export interface MbAlbum { mbid: string; title: string; artist?: string; artistMbid?: string; primaryType?: string; year?: number; coverUrl: string }
-export interface MbSearch { artists: MbArtist[]; albums: MbAlbum[] }
+export interface MbAlbum { mbid: string; title: string; artist?: string; artistMbid?: string; primaryType?: string; /** `Live`, `Compilation`, `Soundtrack`, ...; missing for a plain studio release */ secondaryTypes?: string[]; year?: number; coverUrl: string }
+
+/** `id` is missing where somebody else asked: only that and how it stands is known. */
+export interface RequestRef { id?: string; state: RequestStateName }
+/** Hits of the outside catalogue with what this server knows about them. */
+export interface OutAlbum extends MbAlbum { inLibrary: boolean; requested?: RequestRef | null; libraryAlbumId?: string }
+export interface OutArtist extends MbArtist { inLibrary: boolean; requested?: RequestRef | null; libraryArtistId?: string }
+export interface OutAlbumPage { album: OutAlbum; tracks: { disc: number; number: number; title: string; durationMs?: number | null }[]; inLibrary: boolean; request?: RequestRef | null }
+/** `partial`: only the best known albums, the source that knows all of them did not answer. */
+export interface OutArtistPage { artist: OutArtist; albums: OutAlbum[]; partial?: boolean }
+export interface OutSearch { artists: OutArtist[]; albums: OutAlbum[] }
 
 export interface DropResult { library: string; folder: string; accepted: { name: string; bytes: number }[]; refused: { name: string; reason: string }[]; scanStarted: boolean }
 
@@ -49,6 +58,9 @@ export const genreSeed = (name: string): string => `genre:${name}`;
 export const radioGenre = (seed: string): string | undefined => (seed.startsWith('genre:') ? seed.slice(6) : undefined);
 export type MixKind = 'favourites' | 'rediscover' | 'new' | 'genre' | 'artist' | 'decade' | 'weekly';
 export interface MixCard { id: string; kind: MixKind; genre?: string; artist?: string; /** First year of a decade mix (1990). */ decade?: number; trackCount: number; cover?: MusicCover }
+
+/** The percent of an album stands where the words look for it. That of an artist counts albums and is no download. */
+export const withProgress = (r: MusicRequest): MusicRequest => (r.percent === undefined || r.kind === 'artist' ? r : { ...r, progress: r.percent });
 
 export const musicApi = {
   /** A radio from a track, album or artist; `exclude` is what played lately (the server never repeats it). */
@@ -88,12 +100,17 @@ export const musicApi = {
   topArtists: () => call<TopArtists>('GET', '/music/discover/top-artists'),
 
   musicRights: () => call<MusicRights>('GET', '/music/requests/rights'),
-  musicRequests: (mine = true) => call<{ requests: MusicRequest[] }>('GET', `/music/requests${qs({ mine, limit: 100 })}`).then((r) => r.requests),
-  musicRequest: (kind: MusicRequestKind, mbid: string, title: string, artist?: string) => call<MusicRequest>('POST', '/music/requests', { kind, mbid, title, ...(artist ? { artist } : {}) }),
+  musicRequests: (mine = true) => call<{ requests: MusicRequest[] }>('GET', `/music/requests${qs({ mine, limit: 100 })}`).then((r) => r.requests.map(withProgress)),
+  musicRequest: (kind: MusicRequestKind, mbid: string, title: string, artist?: string) => call<MusicRequest>('POST', '/music/requests', { kind, mbid, title, ...(artist ? { artist } : {}) }).then(withProgress),
   musicWithdraw: (id: string) => call<void>('DELETE', `/music/requests/${id}`),
-  musicApprove: (id: string) => call<MusicRequest>('POST', `/music/requests/${id}/approve`, {}),
-  musicDecline: (id: string, reason?: string) => call<MusicRequest>('POST', `/music/requests/${id}/decline`, reason ? { reason } : {}),
-  musicBrainzSearch: (q: string, signal?: AbortSignal) => call<MbSearch>('GET', `/music-requests/search${qs({ q })}`, undefined, {}, signal),
+  musicApprove: (id: string) => call<MusicRequest>('POST', `/music/requests/${id}/approve`, {}).then(withProgress),
+  musicDecline: (id: string, reason?: string) => call<MusicRequest>('POST', `/music/requests/${id}/decline`, reason ? { reason } : {}).then(withProgress),
+  /** Who manages lets it be searched for once more: it failed, or nobody had it. */
+  musicRetry: (id: string) => call<MusicRequest>('POST', `/music/requests/${id}/retry`, {}).then(withProgress),
+  outMusicSearch: (q: string, signal?: AbortSignal) => call<OutSearch>('GET', `/music-requests/search${qs({ q })}`, undefined, {}, signal),
+
+  outAlbum: (mbid: string) => call<OutAlbumPage>('GET', `/music-requests/albums/${mbid}`),
+  outArtist: (mbid: string) => call<OutArtistPage>('GET', `/music-requests/artists/${mbid}`),
 
   /** Music apps may sign in with the normal password (a sealed copy is kept; off deletes all copies). */
   appsPassword: () => call<{ enabled: boolean }>('GET', '/admin/music/apps-password'),

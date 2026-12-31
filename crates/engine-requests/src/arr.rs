@@ -13,9 +13,12 @@ use crate::net::{ArrTransport, parse_base_url};
 use crate::service::file_delete::{Doomed, Quiet};
 
 mod files;
+pub(crate) use files::unix_of;
 pub use files::{
     DiskRow, DownloadRow, EpisodeRow, ExtraRow, FileRow, HistoryRow, Holding, Home, Lying, Reading,
 };
+
+mod tagging;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArrError {
@@ -278,6 +281,19 @@ pub trait ArrApi: Send + Sync {
     fn files(&self, _id: i64, _title_id: i64) -> Fut<'_, Vec<u32>> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
+    /// The number of the title `title_id` (TMDB id of a film, TVDB id of a show) and the tags it wears; `None`: the service does
+    /// not have it.
+    fn title_tags(&self, _title_id: i64) -> Fut<'_, Option<(i64, Vec<i64>)>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Puts one tag on the title `number` or takes it off; nothing else of the title changes.
+    fn set_tag(&self, _number: i64, _tag: i64, _on: bool) -> Fut<'_, ()> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The id of the tag `label`, created when the service has none.
+    fn make_tag<'a>(&'a self, _label: &'a str) -> Fut<'a, i64> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
     /// How many episodes of each season number `id` has files of, as `(season, episodes)` (a film with a file: `[(0, 1)]`),
     /// under the same rule.
     fn held(&self, _id: i64, _title_id: i64) -> Fut<'_, Vec<(u32, u32)>> {
@@ -314,6 +330,10 @@ pub trait ArrApi: Send + Sync {
     }
     /// Is the service working on number `number` at this moment (a search, an import, a rename)?
     fn at_work(&self, _number: i64) -> Fut<'_, AtWork> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The searches that run or wait right now and are for the title `number` or for everything.
+    fn searches(&self, _number: i64) -> Fut<'_, Vec<Search>> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
     /// What a search by hand shows for number `number`. The service asks its indexers for this, so it is asked rarely. Only
@@ -409,6 +429,27 @@ pub enum AtWork {
     Something,
     /// Something with this title, or an import by hand that does not say for which.
     This,
+}
+
+/// A search a service is at. It passes over what is not ticked there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Search {
+    /// For everything of the title.
+    Title,
+    Season(u32),
+    /// The numbers of the episodes, of whichever show.
+    Episodes(Vec<i64>),
+}
+
+impl Search {
+    /// `episodes`: the numbers of the episodes of the season.
+    pub fn is_for(&self, season: Option<u32>, episodes: &[i64]) -> bool {
+        match self {
+            Search::Title => true,
+            Search::Season(n) => season == Some(*n),
+            Search::Episodes(l) => l.iter().any(|n| episodes.contains(n)),
+        }
+    }
 }
 
 /// Builds a client for a stored service and its plain key.
@@ -558,20 +599,18 @@ impl<T: HttpTransport> ArrHttp<T> {
             .ok_or(ArrError::Parse)
     }
 
-    /// `base` plus the requester's tag (when the connection tags requests).
-    pub(crate) async fn tags_with_user(
-        &self,
-        base: &[i64],
-        user_tag: Option<&str>,
-    ) -> Result<Vec<i64>, ArrError> {
+    /// `base` plus the requester's tag (when the connection tags requests). A tag that can not be had never stops the title:
+    /// it goes without, and `service::name_tags` tries again and says so.
+    pub(crate) async fn tags_with_user(&self, base: &[i64], user_tag: Option<&str>) -> Vec<i64> {
         let mut tags = base.to_vec();
         if let Some(l) = user_tag {
-            let id = self.ensure_tag(l).await?;
-            if !tags.contains(&id) {
-                tags.push(id);
+            match self.ensure_tag(l).await {
+                Ok(id) if !tags.contains(&id) => tags.push(id),
+                Ok(_) => {}
+                Err(e) => tracing::debug!(error = %e, "a title goes without its tag"),
             }
         }
-        Ok(tags)
+        tags
     }
 
     pub(crate) async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ArrError> {
@@ -1035,10 +1074,7 @@ impl<T: HttpTransport> RadarrClient<T> {
     }
 
     async fn do_add(&self, a: &AddMovie) -> Result<i64, ArrError> {
-        let tags = self
-            .h
-            .tags_with_user(&a.tags, a.user_tag.as_deref())
-            .await?;
+        let tags = self.h.tags_with_user(&a.tags, a.user_tag.as_deref()).await;
         if let Some(id) = self.adopt(a, &tags).await? {
             return Ok(id);
         }
@@ -1118,6 +1154,15 @@ impl<T: HttpTransport + 'static> ArrApi for RadarrClient<T> {
     fn tags(&self) -> Fut<'_, Vec<Named>> {
         Box::pin(async move { parse_named(&self.h.get("/tag", &[]).await?, "label") })
     }
+    fn title_tags(&self, title_id: i64) -> Fut<'_, Option<(i64, Vec<i64>)>> {
+        Box::pin(async move { self.h.title_tags(&tagging::FILMS, title_id).await })
+    }
+    fn set_tag(&self, number: i64, tag: i64, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move { self.h.set_tag(&tagging::FILMS, number, tag, on).await })
+    }
+    fn make_tag<'a>(&'a self, label: &'a str) -> Fut<'a, i64> {
+        Box::pin(async move { self.h.ensure_tag(label).await })
+    }
     fn add_movie(&self, add: &AddMovie) -> Fut<'_, i64> {
         let add = add.clone();
         Box::pin(async move { self.do_add(&add).await })
@@ -1195,6 +1240,9 @@ impl<T: HttpTransport + 'static> ArrApi for RadarrClient<T> {
     fn at_work(&self, number: i64) -> Fut<'_, AtWork> {
         Box::pin(async move { self.h.at_work(&files::RADARR, number).await })
     }
+    fn searches(&self, number: i64) -> Fut<'_, Vec<Search>> {
+        Box::pin(async move { self.h.searches(&files::RADARR, number).await })
+    }
     fn offers(&self, number: i64) -> Fut<'_, Offers> {
         Box::pin(async move {
             let n = number.to_string();
@@ -1268,10 +1316,7 @@ impl<T: HttpTransport> SonarrClient<T> {
     }
 
     async fn do_add(&self, a: &AddSeries) -> Result<i64, ArrError> {
-        let tags = self
-            .h
-            .tags_with_user(&a.tags, a.user_tag.as_deref())
-            .await?;
+        let tags = self.h.tags_with_user(&a.tags, a.user_tag.as_deref()).await;
         let id = match self.adopt(a, &tags).await? {
             Some(id) => id,
             None => match self.add_new(a, &tags).await {
@@ -1474,6 +1519,15 @@ impl<T: HttpTransport + 'static> ArrApi for SonarrClient<T> {
     fn tags(&self) -> Fut<'_, Vec<Named>> {
         Box::pin(async move { parse_named(&self.h.get("/tag", &[]).await?, "label") })
     }
+    fn title_tags(&self, title_id: i64) -> Fut<'_, Option<(i64, Vec<i64>)>> {
+        Box::pin(async move { self.h.title_tags(&tagging::SHOWS, title_id).await })
+    }
+    fn set_tag(&self, number: i64, tag: i64, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move { self.h.set_tag(&tagging::SHOWS, number, tag, on).await })
+    }
+    fn make_tag<'a>(&'a self, label: &'a str) -> Fut<'a, i64> {
+        Box::pin(async move { self.h.ensure_tag(label).await })
+    }
     fn language_profiles(&self) -> Fut<'_, Vec<Named>> {
         Box::pin(async move {
             match self.h.get("/languageprofile", &[]).await {
@@ -1580,6 +1634,9 @@ impl<T: HttpTransport + 'static> ArrApi for SonarrClient<T> {
     }
     fn at_work(&self, number: i64) -> Fut<'_, AtWork> {
         Box::pin(async move { self.h.at_work(&files::SONARR, number).await })
+    }
+    fn searches(&self, number: i64) -> Fut<'_, Vec<Search>> {
+        Box::pin(async move { self.h.searches(&files::SONARR, number).await })
     }
     fn downloads(&self) -> Fut<'_, Vec<DownloadRow>> {
         Box::pin(async move {

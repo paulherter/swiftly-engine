@@ -68,6 +68,7 @@ use utoipa::OpenApi;
         w::LatestRow,
         w::Home,
         w::HomeLayout,
+        w::HomeSeries,
         w::HomeSection,
         w::DiscoverHome,
         w::DiscoverRow,
@@ -285,7 +286,7 @@ fn operation(method: &str, path: &str) -> Value {
         "operationId": operation_id(method, path),
         "responses": {
             "200": ok,
-            "default": {"description": "Error body {code, message, requestId}",
+            "default": {"description": "Error body {code, message, requestId, number}",
                 "content": {"application/json": {"schema": schema_ref("ErrorBody")}}}
         }
     });

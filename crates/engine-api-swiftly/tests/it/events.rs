@@ -387,6 +387,18 @@ async fn a_browser_says_hello_with_its_cookie() {
         }
     };
     assert_eq!(first["type"], "welcome");
+    // A foreign page gets nothing before the close, even with the cookie.
+    let (mut ws, _) = tokio_tungstenite::connect_async(go(
+        "https://evil.example",
+        &format!("swiftly_session={a}"),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Text(hello.clone().into())).await.unwrap();
+    match ws.next().await {
+        Some(Ok(Message::Close(Some(f)))) => assert_eq!(u16::from(f.code), 4003),
+        other => panic!("not closed at once: {other:?}"),
+    }
     // No cookie and no token: refused.
     let (mut ws, _) = tokio_tungstenite::connect_async(go(&format!("http://{addr}"), "x=1"))
         .await
@@ -477,4 +489,38 @@ async fn sessions_tell_whose_device_it_is_and_what_runs_there() {
     let mut boss_ws = open(addr, &boss, None).await;
     let list = of_type(&mut boss_ws, "sessions").await;
     assert_eq!(device(&list, &tv_id).expect("seen")["own"], false);
+}
+
+/// The cookie session of the Seerr routes is good for those only.
+#[tokio::test]
+async fn a_seerr_session_opens_neither_the_socket_nor_a_route() {
+    let w = world();
+    let s = w
+        .core
+        .login(engine_core::LoginRequest {
+            username: "root".into(),
+            password: Some("secret-pass".to_owned().into()),
+            client: engine_auth::ClientAuth {
+                client: engine_core::SEERR_APP.into(),
+                device: "d".into(),
+                device_id: format!("{}x", engine_core::SEERR_DEVICE_PREFIX),
+                version: String::new(),
+                token: None,
+            },
+            ip: "127.0.0.1".into(),
+            local: true,
+        })
+        .unwrap();
+    let t = s.token.expose();
+    let addr = w.serve().await;
+    let mut ws = open(addr, t, None).await;
+    assert_eq!(close_code(&mut ws).await, Some(4001));
+    for uri in ["/me", "/home", "/admin/users"] {
+        let r = w.send(get(uri).token(t)).await;
+        assert_eq!(r.status, axum::http::StatusCode::UNAUTHORIZED, "{uri}");
+        let r = w
+            .send(get(uri).header("cookie", &format!("swiftly_session={t}")))
+            .await;
+        assert_eq!(r.status, axum::http::StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }

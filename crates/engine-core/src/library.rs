@@ -1096,24 +1096,59 @@ impl Core {
         with_sources: bool,
         unpaged: bool,
     ) -> Result<Page<ItemView>> {
+        let (rows, total, start) = self.listed_rows(s, query, unpaged)?;
+        let mut items = Vec::with_capacity(rows.len());
+        let mut rows = rows.into_iter().peekable();
+        while rows.peek().is_some() {
+            let chunk = rows.by_ref().take(ItemQuery::MAX_LIMIT as usize).collect();
+            items.extend(self.enrich(s, chunk, with_sources)?);
+        }
+        Ok(Page {
+            items,
+            total,
+            start,
+        })
+    }
+
+    /// Title and sort title of what [`Core::items`] lists, in its order and without a limit (at most
+    /// `most`): the letters at the side of a list need nothing else of a title.
+    pub fn listed_titles(
+        &self,
+        s: &Session,
+        mut query: ItemQuery,
+        most: usize,
+    ) -> Result<Vec<(String, String)>> {
+        query.start = 0;
+        let (rows, _, _) = self.scoped(|| self.listed_rows(s, query, true))?;
+        Ok(rows
+            .into_iter()
+            .take(most)
+            .map(|r| (r.title, r.sort_title))
+            .collect())
+    }
+
+    /// The rows of a list with its total and start.
+    fn listed_rows(
+        &self,
+        s: &Session,
+        query: ItemQuery,
+        unpaged: bool,
+    ) -> Result<(Vec<ItemRow>, Option<u64>, u32)> {
         let start = query.start;
         let Some(query) = self.narrowed(s, query) else {
-            return Ok(Page {
-                items: Vec::new(),
-                total: Some(0),
-                start,
-            });
+            return Ok((Vec::new(), Some(0), start));
         };
         // One title that exists twice (two libraries, or two folders of one library) shows once,
         // in every list: home rows, genre rows, libraries. The list is read in chunks, in the
         // requested order, until the page is full, so `start` and `total` stay right.
         let merge = query.ids.is_empty()
+            && query.filter.among.is_none()
             && query.parent.is_none()
             && query
                 .kinds
                 .iter()
                 .any(|k| matches!(k, ItemKind::Series | ItemKind::Movie | ItemKind::Episode));
-        let (rows, total, start) = if merge || unpaged {
+        Ok(if merge || unpaged {
             let want = if unpaged {
                 UNPAGED_MAX
             } else {
@@ -1163,17 +1198,6 @@ impl Core {
                 .filter(|r| self.visible(s, r))
                 .collect();
             (rows, page.total, page.start)
-        };
-        let mut items = Vec::with_capacity(rows.len());
-        let mut rows = rows.into_iter().peekable();
-        while rows.peek().is_some() {
-            let chunk = rows.by_ref().take(ItemQuery::MAX_LIMIT as usize).collect();
-            items.extend(self.enrich(s, chunk, with_sources)?);
-        }
-        Ok(Page {
-            items,
-            total,
-            start,
         })
     }
 
@@ -1298,7 +1322,14 @@ impl Core {
             Some(m) => m.collection_members(collection)?,
             None => Vec::new(),
         };
-        self.items_by_ids(s, ids, start, limit)
+        self.items(
+            s,
+            ItemQuery {
+                start,
+                limit,
+                ..Self::titles_among(ids)
+            },
+        )
     }
 
     /// The member ids of `id` when it is a collection (box set) the user may see; `None` for any
@@ -1321,34 +1352,21 @@ impl Core {
         let m = self.inner.meta.as_ref().ok_or(EngineError::NotFound)?;
         let person = m.person(id)?.ok_or(EngineError::NotFound)?;
         let ids = m.person_items(id)?;
-        let page = self.items_by_ids(s, ids, 0, ItemQuery::MAX_LIMIT)?;
+        let page = self.items_unpaged(s, Self::titles_among(ids), false)?;
         Ok((person, page.items))
     }
 
-    fn items_by_ids(
-        &self,
-        s: &Session,
-        ids: Vec<Id>,
-        start: u32,
-        limit: u32,
-    ) -> Result<Page<ItemView>> {
-        // An empty `ids` list means "no id filter" in a query, so it is answered here.
-        if ids.is_empty() {
-            return Ok(Page {
-                items: Vec::new(),
-                total: Some(0),
-                start,
-            });
-        }
-        let q = ItemQuery {
-            ids,
+    /// The movies, series and videos among `ids`, A to Z.
+    pub(crate) fn titles_among(ids: Vec<Id>) -> ItemQuery {
+        ItemQuery {
             kinds: vec![ItemKind::Movie, ItemKind::Series, ItemKind::Video],
             sort: vec![(SortField::SortName, SortOrder::Ascending)],
-            start,
-            limit,
+            filter: engine_domain::ItemFilter {
+                among: Some(ids),
+                ..engine_domain::ItemFilter::default()
+            },
             ..ItemQuery::default()
-        };
-        self.items(s, q)
+        }
     }
 
     /// Titles like `id` (the item page's "similar titles"): same kind, shared genres, tags,
@@ -1797,7 +1815,11 @@ impl Core {
                     library: q.parent.filter(|p| self.r().libraries.get(*p).is_ok()),
                     kinds: vec![ItemKind::Series],
                     recursive: true,
+                    // Only what this person has begun and not finished can have a next episode: a
+                    // library of a thousand series is not read episode by episode for it.
+                    is_resumable: Some(true),
                     limit: ItemQuery::MAX_LIMIT,
+                    skip_total: true,
                     ..ItemQuery::default()
                 },
             )?),

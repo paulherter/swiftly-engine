@@ -482,11 +482,9 @@ fn own_requests_foreign_ids_and_the_manager_flow() {
         RequestState::Approved
     );
 
-    // The owner withdraws only a pending request.
-    assert!(matches!(
-        r.music.delete(&bob, b.id),
-        Err(EngineError::Forbidden)
-    ));
+    // The owner takes it back although it was let through: nothing of it is here yet.
+    r.music.delete(&bob, b.id).unwrap();
+    assert!(r.music.get(&mgr, b.id).is_err());
     let c = r.music.create(&bob, album(MB2)).unwrap();
     r.music.delete(&bob, c.id).unwrap();
     assert!(matches!(
@@ -575,17 +573,15 @@ fn a_hit_the_library_holds_says_in_library_and_names_the_visible_request() {
     assert!(!seen.albums[1].in_library);
     let req = seen.albums[1].requested.as_ref().unwrap();
     assert_eq!(
-        (req.id.as_str(), req.state),
-        (made.id.to_string().as_str(), "pending")
+        (req.id.clone(), req.state),
+        (Some(made.id.to_string()), "pending")
     );
     assert!(seen.tracks.unwrap()[0].in_library);
-    // Somebody without the view right does not see bob's request; a manager does.
+    // Somebody without the view right learns that it was asked for, but not which request it is.
     music_rights(&r, &eve, MusicRequestPerm::REQUEST);
-    assert!(
-        music.flag_search(&eve, found(), None).albums[1]
-            .requested
-            .is_none()
-    );
+    let hers = music.flag_search(&eve, found(), None).albums.remove(1);
+    let hers = hers.requested.unwrap();
+    assert_eq!((hers.id, hers.state), (None, "pending"));
     assert!(
         music.flag_search(&r.admin, found(), None).albums[1]
             .requested
@@ -600,6 +596,97 @@ fn a_hit_the_library_holds_says_in_library_and_names_the_visible_request() {
     );
     // Without a library wired nothing is claimed to be in it.
     assert!(!r.music.flag_search(&bob, found(), None).albums[0].in_library);
+}
+
+/// Somebody was faster: the album page says how it stands, without a number or a name, and asking
+/// anyway answers as with a film instead of "that is gone".
+#[test]
+fn what_somebody_else_asked_for_shows_its_state_and_nothing_else() {
+    use engine_domain::music_requests::{MusicAlbumDetail, MusicAlbumHit};
+    let r = rig();
+    music_on(&r);
+    let (bob, eve) = (user(&r, 2), user(&r, 3));
+    music_rights(&r, &eve, MusicRequestPerm::REQUEST);
+    let made = r.music.create(&bob, album(MB1)).unwrap();
+    let page = |a: &Actor| {
+        let d = MusicAlbumDetail {
+            album: MusicAlbumHit {
+                mbid: MB1.into(),
+                title: "OK Computer".into(),
+                artist: None,
+                artist_mbid: None,
+                primary_type: None,
+                year: None,
+                release_date: None,
+                cover_url: String::new(),
+                secondary_types: Vec::new(),
+            },
+            tracks: Vec::new(),
+        };
+        serde_json::to_value(r.music.flag_album_page(a, d).request).unwrap()
+    };
+    assert_eq!(page(&eve), serde_json::json!({"state": "pending"}));
+    r.music.approve(&r.admin, made.id).unwrap();
+    assert_eq!(page(&eve), serde_json::json!({"state": "approved"}));
+    assert_eq!(page(&bob)["id"], made.id.to_string());
+    let e = r.music.create(&eve, album(MB1)).unwrap_err();
+    assert!(matches!(e, EngineError::Invalid { .. }), "{e}");
+    assert!(e.to_string().contains("already requested"), "{e}");
+}
+
+/// A whole artist came and albums are missing again: "here" would be the last word for ever.
+#[test]
+fn an_artist_with_open_albums_can_be_asked_for_again() {
+    use engine_domain::music_requests::{
+        MusicAlbumHit, MusicArtistDetail, MusicArtistHit, MusicRequestRepo,
+    };
+    let r = rig();
+    music_on(&r);
+    let music = r.music.clone().with_availability(Arc::new(Shelf));
+    let bob = user(&r, 2);
+    let ask = || NewMusicRequest {
+        kind: MusicRequestKind::Artist,
+        mbid: MB2.into(),
+        title: "Radiohead".into(),
+        artist: None,
+    };
+    let page = |albums: &[&str]| {
+        let album = |mbid: &&str| MusicAlbumHit {
+            mbid: (*mbid).into(),
+            title: "OK Computer".into(),
+            artist: None,
+            artist_mbid: None,
+            primary_type: None,
+            year: None,
+            release_date: None,
+            cover_url: String::new(),
+            secondary_types: Vec::new(),
+        };
+        let artist = MusicArtistHit {
+            mbid: MB2.into(),
+            name: "Radiohead".into(),
+            disambiguation: None,
+            country: None,
+        };
+        let d = MusicArtistDetail {
+            artist,
+            albums: albums.iter().map(album).collect(),
+        };
+        let p = music.flag_artist_page(&bob, d, false);
+        p.artist.requested.map(|q| q.state)
+    };
+    let first = music.create(&bob, ask()).unwrap();
+    assert_eq!(page(&[MB1, MB3]), Some("pending"));
+    // While it runs there is no second one.
+    assert_eq!(music.create(&bob, ask()).unwrap().id, first.id);
+    let mut done = first.clone();
+    done.state = RequestState::Available;
+    assert!(MusicRequestRepo::update_if_state(&r.store, &done, RequestState::Pending).unwrap());
+    // MB1 is in the library, MB3 is not.
+    assert_eq!(page(&[MB1, MB3]), None);
+    let second = music.create(&bob, ask()).unwrap();
+    assert_ne!(second.id, first.id);
+    assert_eq!(page(&[MB1, MB3]), Some("pending"));
 }
 
 /// Settings that approve the request the moment its owner's rights are read: an admin who was

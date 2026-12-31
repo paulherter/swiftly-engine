@@ -46,6 +46,8 @@ pub use engine_api_jellyfin::TestPeer;
 
 /// Largest form body of a POST: a playlist of some twenty thousand songs, each named by its id.
 const BODY_LIMIT: usize = 1024 * 1024;
+/// A form has arrived by then. It is read before the sign-in, and the routes that stream have no other time limit.
+const BODY_TIME: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct SubState {
@@ -266,11 +268,16 @@ async fn dispatch(
 ) -> Response {
     let (parts, body) = req.into_parts();
     let mut p = Params::from_query(parts.uri.query().unwrap_or(""));
-    if parts.method == Method::POST
-        && let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await
-        && let Ok(text) = std::str::from_utf8(&bytes)
-    {
-        p.add_form(text);
+    if parts.method == Method::POST {
+        let form = axum::body::to_bytes(body, BODY_LIMIT);
+        let Ok(form) = tokio::time::timeout(BODY_TIME, form).await else {
+            return StatusCode::REQUEST_TIMEOUT.into_response();
+        };
+        if let Ok(bytes) = form
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            p.add_form(text);
+        }
     }
     let format = Format::of(&p);
     let name = raw

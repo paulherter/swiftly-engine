@@ -17,13 +17,16 @@ mod collections;
 mod cookie;
 mod discover;
 pub mod error;
+pub mod error_numbers;
 mod etag;
 mod ext_hooks;
 mod extract;
+mod gzip;
 mod handlers;
 mod identify;
 mod images;
 mod import;
+mod import_jobs;
 mod invites;
 mod issues;
 pub mod lan;
@@ -83,7 +86,11 @@ pub use engine_api_jellyfin::tasks::{
     TaskTrigger,
 };
 pub use ext_hooks::ExtHooks;
-pub use import::{ImportRequest, ImportService, JellyfinImport, Patience as ImportPatience};
+pub use import::{ImportRequest, ImportService, JellyfinImport};
+pub use import_jobs::{
+    Leaving as ImportLeaving, Patience as ImportPatience, Running as ImportRunning,
+    Watch as ImportWatch,
+};
 pub use map::{cursor_to_string, parse_cursor};
 pub use music_import::MusicImportSettings;
 pub use music_switch::{CODE as MUSIC_NOT_SET_UP, MusicOn};
@@ -475,6 +482,11 @@ fn core_routes() -> Vec<Entry> {
             &["GET"],
             get(requests::recommended),
         ),
+        (
+            "/discover/tv/{id}/season/{season}",
+            &["GET"],
+            get(requests::season),
+        ),
         ("/discover/{kind}/{id}", &["GET"], get(requests::detail)),
         (
             "/admin/arr",
@@ -628,7 +640,11 @@ fn core_routes() -> Vec<Entry> {
             post(import::path_maps).layer(small),
         ),
         ("/admin/import/detect", &["GET"], get(import::detect)),
-        ("/admin/import/jobs/{id}", &["GET"], get(import::job)),
+        (
+            "/admin/import/jobs/{id}",
+            &["GET", "DELETE"],
+            get(import_jobs::job).delete(import_jobs::leave),
+        ),
         (
             "/admin/import/seerr",
             &["POST"],
@@ -783,6 +799,7 @@ pub fn router_with_live(state: V1State, timeout: Duration, live: LiveConfig) -> 
     }
     r.fallback(handlers::unknown)
         .layer(axum::middleware::from_fn_with_state(timeout, mw::base))
+        .layer(axum::middleware::from_fn(gzip::json))
         .layer(axum::Extension(live))
         .with_state(state)
 }

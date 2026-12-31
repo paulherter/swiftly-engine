@@ -9,6 +9,7 @@ use super::arr_delete::{Disk, raw, sql, there, uid};
 use super::*;
 
 mod checked;
+mod gone_before;
 mod list;
 mod pruefer_c;
 mod pruefer_e;

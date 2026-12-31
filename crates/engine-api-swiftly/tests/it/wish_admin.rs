@@ -291,13 +291,17 @@ mod wish_routes {
 
     use crate::common::{World, get, world};
 
-    /// How Radarr takes a film: "ok", "refuse" (400) or "silent" (no answer ever).
+    /// How Radarr takes a film: "ok", "refuse" (400) or "silent" (no answer ever); "key" refuses the key.
     type Mode = Arc<Mutex<&'static str>>;
 
     struct Fake(Mode);
     impl ArrApi for Fake {
         fn status(&self) -> Fut<'_, ArrStatus> {
-            Box::pin(async {
+            let mode = *self.0.lock().unwrap();
+            Box::pin(async move {
+                if mode == "key" {
+                    return Err(ArrError::Unauthorized);
+                }
                 Ok(ArrStatus {
                     app: "Radarr".into(),
                     version: "5".into(),
@@ -455,6 +459,30 @@ mod wish_routes {
 
     fn call(uri: &str, m: Method, t: &str, body: serde_json::Value) -> crate::common::Req<'static> {
         get(uri).method(m).token(t).json(body)
+    }
+
+    /// "The key is wrong" says of which service, tested before saving, saved, and while a request is approved.
+    #[tokio::test]
+    async fn a_failed_connection_has_the_number_of_its_service() {
+        let mode = Mode::new(Mutex::new("ok"));
+        let (w, svc, sid) = rig_with(&mode);
+        let root = w.login("root").await;
+        let id = pending(&svc, w.alice, 20);
+        let number = async |uri: &str, body: serde_json::Value| {
+            let r = w.send(call(uri, Method::POST, &root, body)).await;
+            assert_eq!(r.json()["code"], "invalid_request", "{uri}");
+            r.json()["number"].as_str().unwrap_or_default().to_owned()
+        };
+        let probe =
+            |kind: &str| json!({"kind": kind, "url": "http://192.168.1.5:7878", "apiKey": "x"});
+        let saved = format!("/admin/arr/{sid}/test");
+        let approve = format!("/requests/{id}/approve");
+        assert_eq!(number("/admin/arr/test", probe("sonarr")).await, "E513");
+        assert_eq!(number(&approve, json!({"root": "/gone"})).await, "E506");
+        *mode.lock().unwrap() = "key";
+        assert_eq!(number("/admin/arr/test", probe("radarr")).await, "E502");
+        assert_eq!(number("/admin/arr/test", probe("sonarr")).await, "E512");
+        assert_eq!(number(&saved, json!({})).await, "E502");
     }
 
     #[tokio::test]

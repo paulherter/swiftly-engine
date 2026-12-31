@@ -113,16 +113,20 @@ async function probe(): Promise<Capabilities> {
   const can = (t: string) => el.canPlayType(t) !== '';
   const video = {} as Support['video'];
   let soft = false;
-  for (const [name, p] of Object.entries(VIDEO_PROBES) as [keyof Support['video'], { main: string; ten: string }][]) {
-    const [m, t] = await Promise.all([decodes(p.main), p.ten === p.main ? Promise.resolve(null) : decodes(p.ten)]);
-    video[name] = { main: m.ok, ten: t ? t.ok : m.ok };
-    if ((m.ok && !m.efficient) || (t?.ok && !t.efficient)) soft = true;
-  }
-  const audio = {} as Support['audio'];
-  for (const [name, type] of Object.entries(AUDIO_PROBES) as [keyof Support['audio'], string][]) audio[name] = can(type) || ('MediaSource' in window && MediaSource.isTypeSupported(type));
   // HDR needs the picture to decode in PQ and the screen to be an HDR one.
   const screenHdr = typeof matchMedia === 'function' && matchMedia('(dynamic-range: high)').matches;
-  const hdrPlays = screenHdr && (await decodes(VIDEO_PROBES.hevc.ten, true)).ok;
+  // Everything is asked at once: the first film waits for these answers.
+  const [hdrPlays, sideAudio] = await Promise.all([
+    screenHdr ? decodes(VIDEO_PROBES.hevc.ten, true).then((r) => r.ok) : false,
+    sideAudioAvailable(),
+    ...(Object.entries(VIDEO_PROBES) as [keyof Support['video'], { main: string; ten: string }][]).map(async ([name, p]) => {
+      const [m, t] = await Promise.all([decodes(p.main), p.ten === p.main ? null : decodes(p.ten)]);
+      video[name] = { main: m.ok, ten: t ? t.ok : m.ok };
+      if ((m.ok && !m.efficient) || (t?.ok && !t.efficient)) soft = true;
+    })
+  ]);
+  const audio = {} as Support['audio'];
+  for (const [name, type] of Object.entries(AUDIO_PROBES) as [keyof Support['audio'], string][]) audio[name] = can(type) || ('MediaSource' in window && MediaSource.isTypeSupported(type));
   return buildCaps({
     containers: { mp4: true, webm: can('video/webm'), mkv: can('video/x-matroska') },
     video,
@@ -133,6 +137,6 @@ async function probe(): Promise<Capabilities> {
     wasm: typeof WebAssembly === 'object',
     workers: typeof Worker === 'function' && typeof HTMLCanvasElement !== 'undefined',
     maxHeight: undefined,
-    sideAudio: await sideAudioAvailable()
+    sideAudio
   });
 }

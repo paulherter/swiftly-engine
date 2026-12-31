@@ -96,6 +96,9 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
         max_channels = tightest([max_channels, n]);
     }
     let audio_bitrate = a.query.u32("audiobitrate")?.or(song_rate);
+    // Our own: where the player will begin. It stays in the child addresses, so that a session that is opened again
+    // from one of them is the same.
+    let start_ms = a.query.u32("startms")?;
     // `MaxAudioSampleRate` is what `Audio/{id}/universal` calls it.
     let hz = |k: &str| Ok::<_, ApiError>(a.query.u32(k)?.filter(|n| *n > 0));
     let max_sample_rate = tightest([hz("audiosamplerate")?, hz("maxaudiosamplerate")?]);
@@ -122,6 +125,7 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
         ("MaxAudioChannels", max_channels.map(|n| n.to_string())),
         ("AudioBitrate", audio_bitrate.map(|n| n.to_string())),
         ("AudioSampleRate", max_sample_rate.map(|n| n.to_string())),
+        ("StartMs", start_ms.map(|n| n.to_string())),
     ] {
         if let Some(v) = v {
             pairs.push((k, v));
@@ -156,6 +160,7 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
             audio_bitrate,
             max_sample_rate,
             subtitle_index,
+            start_ms,
             burn_text: first_token(a.query.get("subtitlemethod")).as_deref() == Some("encode"),
         },
         suffix,

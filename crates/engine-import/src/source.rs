@@ -11,6 +11,11 @@ pub trait SourceReader {
     /// Short source name for notes and logs, e.g. `jellyfin`.
     fn name(&self) -> &'static str;
     fn read(&self) -> Result<SrcDb>;
+    /// Enough for the steps before the move: the libraries, the people, and where every title lies.
+    /// Never enough to bring anybody's rights or marks over. A source that is quick reads everything.
+    fn read_places(&self) -> Result<SrcDb> {
+        self.read()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -432,8 +437,14 @@ pub struct SrcDb {
     pub skipped_data_rows: u64,
     /// Collections (Jellyfin BoxSets): name plus member item ids, by content.
     pub collections: Vec<SrcCollection>,
+    /// An empty collection may hold titles: nobody was asked who may see everything.
+    pub unsure_collections: bool,
     /// Playlists, imported into the engine's own playlists.
     pub playlists: Vec<SrcPlaylist>,
+    /// Those of `playlists` that somebody beside the owner could see.
+    pub shared_playlists: HashSet<Id>,
+    /// Those everybody could see for certain. Only their names may be said to somebody else.
+    pub public_playlists: HashSet<Id>,
     /// Music tracks that audio playlists point at (only those are read).
     pub tracks: Vec<SrcTrack>,
     /// Artists, albums and tracks a person marked (favourite, played, resume point); only those are read.

@@ -18,12 +18,28 @@
   import { calm, motion } from '#lib/parts/motion';
   import { here, inSettings, loadPage } from '#lib/settings/here.svelte';
   import Over from '#lib/settings/Over.svelte';
+  import { appStands } from '#lib/state/visit.svelte';
+  import { opening } from '#lib/title/detail';
 
   let { children }: { children: Snippet } = $props();
   const onLogin = $derived(page.route.id === '/login' || page.route.id === '/setup' || page.route.id === '/claim');
   const onAdmin = $derived(/^\/(admin|settings)/.test(page.route.id ?? ''));
   const bare = $derived(onLogin || (page.route.id as string) === '/connect' || page.route.id === '/play/[id]' || onAdmin);
   const half = $derived(!bare && inMusic());
+  // The side bar of music is wider (parts.css). It glides only from one half to the other, not when the frame comes or goes.
+  let glides: ReturnType<typeof setTimeout> | undefined;
+  $effect.pre(() => {
+    if (bare) return;
+    const root = document.documentElement;
+    const now = half ? 'music' : 'player';
+    if (root.dataset.half === now) return;
+    if (root.dataset.half && document.querySelector('aside.side')) {
+      root.dataset.glide = '';
+      clearTimeout(glides);
+      glides = setTimeout(() => delete root.dataset.glide, 600);
+    }
+    root.dataset.half = now;
+  });
   const allowed = $derived(onLogin || session.signedIn);
 
   if (session.signedIn) void session.checkRole();
@@ -59,6 +75,7 @@
   const wanted = $derived(inSettings(page.shallow?.route?.id) ? page.shallow : real && !page.shallow ? page : null);
   const behind = $derived(!onLogin && !onAdmin && !page.error && page.route.id !== '/play/[id]');
   const covered = $derived(here.at !== null && !here.leaving);
+  $effect(appStands);
   let title = '';
   let from = '';
   let height = 0;
@@ -90,6 +107,7 @@
   $effect(() => {
     if (real && !page.shallow && !inSettings(page.url.hash.slice(1).split('?')[0])) location.reload();
   });
+  beforeNavigate((n) => void (n.to?.route.id === '/item/[id]' && n.to.params?.id && n.to.params.id !== page.params.id && !n.shallow && opening(n.to.params.id)));
   let going = 0;
   beforeNavigate((n) => {
     const mine = ++going;

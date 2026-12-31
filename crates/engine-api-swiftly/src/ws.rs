@@ -267,7 +267,8 @@ fn control(raw: &str) -> Option<Option<Vec<String>>> {
 }
 
 /// `{"type":"request","request":{..}}` for a request the person may read (the owner, and everybody
-/// with the view-all right); anything else (or no request service) sends nothing.
+/// with the view-all right); `{"type":"request_removed","id":..}` for one that no longer exists. Anything else (or no request
+/// service) sends nothing.
 async fn request_message(
     core: &engine_core::Core,
     reqs: Option<&engine_requests::Requests>,
@@ -280,16 +281,23 @@ async fn request_message(
         admin: session.user.policy.is_administrator && !session.device.pin_login,
     };
     let (core, session) = (core.clone(), session.clone());
-    let request = tokio::task::spawn_blocking(move || {
-        let r = svc.get_within(&who, &session.user.policy, id)?;
-        Ok::<_, EngineError>(crate::requests::request_json_for(
-            &core, &session, &svc, &who, &r,
-        ))
+    tokio::task::spawn_blocking(move || {
+        match svc.get_within(&who, &session.user.policy, id) {
+            Ok(r) => {
+                let r = crate::requests::request_json_for(&core, &session, &svc, &who, &r);
+                Some(json!({"type": "request", "request": r}))
+            }
+            // Gone for everybody, not only out of this person's sight.
+            Err(EngineError::NotFound) => {
+                let all = engine_requests::Actor { admin: true, ..who };
+                matches!(svc.get(&all, id), Err(EngineError::NotFound))
+                    .then(|| json!({"type": "request_removed", "id": id.to_string()}))
+            }
+            Err(_) => None,
+        }
     })
     .await
     .ok()?
-    .ok()?;
-    Some(json!({"type": "request", "request": request}))
 }
 
 /// `{"type":"music_request","request":{..}}` for a music request the person may read, with the text

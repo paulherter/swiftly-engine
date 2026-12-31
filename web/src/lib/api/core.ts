@@ -19,11 +19,20 @@ export class ApiError extends Error {
     /** The HTTP status of an answer (0 when there was none). */
     public status = 0,
     /** What the sentence names (a service, a file), beside its code. */
-    public values: Record<string, unknown> | null = null
+    public values: Record<string, unknown> | null = null,
+    /** `E512`: what a person looks up (docs/error-codes.json); empty from an older server. */
+    public number = '',
+    /** false: the website has no page for this number */
+    public numberPage = true
   ) {
     super(message);
   }
 }
+
+/** `E512`, and whether the website has a page for it (then it is a link). */
+export type ErrorNumber = { id: string; page: boolean };
+/** The number of a failed call, where the server gave one. */
+export const numberOf = (e: unknown): ErrorNumber | undefined => (e instanceof ApiError && e.number ? { id: e.number, page: e.numberPage } : undefined);
 
 /** The engine can sit under a prefix: the app lives at `<prefix>/web/`, the API at `<prefix>/swiftly/v1/`. */
 export function root(): string {
@@ -41,7 +50,7 @@ export const auth = {
 };
 
 /** Something was changed on the server from here (routes/+layout.svelte listens). */
-export const writes = { heard: () => {} };
+export const writes = { heard: () => {}, /** counts them, begun and answered: what was read before one is known to be old */ n: 0 };
 
 /** How long to wait before asking again after a 429 on a read (a few reloads at once): the server's Retry-After, kept between 1 and 4 s, twice at most; null = give up. */
 export function quietRetryMs(status: number, method: string, retryAfterSecs: number, attempt: number): number | null {
@@ -61,8 +70,28 @@ export async function call<T>(method: string, path: string, body?: unknown, extr
   }
 }
 
+const running = new Map<string, Promise<unknown>>();
+function wrote(): void {
+  writes.n++;
+  running.clear();
+}
+/** A read that several parts of a page ask for at the same moment (the bar, the page, the side bar): one request, one answer for all.
+ *  Only while it is on its way (`keepMs`: and so long after), and never across a write: what is asked after a change gets an answer of
+ *  its own. */
+export function together<T>(path: string, keepMs = 0): Promise<T> {
+  const on = running.get(path) as Promise<T> | undefined;
+  if (on) return on;
+  const p: Promise<T> = call<T>('GET', path);
+  const over = () => void (running.get(path) === p && running.delete(path));
+  p.then(() => (keepMs ? setTimeout(over, keepMs) : over()), over);
+  running.set(path, p);
+  return p;
+}
+
 async function callOnce<T>(method: string, path: string, body?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal, keepalive = false): Promise<T> {
   let res: Response;
+  const writing = method !== 'GET' && method !== 'HEAD';
+  if (writing) wrote();
   try {
     res = await fetch(api(path), {
       method,
@@ -87,15 +116,18 @@ async function callOnce<T>(method: string, path: string, body?: unknown, extra: 
     throw new ApiError('unauthorized', 'Signed out.', 'unauthorized');
   }
   if (!res.ok) {
-    const e = (await res.json().catch(() => null)) as { code?: string; message?: string; values?: Record<string, unknown> | null } | null;
+    const e = (await res.json().catch(() => null)) as { code?: string; message?: string; values?: Record<string, unknown> | null; number?: string | null; numberPage?: boolean } | null;
     const wait = Number(res.headers.get('retry-after')) || 0;
     if (res.status === 503) starting.on = e?.code === 'starting';
     // A gateway answering for a dead engine is the same as no answer; the engine saying that somebody else did not answer, or that a media folder is away (`offline`), is one.
     const other = e?.code === 'external_failed' || e?.code === 'tuner_busy' || e?.code === 'offline';
     if (!other && (res.status === 502 || res.status === 503 || res.status === 504)) throw new ApiError('offline', 'The server did not answer.', e?.code ?? '', wait, res.status);
-    throw new ApiError('server', e?.message ?? `HTTP ${res.status}`, e?.code ?? '', wait, res.status, e?.values ?? null);
+    throw new ApiError('server', e?.message ?? `HTTP ${res.status}`, e?.code ?? '', wait, res.status, e?.values ?? null, e?.number ?? '', e?.numberPage !== false);
   }
-  if (method !== 'GET' && method !== 'HEAD') writes.heard();
+  if (writing) {
+    wrote();
+    writes.heard();
+  }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -105,6 +137,7 @@ export const callToTheEnd = <T>(method: string, path: string, body?: unknown) =>
 
 /** A write that still goes out while the page closes (keepalive); no answer is read. Cookie and CSRF header work as in `call`. */
 export function sendKeepalive(method: string, path: string, body: unknown): void {
+  wrote();
   try {
     void fetch(api(path), {
       method,

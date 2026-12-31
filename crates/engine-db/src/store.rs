@@ -1322,6 +1322,19 @@ impl engine_domain::requests::RequestRepo for Store {
             crate::repo::requests::request_delete_if_state(tx, id, expected)
         })
     }
+    fn hand_over(
+        &self,
+        id: Id,
+        user: Id,
+        seasons: &[u32],
+        expected: engine_domain::requests::RequestState,
+        now: i64,
+    ) -> Result<bool> {
+        let seasons = seasons.to_vec();
+        self.db.write_blocking(move |tx| {
+            crate::repo::requests::request_hand_over(tx, id, user, &seasons, expected, now)
+        })
+    }
     fn list(
         &self,
         f: &engine_domain::requests::RequestFilter,
@@ -1660,6 +1673,14 @@ impl engine_domain::requests::AvailabilityRepo for Store {
     ) -> Result<Option<Id>> {
         self.db
             .read_blocking(move |c| crate::repo::requests::library_item(c, kind, tmdb_id))
+    }
+    fn library_items(
+        &self,
+        kind: engine_domain::requests::RequestKind,
+        tmdb_id: i64,
+    ) -> Result<Vec<Id>> {
+        self.db
+            .read_blocking(move |c| crate::repo::requests::library_items(c, kind, tmdb_id))
     }
 }
 

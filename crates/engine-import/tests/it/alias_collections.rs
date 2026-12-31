@@ -198,6 +198,98 @@ fn somebody_renamed_in_the_old_server_stays_one_account() {
     );
 }
 
+/// A collection or playlist none of whose titles is here is named beside the titles that are missing. One
+/// that is empty on the old server is not: nothing is missing. The name of a private playlist is nobody
+/// else's business: those are only counted.
+#[test]
+fn what_arrives_without_titles_is_named() {
+    let w = world();
+    let dir = tempfile::tempdir().unwrap();
+    let jf = jellyfin(dir.path());
+    box_set(&jf, 40, "Classics", &[1]);
+    box_set(&jf, 41, "Nothing here", &[20]);
+    box_set(&jf, 42, "Always empty", &[]);
+    jf.playlist(778, "Gone", 1, &[20], &[]);
+    jf.playlist(779, "gone", 2, &[20], &[]);
+    jf.playlist(780, "Not yet", 1, &[], &[]);
+    jf.playlist(781, "My secret", 1, &[20], &[]);
+    jf.playlist(782, "For one", 1, &[20], &[]);
+    let open = "UPDATE BaseItems SET Data = json_set(Data, '$.OpenAccess', json('true')) WHERE lower(Name) = 'gone'";
+    assert_eq!(jf.c.execute(open, []).unwrap(), 2);
+    let share =
+        "UPDATE BaseItems SET Data = json_set(Data, '$.Shares', json(?1)) WHERE Name = 'For one'";
+    let with = format!(r#"[{{"UserId":"{}","CanEdit":false}}]"#, guid(2));
+    assert_eq!(jf.c.execute(share, [with]).unwrap(), 1);
+    let r = run(&w.store, &jf.path, &opts(false)).unwrap();
+    let named = |kind: &str| -> Vec<_> {
+        let of = r.unmatched.iter().filter(|u| u.kind == kind);
+        of.map(|u| u.name.as_str()).collect()
+    };
+    assert_eq!(named("collection"), ["Nothing here"]);
+    assert_eq!(named("playlist"), ["Gone", "gone"]);
+    assert_eq!(r.unmatched_total as usize, r.unmatched.len() + 2);
+    let text = serde_json::to_value(&r).unwrap();
+    assert_eq!(text["playlists"]["private_empty"], 2);
+    assert!(!text.to_string().contains("My secret") && !text.to_string().contains("For one"));
+}
+
+/// Seasons and episodes come over in a collection like films, but the engine shows only films, series and
+/// videos in one: the report names those collections and says how many titles stay out of sight.
+#[test]
+fn collections_with_seasons_or_episodes_are_named() {
+    let w = world();
+    let dir = tempfile::tempdir().unwrap();
+    let jf = jellyfin(dir.path());
+    box_set(&jf, 40, "Films and series", &[1, 10]);
+    box_set(&jf, 41, "Pilots", &[11, 12]);
+    box_set(&jf, 42, "Mixed", &[1, 12, 20]);
+    let want = serde_json::json!([{"name": "Mixed", "count": 1}, {"name": "Pilots", "count": 2}]);
+    // The same in a dry run, the first run and one that finds them here already.
+    for (dry, created, existing) in [(true, 3, 0), (false, 3, 0), (false, 0, 3)] {
+        let r = run(&w.store, &jf.path, &opts(dry)).unwrap();
+        assert_eq!(
+            (r.collections.created, r.collections.existing),
+            (created, existing)
+        );
+        let r = serde_json::to_value(&r).unwrap();
+        let mut got = r["collections"]["not_shown"].clone();
+        if let Some(l) = got.as_array_mut() {
+            l.sort_by_key(|c| c["name"].to_string());
+        }
+        assert_eq!(got, want);
+    }
+    // They are in there all the same.
+    let of = |name: &str| members(&w.store).iter().filter(|m| m.0 == name).count();
+    assert_eq!((of("Pilots"), of("Mixed")), (2, 2));
+}
+
+/// Lists others could see too belong to one person here: the report says how many.
+#[test]
+fn shared_playlists_are_counted() {
+    let w = world();
+    let dir = tempfile::tempdir().unwrap();
+    let jf = jellyfin(dir.path());
+    jf.playlist(778, "For all", 1, &[1], &[]);
+    jf.playlist(779, "For one", 1, &[1], &[]);
+    jf.playlist(780, "Shared but gone", 1, &[20], &[]);
+    let with = |name: &str, key: &str, value: String| {
+        let sql = "UPDATE BaseItems SET Data = json_set(Data, ?2, json(?3)) WHERE Name = ?1";
+        assert_eq!(jf.c.execute(sql, [name, key, &value]).unwrap(), 1);
+    };
+    let share = format!(r#"[{{"UserId":"{}","CanEdit":false}}]"#, guid(2));
+    with("For all", "$.OpenAccess", "true".into());
+    // The owner may stand there as well.
+    let own = format!(r#"[{{"UserId":"{}","CanEdit":true}}]"#, guid(1));
+    with("Friday", "$.Shares", own);
+    with("For one", "$.Shares", share);
+    with("Shared but gone", "$.OpenAccess", "true".into());
+    let r = run(&w.store, &jf.path, &opts(false)).unwrap();
+    let r = serde_json::to_value(&r).unwrap();
+    // "Friday" is for nobody else.
+    assert_eq!(r["playlists"]["created"], 3);
+    assert_eq!(r["playlists"]["shared"], 2);
+}
+
 /// Jellyfin allows two collections of one name; here they are one, with the titles of both.
 #[test]
 fn two_collections_of_one_name_keep_all_their_titles() {

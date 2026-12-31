@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/core';
 import type { ImportReport, LibrariesReport, OldLibrary } from '../api/import';
-import { canLeaveOut, canTake, mapsOf, missingRoots, typedMaps, worthShowing, errorText, isPartial, looksLikeImportPath, matchedPercent, reduce, unmatchedSorted, type ImportState } from './flow';
+import { canLeaveOut, canTake, mapsOf, missingRoots, typedMaps, worthShowing, errorText, isPartial, looksLikeImportPath, matchedPercent, reduce, titlesMissing, unmatchedSorted, type ImportState } from './flow';
 
 const km = (total: number, by_name: number, unmatched = 0) => ({ total, by_provider: 0, by_path: 0, by_name, by_structure: 0, unmatched });
 const report = (over: Partial<ImportReport> = {}): ImportReport =>
@@ -93,6 +93,8 @@ describe('report helpers', () => {
     expect(matchedPercent(report())).toBe(90);
     expect(matchedPercent(report({ items: {} }))).toBe(100);
     expect(isPartial(report({ unmatched_total: 2 }))).toBe(true);
+    const lost = (kind: string) => report({ unmatched: [{ kind, name: 'x', year: null, has_watch_data: false }], unmatched_total: 1 });
+    expect(['movie', 'episode', 'collection', 'playlist', 'artist'].map((k) => titlesMissing(lost(k)))).toEqual([true, true, false, false, false]);
     const u = unmatchedSorted(report({ unmatched: [{ kind: 'movie', name: 'B', year: null, has_watch_data: false }, { kind: 'movie', name: 'A', year: 1990, has_watch_data: true }] }));
     expect(u[0].name).toBe('A');
   });

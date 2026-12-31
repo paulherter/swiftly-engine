@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use engine_domain::{Event, FileKind, FileRow, ImageRow};
 
-use crate::{Scanner, now_ms, pipeline};
+use crate::{Scanner, now_ms, pipeline, walk};
 
 /// Media files read for lost pictures in one go.
 const BATCH: usize = 200;
@@ -79,6 +79,12 @@ impl Scanner {
     }
 
     fn remake(&self, row: &ImageRow, file: &FileRow, path: &Path) -> bool {
+        // The tag the scanner gives a picture of this file. Not from the database: the file may have
+        // been replaced since the last scan.
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        let tag = format!("{}-{}", meta.len(), walk::mtime_ns(&meta));
         let made = if row.source == "local" {
             pipeline::heif_preview(self, path, row.owner_id)
         } else if file.kind == FileKind::Audio {
@@ -88,14 +94,16 @@ impl Scanner {
             pipeline::make_still(self, file, path, info.and_then(|i| i.duration_ms))
         };
         let Some(made) = made else { return false };
-        // The same place as before, unless another ffmpeg wrote the picture a little differently.
+        // The same place as before, unless another ffmpeg wrote the picture a little differently. The
+        // tag is another one when the file was replaced: browsers keep the old picture under the old.
         let made = made.to_string_lossy();
-        made == row.path
+        (made == row.path && tag == row.tag)
             || self
                 .repos
                 .images
                 .set(ImageRow {
                     path: made.into_owned(),
+                    tag,
                     ..row.clone()
                 })
                 .is_ok()

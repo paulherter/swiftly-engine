@@ -28,6 +28,45 @@ struct Mock {
     delay_ms: u64,
     /// The language the server is set to.
     language: Arc<Mutex<String>>,
+    /// The words of the failure instead of "429 Too Many Requests".
+    words: Option<&'static str>,
+    /// What the ready-made lists (trending, popular, upcoming) hold; empty: they fail.
+    films: Arc<Mutex<Vec<i64>>>,
+}
+
+impl Mock {
+    /// One of the ready-made lists: counted like every call, slow and failing like the raw ones.
+    fn list(&self, name: String) -> DFut<'_, Vec<DiscoverCard>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push((name, Vec::new()));
+            if self.delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+            }
+            let films = self.films.lock().unwrap().clone();
+            if films.is_empty() || *self.fail.lock().unwrap() {
+                return Err("unused".into());
+            }
+            Ok(films.into_iter().map(film).collect())
+        })
+    }
+    /// How many calls went to a path that starts like this.
+    fn asked(&self, start: &str) -> usize {
+        let calls = self.calls.lock().unwrap();
+        calls.iter().filter(|(p, _)| p.starts_with(start)).count()
+    }
+}
+
+fn film(id: i64) -> DiscoverCard {
+    DiscoverCard {
+        kind: RequestKind::Movie,
+        tmdb_id: id,
+        title: format!("Film {id}"),
+        year: None,
+        poster: None,
+        overview: None,
+        rating: None,
+        release_date: None,
+    }
 }
 
 impl DiscoverSource for Mock {
@@ -38,13 +77,13 @@ impl DiscoverSource for Mock {
         Box::pin(async { Err("unused".into()) })
     }
     fn trending(&self) -> DFut<'_, Vec<DiscoverCard>> {
-        Box::pin(async { Err("unused".into()) })
+        self.list("trending".into())
     }
-    fn popular(&self, _: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
-        Box::pin(async { Err("unused".into()) })
+    fn popular(&self, k: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
+        self.list(format!("popular-{}", k.as_str()))
     }
-    fn upcoming(&self, _: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
-        Box::pin(async { Err("unused".into()) })
+    fn upcoming(&self, k: RequestKind) -> DFut<'_, Vec<DiscoverCard>> {
+        self.list(format!("upcoming-{}", k.as_str()))
     }
     fn detail(&self, _: RequestKind, _: i64) -> DFut<'_, TitleDetail> {
         Box::pin(async { Err("server error 500".into()) })
@@ -57,7 +96,7 @@ impl DiscoverSource for Mock {
                 tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
             }
             if *self.fail.lock().unwrap() {
-                return Err("429 Too Many Requests".into());
+                return Err(self.words.unwrap_or("429 Too Many Requests").into());
             }
             if let Some(id) = path.strip_prefix("movie/") {
                 // Film 10 is rated 16, film 12 has no rating at all.
@@ -397,7 +436,7 @@ async fn the_second_call_comes_from_the_cache_and_is_counted() {
         .row_items(&r.admin, &Policy::default(), &s, 1)
         .await
         .unwrap();
-    assert_eq!(r.svc.tmdb_stats().fetches, 3);
+    until(|| r.svc.tmdb_stats().fetches == 3).await;
 }
 
 #[tokio::test]
@@ -486,12 +525,12 @@ async fn a_failing_tmdb_falls_back_to_the_old_list() {
 }
 
 #[tokio::test]
-async fn the_shared_budget_stops_calls_over_forty_in_ten_seconds() {
+async fn the_shared_budget_stops_calls_over_150_in_ten_seconds() {
     let r = rig();
-    // 40 different rows in a row are fine (one admin, so the per-user minute is lifted by
-    // using several actors), the 41st is held back.
+    // 150 different rows in a row are fine (one admin, so the per-user minute is lifted by
+    // using several actors), the 151st is held back.
     let mut busy = 0;
-    for i in 0..45u32 {
+    for i in 0..155u32 {
         let who = Actor {
             id: Id::from_bytes([10 + (i / 20) as u8; 16]),
             admin: true,
@@ -507,7 +546,7 @@ async fn the_shared_budget_stops_calls_over_forty_in_ten_seconds() {
             Err(e) => panic!("{e}"),
         }
     }
-    assert_eq!(r.svc.tmdb_stats().fetches, 40);
+    assert_eq!(r.svc.tmdb_stats().fetches, 150);
     assert_eq!(busy, 5);
     // Ten seconds later the budget is back.
     *r.now.lock().unwrap() += 10_001;
@@ -800,4 +839,224 @@ async fn the_log_says_why_a_tmdb_call_failed() {
         .await;
     assert_eq!(open, [false]);
     assert!(said().contains("429 Too Many Requests"));
+}
+
+/// Lets the work behind an answer run until `done` holds (the clock of the test stands still).
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..2_000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("it never came");
+}
+
+fn with_ratings(r: &Rig, known: impl IntoIterator<Item = (i64, &'static str)>) -> Requests {
+    use engine_domain::requests::TitleRatingRepo;
+    for (id, rating) in known {
+        TitleRatingRepo::set_rating(&r.store, RequestKind::Movie, id, rating).unwrap();
+    }
+    r.svc.clone().with_ratings(Arc::new(r.store.clone()))
+}
+
+#[tokio::test]
+async fn known_age_ratings_answer_without_tmdb_and_only_unknown_ones_are_asked() {
+    let r = rig_with(Mock {
+        delay_ms: 50,
+        ..Mock::default()
+    });
+    // Three rows of twenty, all known: 2000 is above the limit, the others are within it.
+    let svc = with_ratings(
+        &r,
+        (2_000..2_060).map(|id| (id, if id == 2_000 { "18" } else { "6" })),
+    );
+    let mut ids: Vec<_> = (2_000..2_060).map(|id| (RequestKind::Movie, id)).collect();
+    let open = svc.allowed_flags(&limited("16"), &ids).await;
+    assert!(!open[0]);
+    assert!(open[1..].iter().all(|o| *o), "{open:?}");
+    assert_eq!(r.mock.asked("movie/"), 0, "nobody waited for TMDB");
+    // Two unknown ones behind them: 10 is rated 16, for 12 TMDB names no rating.
+    ids.extend([(RequestKind::Movie, 10), (RequestKind::Movie, 12)]);
+    let open = svc.allowed_flags(&limited("16"), &ids).await;
+    assert_eq!(open[60..], [true, false], "unknown stays hidden");
+    assert!(!open[0] && open[1..60].iter().all(|o| *o));
+    // What was learned is known from now on, also for a stricter limit.
+    let one = [(RequestKind::Movie, 10)];
+    assert_eq!(svc.allowed_flags(&limited("12"), &one).await, [false]);
+    assert_eq!(r.mock.asked("movie/10"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_the_time_is_over_the_answered_age_ratings_count() {
+    let r = rig_with(Mock {
+        delay_ms: 3_000,
+        ..Mock::default()
+    });
+    let svc = with_ratings(&r, [(1_000, "6")]);
+    // Every show is rated 6; two answers fit into the eight seconds. The known film stands last.
+    let mut ids: Vec<_> = (1..=5).map(|id| (RequestKind::Tv, id)).collect();
+    ids.push((RequestKind::Movie, 1_000));
+    let open = svc.allowed_flags(&limited("12"), &ids).await;
+    assert_eq!(open, [true, true, false, false, false, true]);
+}
+
+#[tokio::test]
+async fn a_stored_age_rating_is_renewed_behind_the_answer_once_a_day() {
+    let r = rig();
+    // TMDB has raised film 10 to 16 since it was stored.
+    let svc = with_ratings(&r, [(10, "6")]);
+    let one = [(RequestKind::Movie, 10)];
+    let kid = limited("12");
+    assert_eq!(svc.allowed_flags(&kid, &one).await, [true], "as stored");
+    until(|| {
+        use engine_domain::requests::TitleRatingRepo;
+        let now = TitleRatingRepo::rating(&r.store, RequestKind::Movie, 10).unwrap();
+        now.as_deref() == Some("16")
+    })
+    .await;
+    assert_eq!(svc.allowed_flags(&kid, &one).await, [false]);
+    // The same day nobody asks again, the day after once.
+    *r.now.lock().unwrap() += 23 * 3_600_000;
+    assert_eq!(svc.allowed_flags(&kid, &one).await, [false]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(r.mock.asked("movie/10"), 1);
+    *r.now.lock().unwrap() += 2 * 3_600_000;
+    for _ in 0..3 {
+        assert_eq!(svc.allowed_flags(&kid, &one).await, [false]);
+    }
+    until(|| r.mock.asked("movie/10") == 2).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(r.mock.asked("movie/10"), 2);
+}
+
+#[tokio::test]
+async fn after_a_429_the_same_call_rests_for_a_minute() {
+    // The second one is how the TMDB client puts it.
+    for words in ["429 Too Many Requests", "rate limited or overloaded"] {
+        let r = rig_with(Mock {
+            words: Some(words),
+            ..Mock::default()
+        });
+        *r.mock.fail.lock().unwrap() = true;
+        let s = slider(RowKind::Trending, None, None);
+        let p = Policy::default();
+        for (later, asked) in [(0, 1), (59_000, 1), (2_000, 2)] {
+            *r.now.lock().unwrap() += later;
+            assert!(r.svc.row_items(&r.admin, &p, &s, 1).await.is_err());
+            assert_eq!(r.mock.asked("trending"), asked, "{words}");
+        }
+    }
+}
+
+/// Trending, popular and upcoming as the page of the requests asks for them.
+async fn ready_list(svc: &Requests, a: &Actor, n: usize) -> Result<Vec<i64>, EngineError> {
+    let found = match n {
+        0 => svc.trending(a).await,
+        1 => svc.popular(a, RequestKind::Movie).await,
+        _ => svc.upcoming(a, RequestKind::Movie).await,
+    };
+    Ok(found?.iter().map(|m| m.card.tmdb_id).collect())
+}
+
+#[tokio::test]
+async fn the_ready_lists_are_kept_like_the_rows_and_survive_a_failing_tmdb() {
+    let r = rig();
+    *r.mock.films.lock().unwrap() = vec![10, 20];
+    for (n, name) in ["trending", "popular-movie", "upcoming-movie"]
+        .into_iter()
+        .enumerate()
+    {
+        let list = || ready_list(&r.svc, &r.admin, n);
+        assert_eq!(list().await.unwrap(), [10, 20]);
+        // Four minutes later nobody asks again, six minutes later somebody does.
+        *r.now.lock().unwrap() += 240_000;
+        assert_eq!(list().await.unwrap(), [10, 20]);
+        assert_eq!(r.mock.asked(name), 1, "{name}");
+        *r.now.lock().unwrap() += 120_000;
+        *r.mock.fail.lock().unwrap() = true;
+        assert_eq!(list().await.unwrap(), [10, 20], "{name}: the last list");
+        assert_eq!(r.mock.asked(name), 2, "{name}");
+        *r.mock.fail.lock().unwrap() = false;
+        // Another language is another list.
+        "en".clone_into(&mut r.mock.language.lock().unwrap());
+        assert_eq!(list().await.unwrap(), [10, 20]);
+        assert_eq!(r.mock.asked(name), 3, "{name}");
+        r.mock.language.lock().unwrap().clear();
+    }
+}
+
+#[tokio::test]
+async fn the_same_ready_list_at_the_same_time_is_one_call() {
+    let r = rig_with(Mock {
+        delay_ms: 60,
+        films: Arc::new(Mutex::new(vec![10])),
+        ..Mock::default()
+    });
+    let list = || ready_list(&r.svc, &r.admin, 0);
+    let (a, b, c) = tokio::join!(list(), list(), list());
+    for got in [a, b, c] {
+        assert_eq!(got.unwrap(), [10]);
+    }
+    assert_eq!(r.mock.asked("trending"), 1);
+}
+
+#[tokio::test]
+async fn nobody_gets_the_list_another_persons_age_limit_left() {
+    let r = rig();
+    let svc = with_ratings(&r, [(20, "6"), (30, "18")]);
+    *r.mock.films.lock().unwrap() = vec![20, 30];
+    let seen = |p: Policy| {
+        let (svc, a) = (svc.clone(), r.admin);
+        async move {
+            let all = svc.trending(&a).await.unwrap();
+            let left = svc.filter_marked(&p, all).await;
+            left.iter().map(|m| m.card.tmdb_id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(seen(limited("12")).await, [20]);
+    assert_eq!(seen(Policy::default()).await, [20, 30]);
+    assert_eq!(seen(limited("12")).await, [20]);
+    assert_eq!(r.mock.asked("trending"), 1, "one list for all of them");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_row_answers_at_once_and_is_renewed_once_behind_it() {
+    let r = rig_with(Mock {
+        delay_ms: 1_500,
+        ..Mock::default()
+    });
+    let s = slider(RowKind::Trending, None, None);
+    let look = |p: Policy| {
+        let (svc, a, s) = (r.svc.clone(), r.admin, s.clone());
+        async move {
+            let t = tokio::time::Instant::now();
+            let n = svc.row_items(&a, &p, &s, 1).await.unwrap().len();
+            (n, t.elapsed())
+        }
+    };
+    let at_once = Duration::ZERO;
+    assert_eq!(look(Policy::default()).await.0, 1, "nothing kept: it waits");
+    *r.now.lock().unwrap() += 3_600_000;
+    for _ in 0..5 {
+        assert_eq!(look(Policy::default()).await, (1, at_once));
+    }
+    until(|| r.mock.asked("trending") == 2 && r.svc.tmdb_inflight() == 0).await;
+    // The renewed copy is a fresh one: nobody asks again.
+    assert_eq!(look(Policy::default()).await, (1, at_once));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(r.mock.asked("trending"), 2);
+    // A failing renewal costs the row nothing, and the next look after the rest tries again.
+    *r.mock.fail.lock().unwrap() = true;
+    for asked in [3, 4] {
+        *r.now.lock().unwrap() += 3_600_000;
+        assert_eq!(look(Policy::default()).await, (1, at_once));
+        until(|| r.mock.asked("trending") == asked && r.svc.tmdb_inflight() == 0).await;
+    }
+    // With an age limit the titles are looked up once (no store of ratings here), then remembered.
+    *r.mock.fail.lock().unwrap() = false;
+    assert_eq!(look(limited("16")).await.0, 1);
+    *r.now.lock().unwrap() += 3_600_000;
+    assert_eq!(look(limited("16")).await, (1, at_once));
+    assert_eq!(look(limited("12")).await, (0, at_once));
 }

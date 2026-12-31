@@ -576,3 +576,24 @@ async fn similar_songs_use_the_radio_ranking_without_the_seed_and_without_hidden
         assert_eq!(j["error"]["code"], 70);
     }
 }
+
+/// The form is read before the sign-in: one that never ends is given up, on the streaming routes too.
+#[tokio::test(start_paused = true)]
+async fn a_form_that_never_ends_is_given_up() {
+    use tower::ServiceExt;
+    let w = world();
+    for name in ["ping", "stream", "download"] {
+        let req = axum::http::Request::post(format!("/rest/{name}"))
+            .body(axum::body::Body::from_stream(
+                futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>(),
+            ))
+            .unwrap();
+        let limit = std::time::Duration::from_secs(600);
+        let answer = tokio::time::timeout(limit, w.app.clone().oneshot(req)).await;
+        let status = answer
+            .expect("still waiting for the form")
+            .unwrap()
+            .status();
+        assert_eq!(status, 408, "{name}");
+    }
+}

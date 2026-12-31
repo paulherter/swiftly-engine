@@ -247,6 +247,30 @@ pub fn request_get(c: &Connection, id: Id) -> Result<Request> {
     .ok_or(EngineError::NotFound)
 }
 
+pub fn request_hand_over(
+    tx: &mut Tx<'_>,
+    id: Id,
+    user: Id,
+    seasons: &[u32],
+    expected: RequestState,
+    now: i64,
+) -> Result<bool> {
+    let n = tx
+        .conn()
+        .execute(
+            "UPDATE request SET user_id=?2, updated_at=?3 WHERE id=?1 AND state=?4",
+            params![idb(&id), idb(&user), now, expected.as_str()],
+        )
+        .db()?;
+    if n == 0 {
+        return Ok(false);
+    }
+    let mut r = request_get(tx.conn(), id)?;
+    r.seasons.retain(|s| seasons.contains(&s.season));
+    write_seasons(tx, &r)?;
+    Ok(true)
+}
+
 pub fn request_delete(tx: &mut Tx<'_>, id: Id) -> Result<()> {
     tx.conn()
         .execute(
@@ -658,19 +682,26 @@ pub fn movie_in_library(c: &Connection, tmdb_id: i64, picture: Picture) -> Resul
 
 /// The live library item (movie or series) that carries this TMDB id, oldest first.
 pub fn library_item(c: &Connection, kind: RequestKind, tmdb_id: i64) -> Result<Option<Id>> {
+    Ok(library_items(c, kind, tmdb_id)?.into_iter().next())
+}
+
+/// All live library items (movies or series) that carry this TMDB id, oldest first.
+pub fn library_items(c: &Connection, kind: RequestKind, tmdb_id: i64) -> Result<Vec<Id>> {
     let item_kind = match kind {
         RequestKind::Movie => "movie",
         RequestKind::Tv => "series",
     };
-    c.query_row(
-        "SELECT i.id FROM provider_ref p JOIN item i ON i.id = p.item_id \
-         WHERE p.provider = 'tmdb' AND p.external_id = ?1 AND i.kind = ?2 AND i.missing_since IS NULL \
-         ORDER BY i.added_at, i.rowid LIMIT 1",
-        params![tmdb_id.to_string(), item_kind],
-        |r| get_id(r, 0),
-    )
-    .optional()
-    .db()
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT i.id FROM provider_ref p JOIN item i ON i.id = p.item_id \
+             WHERE p.provider = 'tmdb' AND p.external_id = ?1 AND i.kind = ?2 AND i.missing_since IS NULL \
+             ORDER BY i.added_at, i.rowid",
+        )
+        .db()?;
+    stmt.query_map(params![tmdb_id.to_string(), item_kind], |r| get_id(r, 0))
+        .db()?
+        .collect::<std::result::Result<_, _>>()
+        .db()
 }
 
 pub fn series_seasons(

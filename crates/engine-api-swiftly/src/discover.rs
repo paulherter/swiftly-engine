@@ -521,6 +521,7 @@ pub(crate) async fn home_fields(
     proxy: Proxy,
     music: MusicSide,
     de: bool,
+    with_rows: bool,
 ) -> (Option<w::DiscoverHome>, Option<w::RequestsHome>) {
     let Some(Extension(svc)) = svc else {
         return (None, None);
@@ -557,8 +558,12 @@ pub(crate) async fn home_fields(
             true,
             pending,
             all,
-            s.discover_home_on()?,
-            s.enabled_sliders(&who)?,
+            with_rows && s.discover_home_on()?,
+            if with_rows {
+                s.enabled_sliders(&who)?
+            } else {
+                Vec::new()
+            },
         ))
     })
     .await
@@ -579,7 +584,8 @@ pub(crate) async fn home_fields(
     }
     let mut rows: Vec<w::DiscoverRow> = sliders.iter().map(|s| row_head(s, de)).collect();
     // The home never waits on TMDB: the first rows are asked at once, and each task goes on
-    // (and fills the cache) even when the home has stopped waiting after 2 seconds.
+    // (and fills the cache) even when the home has stopped waiting after 300 ms: what is kept
+    // answers well within that, anything else is there for the next home.
     let tasks: Vec<_> = sliders
         .iter()
         .take(3)
@@ -596,7 +602,7 @@ pub(crate) async fn home_fields(
             ))
         })
         .collect();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
     for (i, t) in tasks.into_iter().enumerate() {
         if let Ok(Ok(Ok(items))) = tokio::time::timeout_at(deadline, t).await
             && !items.is_empty()

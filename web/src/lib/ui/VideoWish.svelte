@@ -72,6 +72,11 @@
         look: async () => put(await v1.requests(!(view.kind === 'ready' && view.data.manage))),
         needs: () => (all().some(onItsWay) ? 'news' : 'off'),
         told: (r) => put([r]),
+        gone: (id) => {
+          if (view.kind !== 'ready') return;
+          const rest = (l: RequestRow[]) => l.filter((r) => r.id !== id);
+          view = { kind: 'ready', data: { ...view.data, waiting: rest(view.data.waiting), latest: rest(view.data.latest) } };
+        },
         tells: () => all().every((r) => isTold(r.id))
       })
     ).stop;
@@ -108,7 +113,7 @@
   }
 </script>
 
-{#if asking}<RequestSheet card={asking} done={() => void tick().then(() => (toast(t('Angefragt')), load()))} close={() => (asking = null)} />{/if}
+{#if asking}<RequestSheet card={asking} done={() => void tick().then(() => (toast(t('Angefragt')), load()))} late={() => void load()} close={() => (asking = null)} />{/if}
 
 {#if view.kind === 'ready'}
   {@const d = view.data}

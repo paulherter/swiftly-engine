@@ -31,7 +31,8 @@ engine-db = { path = "../engine-db", features = ["testing"] }
 engine-ffmpeg = { path = "../engine-ffmpeg" }
 http-body-util.workspace = true
 tower.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

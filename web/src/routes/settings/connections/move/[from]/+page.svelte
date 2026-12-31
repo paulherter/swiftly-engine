@@ -13,7 +13,7 @@
   import MoveReport from '#lib/import/MoveReport.svelte';
   import NewNames from '#lib/import/NewNames.svelte';
   import { cleanUrl, isOpen } from '#lib/import/seerr';
-  import { num, oldLibraryLine } from '#lib/import/words';
+  import { num, oldLibraryLine, stepLine } from '#lib/import/words';
   import { ask } from '#lib/parts/ask';
   import Btn from '#lib/parts/Btn.svelte';
   import Cell from '#lib/parts/Cell.svelte';
@@ -117,7 +117,7 @@
   <Cells title={t('Alter Server')}>
     <Cell n="link" title={t('Adresse')} sub={m.url && isOpen(m.url) ? t('Unverschlüsselt') : undefined} value={m.url ? m.url.replace(/^https?:\/\//, '') : t('Eintragen')} verb={m.url ? t('Ändern') : t('Eintragen')} end="go" disabled={wait} onclick={() => (sheet = 'server')} />
     <Cell n="key" title={secret} sub={from === 'jellyfin' && !has ? t('Den legst du in Jellyfin an: Dashboard, API-Schlüssel.') : undefined} value={has ? HIDE : t('Eintragen')} verb={has ? t('Ändern') : t('Eintragen')} end="go" disabled={wait} onclick={() => (sheet = 'server')} />
-    <Cell n="mag" title={wait ? t('Wird gesucht …') : t('Suchen')} sub={m.why || undefined} badSub value={m.file ? '' : m.bad} badValue disabled={wait || !m.url || !has} onclick={() => ((m.file = ''), void m.search())} />
+    <Cell n="mag" title={wait ? t('Wird gesucht …') : t('Suchen')} sub={m.why || undefined} badSub value={wait ? stepLine(m.at) : m.file ? '' : m.bad} badValue={!wait} disabled={wait || !m.url || !has} onclick={() => ((m.file = ''), void m.search())} />
   </Cells>
   {#if from === 'jellyfin'}
     <Cells title={t('Kopie der Datenbank')}>
@@ -150,7 +150,7 @@
   </State>
 {:else}
   <Cells>
-    <Cell n="sync" title={t('Wird übernommen …')} sub={m.phase === 'scan' ? t('Die Mediatheken werden eingelesen') : undefined}>{#snippet tail()}<i class="s-spin small"></i>{/snippet}</Cell>
+    <Cell n="sync" title={t('Wird übernommen …')} sub={m.phase === 'scan' ? t('Die Mediatheken werden eingelesen') : undefined} value={stepLine(m.at)}>{#snippet tail()}<i class="s-spin small"></i>{/snippet}</Cell>
     {#if m.asksKey}<Cell n="key" title={secret} value={t('Eintragen')} verb={t('Eintragen')} end="go" onclick={() => (sheet = 'key')} />{/if}
   </Cells>
   <!-- The server ends what it was given; only the wait for its libraries can be left. -->

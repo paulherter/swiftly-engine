@@ -14,6 +14,8 @@ const CREW_MAX: usize = 50;
 /// People named in the answer to a search.
 const PEOPLE_MAX: usize = 5;
 const LIST_MAX: usize = 40;
+/// Episodes of one season; more is no season anybody asks for.
+const EPISODES_MAX: usize = 1000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +68,55 @@ pub struct PersonPage {
 pub struct CollectionPage {
     pub collection: CollectionInfo,
     pub parts: Vec<Marked>,
+}
+
+/// One episode of the catalogue, whether the library has it or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonEpisode {
+    pub number: u32,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overview: Option<String>,
+    /// `YYYY-MM-DD`; in the future for an episode that is not out yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_minutes: Option<u32>,
+    /// Path of the picture for `GET /discover/poster?size=still`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still: Option<String>,
+}
+
+/// The episodes of a TMDB season in their order; one without a number is left out.
+fn episodes_of(v: &Value) -> Vec<SeasonEpisode> {
+    let number = |e: &Value, k: &str| {
+        e.get(k)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+    };
+    let mut l: Vec<SeasonEpisode> = v
+        .get("episodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            Some(SeasonEpisode {
+                number: number(e, "episode_number")?,
+                title: text(e, "name").unwrap_or_default(),
+                overview: text(e, "overview"),
+                air_date: text(e, "air_date").and_then(|d| engine_domain::requests::iso_date(&d)),
+                runtime_minutes: number(e, "runtime"),
+                still: image(e, "still_path"),
+            })
+        })
+        .take(EPISODES_MAX)
+        .collect();
+    l.sort_by_key(|e| e.number);
+    l.dedup_by_key(|e| e.number);
+    l
 }
 
 fn text(v: &Value, k: &str) -> Option<String> {
@@ -309,6 +360,15 @@ impl Requests {
         Ok(CollectionPage { collection, parts })
     }
 
+    /// `GET /discover/tv/{id}/season/{season}`: the episodes of one season, here or not.
+    pub async fn season(&self, a: &Actor, id: i64, season: u32) -> Result<Vec<SeasonEpisode>> {
+        let id = positive(id)?;
+        let v = self
+            .browse_raw(a, &format!("tv/{id}/season/{season}"), &[])
+            .await?;
+        Ok(episodes_of(&v))
+    }
+
     /// `GET /discover/{kind}/{id}/similar|recommended`: `recommended` is TMDB's `recommendations`.
     pub async fn related(
         &self,
@@ -334,6 +394,39 @@ impl Requests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_episodes_of_a_season_say_only_what_is_known() {
+        let v = json!({"episodes": [
+            {"episode_number": 2, "name": " Zwei ", "overview": "", "air_date": "", "runtime": null, "still_path": "/../x.jpg"},
+            {"episode_number": 1, "name": "Eins", "overview": "Los.", "air_date": "2026-01-02", "runtime": 45, "still_path": "/s.jpg"},
+            {"episode_number": 2, "name": "Zwei again"},
+            {"name": "no number"}
+        ]});
+        let l = episodes_of(&v);
+        assert_eq!(
+            l,
+            [
+                SeasonEpisode {
+                    number: 1,
+                    title: "Eins".into(),
+                    overview: Some("Los.".into()),
+                    air_date: Some("2026-01-02".into()),
+                    runtime_minutes: Some(45),
+                    still: Some("/s.jpg".into()),
+                },
+                SeasonEpisode {
+                    number: 2,
+                    title: "Zwei".into(),
+                    overview: None,
+                    air_date: None,
+                    runtime_minutes: None,
+                    still: None,
+                }
+            ]
+        );
+        assert!(episodes_of(&json!({})).is_empty());
+    }
 
     #[test]
     fn a_name_fits_by_whole_words_and_only_the_last_may_be_unfinished() {

@@ -104,6 +104,7 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | loading, empty, error or offline of a page | [States of a page](#states-of-a-page) | `StateView.svelte` |
 | loading and error in the settings | [States of a settings page](#states-of-a-settings-page) | `Wait.svelte` |
 | nothing here yet; an error with a way on | [Empty or failed](#empty-or-failed) | `State.svelte` |
+| an error with a page that helps | [Number of an error](#number-of-an-error) | `ErrorCode.svelte` |
 | say that something was done; say that it did not work | [Short message](#short-message) | `toast.ts` |
 | the server restarts | [Restart](#restart) | `Restart.svelte` |
 | the music area without music | [No music yet](#no-music-yet) | `MusicEmpty.svelte` |
@@ -124,7 +125,8 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | You need | Use | Web |
 | --- | --- | --- |
 | the page of a film, series, collection, playlist or person | [Title page](#title-page) | `TitlePage.svelte` |
-| the seasons and episodes of a series | [Episodes](#episodes) | `Episodes.svelte` |
+| the seasons and episodes of a series | [Episodes](#episodes) | `SeriesTabs.svelte` |
+| the buttons to ask for a film, a series or one season, and to decide on a request | [Asking for a title](#asking-for-a-title) | `Asking.svelte` |
 | the page of an album, artist or playlist | [Music page with a head](#music-page-with-a-head) | `Page.svelte` |
 | every album or artist | [All albums or artists](#all-albums-or-artists) | `MusicList.svelte` |
 
@@ -198,7 +200,7 @@ A group of settings rows under a small heading.
 `foot` is a line below the group. It is for a fact the person has to know, never to explain a row.
 
 - **Web:** `Cells` in [Cells.svelte](web/src/lib/parts/Cells.svelte)
-  - Takes: `Cells(title, foot, children)`
+  - Takes: `Cells(title, foot, number, children)`
   - Used: `<Cells>` in [MoveReport.svelte](web/src/lib/import/MoveReport.svelte), `MoveReport`
 
 ### Settings row
@@ -332,7 +334,7 @@ A picture from the server. It fades in once; without one it is a quiet surface w
 Never an `<img>` of your own: the component asks for the right size.
 
 - **Web:** `Art` in [Art.svelte](web/src/lib/ui/Art.svelte)
-  - Takes: `Art(id, kind, width, rev, label = '', symbol, alt = '', eager = false, priority = false, fallback, color, has = true)`
+  - Takes: `Art(id, kind, width, of, label = '', symbol, alt = '', eager = false, priority = false, fallback, color, has = true)`
   - Used: `<Art id={c.id} kind="primary" width={120} />` in [+page.svelte](web/src/routes/settings/libraries/collections/+page.svelte), `+page`
 
 ### Collection or playlist tile
@@ -454,7 +456,7 @@ The tabs over a line; the mark glides. `arrow` lets the first tab open a menu.
 
 - **Web:** `Tabs` in [Tabs.svelte](web/src/lib/parts/Tabs.svelte)
   - Takes: `Tabs(list, value, change, arrow, label)`
-  - Used: `<Tabs list={tabs} value={shown ?? 'seasons'} change={(v) => (tab = v)} label={c.title} />` in [+page.svelte](web/src/routes/requests/[kind]/[id]/+page.svelte), `+page`
+  - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### Bell
 
@@ -569,8 +571,16 @@ A settings page while its data is on the way, when it did not come, and when it 
 A page or a list with nothing to show: icon, title, one line, the ways on.
 
 - **Web:** `State` in [State.svelte](web/src/lib/parts/State.svelte)
-  - Takes: `State(n, title, text, ways, alert = false)`
+  - Takes: `State(n, title, text, number, ways, alert = false)`
   - Used: `<State n="film" title={t('Noch keine Folgen')} />` in [+page.svelte](web/src/routes/item/[id]/+page.svelte), `+page`
+
+### Number of an error
+
+The number under the text of an error, small; it leads to the page with the cause and what helps.
+
+- **Web:** `ErrorCode` in [ErrorCode.svelte](web/src/lib/parts/ErrorCode.svelte)
+  - Takes: `ErrorCode(number)`
+  - Used: `<ErrorCode number={msg?.number} />` in [MusicLidarr.svelte](web/src/routes/settings/music/MusicLidarr.svelte), `MusicLidarr`
 
 ### Short message
 
@@ -654,11 +664,19 @@ The page of one thing with a name: the picture runs out softly at the top, the p
 
 ### Episodes
 
-The seasons of a series and the episodes of the chosen one.
+The seasons of a series, on the server or not, and the episodes of the chosen one.
 
-- **Web:** `Episodes` in [Episodes.svelte](web/src/lib/title/Episodes.svelte)
-  - Takes: `Episodes(items, chosen, pick, menu)`
-  - Used: `<Episodes items={all} chosen={selecting ? picked : null} pick={togglePick} menu={episodeMenu} />` in [+page.svelte](web/src/routes/item/[id]/+page.svelte), `+page`
+- **Web:** `SeriesTabs` in [SeriesTabs.svelte](web/src/lib/title/SeriesTabs.svelte); also `Episodes` ([Episodes.svelte](web/src/lib/title/Episodes.svelte)), `SeasonAway` ([SeasonAway.svelte](web/src/lib/title/SeasonAway.svelte))
+  - Takes: `SeriesTabs(label, season, seasons, cast, castLoading = false, tab, change, eps, similar, extras)`
+  - Used: `<SeriesTabs label={c.title} season={season ? seasonName(season.number) : ''} seasons={list.length >` in [+page.svelte](web/src/routes/requests/[kind]/[id]/+page.svelte), `+page`
+
+### Asking for a title
+
+What a person may do about a title or a season that is not here: ask, or see where the request stands and decide on it.
+
+- **Web:** `Asking` in [Asking.svelte](web/src/lib/title/Asking.svelte); also `AskedBy` ([AskedBy.svelte](web/src/lib/title/AskedBy.svelte))
+  - Takes: `Asking(d, rights, request: r, itemId = '', season, from, put, reload)`
+  - Used: `<Asking {d} {rights} request={r} {itemId} from={season?.number} {put} reload={() => load()} />` in [+page.svelte](web/src/routes/requests/[kind]/[id]/+page.svelte), `+page`
 
 ### Music page with a head
 
@@ -667,8 +685,8 @@ The frame of every music page with a head: cover, name, facts, the actions, the 
 `Page` holds the states, `Detail` draws the head.
 
 - **Web:** `Page` in [Page.svelte](web/src/lib/ui/music/Page.svelte); also `Detail` ([Detail.svelte](web/src/lib/ui/music/Detail.svelte)), `About` ([About.svelte](web/src/lib/ui/music/About.svelte))
-  - Takes: `Page(view, retry, round = false, ready)`
-  - Used: `<Page {view} retry={load}>` in [+page.svelte](web/src/routes/music/album/[id]/+page.svelte), `+page`
+  - Takes: `Page(view, of = '', retry, round = false, ready)`
+  - Used: `<Page {view} retry={load}>` in [+page.svelte](web/src/routes/music/requests/album/[id]/+page.svelte), `+page`
 
 ### All albums or artists
 
@@ -760,7 +778,7 @@ New code uses `Sign`. `Icon` is on older pages.
 
 - **Web:** `Sign` in [Sign.svelte](web/src/lib/parts/Sign.svelte); also `Icon` ([Icon.svelte](web/src/lib/ui/Icon.svelte))
   - Takes: `Sign(n, s, ten = false, class: cls = '')`
-  - Used: `<Sign {n} />` in [+page.svelte](web/src/routes/requests/[kind]/[id]/+page.svelte), `+page`
+  - Used: `<Sign n="tv" />` in [+page.svelte](web/src/routes/connect/+page.svelte), `+page`
 
 ### Light behind a page
 
@@ -769,7 +787,7 @@ The soft light behind the top of a main page, in the color of its first picture.
 Place `Glow`. `Ground` stands in the root layout and draws it.
 
 - **Web:** `Glow` in [Glow.svelte](web/src/lib/ui/Glow.svelte); also `Ground` ([Ground.svelte](web/src/lib/ui/Ground.svelte))
-  - Takes: `Glow(id = '', kind = 'primary', rev, hue)`
+  - Takes: `Glow(id = '', kind = 'primary', of, hue)`
   - Used: `<Glow />` in [+page.svelte](web/src/routes/+page.svelte), `+page`
 
 ## Internal, do not use directly
@@ -777,6 +795,7 @@ Place `Glow`. `Ground` stands in the root layout and draws it.
 These belong to one page or one job. Do not build a second one, and do not use them elsewhere.
 
 - Web: `HomeWish.svelte`, `VideoWish.svelte`, `MusicWish.svelte`, `MusicFind.svelte`, `PhotoViewer.svelte`, `EpisodeBatch.svelte`, `CastEditor.svelte`. A part of one page.
+- Web: `NoticePic.svelte`. A part of the bell.
 - Web: `AddToPlaylist.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `InviteSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
 - Web: `ChannelsMenu.svelte`, `EpisodesMenu.svelte`, `LookMenu.svelte`, `SettingsMenu.svelte`, `TracksMenu.svelte`. A menu of the video player.
 - Web: `PageHead.svelte`. The head of the older settings pages. New ones have none: the frame shows the title.

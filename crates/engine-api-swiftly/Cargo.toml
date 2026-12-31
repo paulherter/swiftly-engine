@@ -25,6 +25,7 @@ engine-scrobble = { path = "../engine-scrobble" }
 swiftly-naming = { path = "../swiftly-naming" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 engine-subtitles = { path = "../engine-subtitles" }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 engine-api-jellyfin.workspace = true
 engine-api-seerr = { path = "../engine-api-seerr" }
 swiftly-proto.workspace = true

@@ -1,12 +1,13 @@
 import { v1 } from '../api/client';
 import { call } from '../api/core';
-import { meApi } from '../api/me';
+import { meApi, type MySettings } from '../api/me';
 import type { Home, RequestRow } from '../api/types';
 import { attention, arrivals, closing, landing, underWay, type WishBlock } from '../home-wish';
 import { t } from '../i18n';
 import { toast } from '../parts/toast';
 import { issueRights } from './issues.svelte';
 import { follow, isTold, newer } from './request-live';
+import { requestsFlag } from './requests.svelte';
 import { session } from './session.svelte';
 
 /** So long the start page waits for the requests. What comes later shows the next time: nothing pushes the rows down. */
@@ -28,9 +29,21 @@ class HomeWish {
   /** Where the line of a manager leads: to the requests, or to the problems when only those wait. */
   leads = $derived(this.#block && !this.#block.waiting ? ('issues' as const) : ('requests' as const));
 
+  /** Asks beside the start page instead of after it. Whether the answers are wanted, `load` hears from that page. */
+  ahead(): void {
+    this.#early = undefined;
+    if (requestsFlag.off) return;
+    this.#early = { rows: v1.requests(true), mine: meApi.settings(), problems: this.#problems() };
+    // Nobody may be waiting for them in the end.
+    for (const p of Object.values(this.#early)) p.catch(() => {});
+  }
+  #early: { rows: Promise<RequestRow[]>; mine: Promise<MySettings>; problems: Promise<number> } | undefined;
+
   /** Asks along with the start page, whose answer says whether there are requests at all. */
   async load(asked: Home['requests']): Promise<void> {
     const who = session.user?.id ?? '';
+    const early = this.#early;
+    this.#early = undefined;
     if (!asked?.canRequest && asked?.pendingAll === undefined) {
       this.#block = this.#late = null;
       return;
@@ -43,9 +56,9 @@ class HomeWish {
     let over = false;
     const was = this.#block;
     const run = Promise.all([
-      v1.requests(true).catch(() => was?.rows ?? []),
-      this.#seen().catch(() => null),
-      this.#problems().catch(() => was?.problems ?? 0)
+      (early?.rows ?? v1.requests(true)).catch(() => was?.rows ?? []),
+      this.#seen(early?.mine).catch(() => null),
+      (early?.problems ?? this.#problems()).catch(() => was?.problems ?? 0)
     ]).then(([rows, seen, problems]) => {
       // Without the list of closed ones no card shows: one that was closed must not come back.
       const known = seen ?? was;
@@ -59,8 +72,8 @@ class HomeWish {
     this.#live?.changed();
   }
   /** What this person closed, and since when arrivals are news to them: the first look sets it. */
-  async #seen(): Promise<Pick<WishBlock, 'closed' | 'since'>> {
-    let s = await meApi.settings();
+  async #seen(mine = meApi.settings()): Promise<Pick<WishBlock, 'closed' | 'since'>> {
+    let s = await mine;
     if (!s.arrivalsSince) s = await meApi.saveSettings({ arrivalsSince: true });
     return { closed: s.arrivalsClosed ?? [], since: s.arrivalsSince ?? Date.now() };
   }
@@ -79,13 +92,19 @@ class HomeWish {
     const rows = () => this.#block?.rows ?? [];
     const live = follow({
       look: async () => {
-        this.#take(await v1.requests(true));
+        const l = await v1.requests(true);
+        // The whole list: what was taken back elsewhere goes.
+        if (this.#block) this.#set({ ...this.#block, rows: l.map((r) => newer(this.#block?.rows.find((x) => x.id === r.id), r)) });
         await this.#count();
       },
       needs: () => (rows().some((r) => landing(r, Date.now())) ? 'soon' : rows().some((r) => underWay([r], Date.now()).length) ? 'news' : 'off'),
       told: (r) => {
         if (r.userId === this.#who) this.#take([r]);
         if (r.state !== 'processing') void this.#count().catch(() => {});
+      },
+      gone: (id) => {
+        if (this.#block && rows().some((r) => r.id === id)) this.#set({ ...this.#block, rows: rows().filter((r) => r.id !== id) });
+        void this.#count().catch(() => {});
       },
       tells: () => rows().every((r) => isTold(r.id))
     });

@@ -214,7 +214,7 @@
       {#each found as c (c.id)}
         {@const sub = [c.year, c.kind && releaseLabel(c.kind), isNow(c) && t('Jetzt')].filter(Boolean).join(' · ')}
         <button type="button" class="s-srow" title={c.overview} aria-busy={busy === c.id} disabled={busy !== '' && busy !== c.id} onclick={() => run(c.id, () => v1.identifyApply(own.id, c.id), t('Neu zugeordnet'))}>
-          <span class="mini pic s-c">{#if isNow(c)}<Art id={own.id} kind="primary" width={96} rev={own.rev} has={hasPicture(own.images, 'primary')} />{/if}</span>
+          <span class="mini pic s-c">{#if isNow(c)}<Art id={own.id} kind="primary" width={96} of={own} has={hasPicture(own.images, 'primary')} />{/if}</span>
           <span class="tx"><b>{c.title}</b>{#if sub}<small>{sub}</small>{/if}</span>
         </button>
       {:else}
@@ -265,7 +265,7 @@
       {#if has[kind]}
         {#key kind + item.rev}
           <button type="button" class="pic s-c s-press" aria-label={t('Jetziges Bild')} aria-haspopup="menu" aria-busy={busy === 'remove'} disabled={busy !== ''} onclick={(e) => openMenu(e.currentTarget, { title: names[kind](), rows: [{ n: 'trash', label: t('Bild entfernen'), warn: true, pick: () => void remove() }] })}>
-            <Art id={own.id} {kind} width={320} rev={item.rev} eager /><span class="s-badge s-c"><Sign n="tick" /></span>
+            <Art id={own.id} {kind} width={320} of={item} eager /><span class="s-badge s-c"><Sign n="tick" /></span>
           </button>
         {/key}
       {/if}

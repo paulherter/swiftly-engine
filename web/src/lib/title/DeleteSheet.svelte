@@ -7,7 +7,7 @@
   import Row from '../parts/Row.svelte';
   import Sheet from '../parts/Sheet.svelte';
   import Sign from '../parts/Sign.svelte';
-  import { allFacts, brokeOff, bySeason, deleteWord, filesOf, filesText, flipSeason, foldersOf, kindsText, lastWord, leftFiles, leftOver, leftText, missingText, partFacts, partName, report, scaleOf, sentence, sharedText, staying, stayText, tickOf, unlisted, versionName, versionsText, whysOf } from './delete-rules';
+  import { allFacts, brokeOff, bySeason, deleteWord, filesOf, filesText, flipSeason, foldersOf, kindsText, lastWord, leftFiles, leftOver, leftText, missingText, onlyTicked, partFacts, partName, report, scaleOf, sentence, sharedText, staying, stayText, tickOf, unlisted, versionName, versionsText, whysOf } from './delete-rules';
   import type { Removal } from './removal.svelte';
 
   // Deletes a film or parts of a series with their files. One version of a film is a short question, everything else a list to tick.
@@ -23,7 +23,7 @@
   const question = $derived(film && data?.parts.length === 1 && chosen.length === 1);
   const amount = $derived(data ? scaleOf(data) : () => '');
   const problem = $derived(view.kind === 'choose' ? view.problem : '');
-  const word = $derived(data ? (removal.busy ? t('Wird gelöscht …') : removal.repeat ? t('Erneut versuchen') : deleteWord(data, removal.picked)) : '');
+  const word = $derived(data ? (removal.busy && !onlyTicked(chosen) ? t('Wird gelöscht …') : removal.repeat ? t('Erneut versuchen') : deleteWord(data, removal.picked)) : '');
   const off = $derived(removal.busy || !removal.picked.length || removal.missing.length > 0);
   /** What the button itself confirms, in one line, and what needs a tick of its own. */
   const sure = $derived(filesOf(chosen).filter((f) => !f.needsTick));
@@ -203,9 +203,9 @@
     {@render rest(beside)}
   {:else if data}
     {#if question && sure.length}
-      {@render going(partFacts([{ ...data.parts[0], files: 0, requests: 0, watched: false }], amount))}
+      {@render going(partFacts([{ ...data.parts[0], files: 0, requests: 0, watched: false, searching: false }], amount))}
     {:else if question}
-      <p class="s-say">{[data.parts[0].files > 0 && filesText(data.parts[0].files), partFacts([{ ...data.parts[0], files: 0, requests: data.parts[0].files ? 0 : data.parts[0].requests, watched: !!data.parts[0].watched && !data.parts[0].files }], amount)].filter(Boolean).join(' · ')}</p>
+      <p class="s-say">{[data.parts[0].files > 0 && filesText(data.parts[0].files), partFacts([{ ...data.parts[0], files: 0, requests: data.parts[0].files ? 0 : data.parts[0].requests, watched: !!data.parts[0].watched && !data.parts[0].files, searching: !!data.parts[0].searching && !data.parts[0].files }], amount)].filter(Boolean).join(' · ')}</p>
     {:else}
       <div class="list" role="group" aria-label={film ? t('Fassungen') : t('Staffeln')}>
         {#if film}
@@ -241,11 +241,11 @@
     {@render asking()}
     <div class="last" bind:this={last} class:still={open.has('rest')}>
       {@render rest(stays)}
-      <p class="s-say s-small foot">{lastWord(chosen, data?.parts ?? [])}</p>
+      {#if lastWord(chosen, data?.parts ?? [])}<p class="s-say s-small foot">{lastWord(chosen, data?.parts ?? [])}</p>{/if}
       {#if removal.missing.length && !removal.busy}<button type="button" class="s-say s-small todo" onclick={toMissing}>{missingText(removal.missing.length)}</button>{/if}
     </div>
     {#if problem}<p class="s-say bad" role="alert">{problem}</p>{/if}
-    {#if removal.busy}<p class="s-say" role="status">{t('Wird gelöscht. Du kannst das Fenster schließen, es läuft weiter.')}</p>{/if}
+    {#if removal.busy && !onlyTicked(chosen)}<p class="s-say" role="status">{t('Wird gelöscht. Du kannst das Fenster schließen, es läuft weiter.')}</p>{/if}
   {/if}
 
   {#snippet end()}

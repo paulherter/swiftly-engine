@@ -17,6 +17,7 @@ engine-media = { path = "../engine-media" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+fast_image_resize = { version = "5.5", features = ["image"] }
 webp = { version = "0.3", optional = true, default-features = false }
 blurhash = "0.2"
 

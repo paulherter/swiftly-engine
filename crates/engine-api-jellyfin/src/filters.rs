@@ -229,6 +229,7 @@ pub(crate) fn folds(iq: &ItemQuery, q: &Q) -> bool {
         )
     };
     iq.ids.is_empty()
+        && iq.filter.among.is_none()
         && !iq.sort.iter().any(single_sort)
         && !SINGLE
             .iter()

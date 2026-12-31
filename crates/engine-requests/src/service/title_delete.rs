@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 use super::file_delete::{Place as Spot, name, order, orders, tail};
 use super::{Actor, Requests};
-use crate::arr::{ArrApi, ArrError, AtWork, DownloadRow, Holding};
+use crate::arr::{ArrApi, ArrError, AtWork, DownloadRow, Holding, Search};
 pub use disk::FileKind;
 use disk::OnDisk;
 pub(super) use disk::{alike, seasons_in};
@@ -65,7 +65,7 @@ const ORDERED_KEY: &str = "requests.ordered";
 type Ordered = BTreeMap<PathBuf, (i64, Spot)>;
 /// So long this is kept; the scan has seen the folder by then.
 const ORDERED_FOR_MS: i64 = 7 * 24 * 3_600_000;
-const NOT_COMING: &str = "Dieser Titel wird nicht mehr geladen. Frag ihn neu an.";
+const NOT_COMING: &str = engine_domain::requests::REMOVED_HERE;
 
 /// Why nothing was done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,8 +263,10 @@ pub struct PartView {
     /// Which ones: a request over several seasons stands at each of them.
     #[serde(rename = "requestIds")]
     pub request_ids: Vec<String>,
-    /// The service still looks for it, or for a better file.
+    /// It is ticked at the service: that takes what comes along, for it or a better file of it.
     pub watched: bool,
+    /// The service searches for it right now.
+    pub searching: bool,
     pub possible: bool,
     #[serde(flatten)]
     pub why: Why,
@@ -501,7 +503,16 @@ impl Requests {
                 let mut services = s.c.arr.list()?;
                 services.retain(|x| x.kind.request_kind() == kind);
                 let mut asked = Vec::new();
+                // Without a file that went, an "available" of this moment may be ahead of the scan.
+                let went = rows.values().any(|r| !r.live && !r.extra);
                 for r in s.asked_for(&mine)? {
+                    // What came and is gone again stays in the list of requests, but nobody waits for it.
+                    let r = if went {
+                        s.without_gone(r)?
+                    } else {
+                        s.still_active(r)?
+                    };
+                    let Some(r) = r else { continue };
                     if r.state != RequestState::Declined {
                         asked.push(Asked {
                             id: r.id,
@@ -791,7 +802,8 @@ impl Requests {
             Err(s) => view.why = Some(&s).into(),
             Ok((facts, case)) => {
                 view.fingerprint = fingerprint(&facts, &case);
-                view.parts = parts_view(&facts, &case);
+                let searches = self.searches(&facts, &case).await;
+                view.parts = parts_view(&facts, &case, &searches);
                 view.possible = view.parts.iter().any(|p| p.possible);
                 if !view.possible {
                     view.why = match case.parts.first() {
@@ -802,6 +814,25 @@ impl Requests {
             }
         }
         Ok(view)
+    }
+
+    /// What the services search for right now, by service. No answer: nothing is said about it.
+    async fn searches(&self, f: &Facts, case: &Case) -> BTreeMap<usize, Vec<Search>> {
+        let asked = f.services.iter().enumerate().filter_map(|(at, s)| {
+            let looked = |p: &judge::Part| p.watched && p.place == Place::Service(at);
+            let e = s.entry.as_ref()?;
+            case.parts.iter().any(looked).then_some(async move {
+                let ask = async {
+                    let key = self.key_of(&s.svc).map_err(|_| ArrError::Unauthorized)?;
+                    self.client(&s.svc, &key)?.searches(e.number).await
+                };
+                let l = tokio::time::timeout(SOON, ask).await.ok()?.ok()?;
+                Some((at, l))
+            })
+        });
+        // All at once: the slowest one is what the window waits for.
+        let l = futures_util::future::join_all(asked).await;
+        l.into_iter().flatten().collect()
     }
 
     /// Deletes the chosen parts, if everything still is as the preview said. `files`: the ids of everything in the lists of these parts;
@@ -1646,7 +1677,8 @@ impl Requests {
         let all = if had == 0 {
             r.kind == RequestKind::Movie || whole
         } else {
-            r.seasons.is_empty()
+            // Neither does it stay for seasons that went before.
+            r.seasons.is_empty() || self.still_active(r.clone())?.is_none()
         };
         if all {
             match self.c.repo.delete(id) {
@@ -2168,7 +2200,7 @@ fn fingerprint(f: &Facts, case: &Case) -> String {
     format!("{}.{}", half(h), half(l))
 }
 
-fn parts_view(f: &Facts, case: &Case) -> Vec<PartView> {
+fn parts_view(f: &Facts, case: &Case, searches: &BTreeMap<usize, Vec<Search>>) -> Vec<PartView> {
     case.parts
         .iter()
         .map(|p| {
@@ -2205,6 +2237,13 @@ fn parts_view(f: &Facts, case: &Case) -> Vec<PartView> {
             let told = p.why.as_ref().is_none_or(|s| s.code != Code::Hidden);
             let loading = loading.filter(move |_| told);
             let service = at.and_then(|i| f.services.get(i));
+            let episodes = service.and_then(|s| s.entry.as_ref()?.holding.episodes.as_ref());
+            let episodes = episodes.into_iter().flatten();
+            let of_season: Vec<i64> = episodes
+                .filter(|e| p.season.is_some() && e.season == p.season)
+                .filter_map(|e| e.id)
+                .collect();
+            let mut runs = at.and_then(|i| searches.get(&i)).into_iter().flatten();
             // Requests alone, or files that are gone already: the engine clears that up itself.
             let way = match (service, &p.why) {
                 (Some(s), _) => Some(s.svc.kind.as_str()),
@@ -2233,6 +2272,7 @@ fn parts_view(f: &Facts, case: &Case) -> Vec<PartView> {
                 requests: p.requests.len(),
                 request_ids: p.requests.iter().map(ToString::to_string).collect(),
                 watched: p.watched,
+                searching: p.watched && runs.any(|s| s.is_for(p.season, &of_season)),
                 possible: p.why.is_none(),
                 why: p.why.as_ref().into(),
                 list: p.list.clone(),

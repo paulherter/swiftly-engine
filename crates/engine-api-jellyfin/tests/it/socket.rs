@@ -80,6 +80,33 @@ async fn foreign_origin_is_accepted_and_keepalive_works() {
     assert_eq!(next_json(&mut ws).await["MessageType"], "KeepAlive");
 }
 
+/// The browser sends its session cookie by itself, for whatever page asks; only a key the client puts in the address opens
+/// the socket. (Own origin or foreign: the web UI uses the v1 `/events`.)
+#[tokio::test]
+async fn the_session_cookie_alone_opens_no_socket() {
+    let w = common::world();
+    let token = w.login("alice").await;
+    let addr = serve(&w).await;
+    let with_cookie = |query: &str| {
+        let mut r = req(addr, query, Some("https://evil.example"))
+            .into_client_request()
+            .unwrap();
+        let cookie = format!("swiftly_session={token}");
+        r.headers_mut().insert("cookie", cookie.parse().unwrap());
+        r
+    };
+    let refused = tokio_tungstenite::connect_async(with_cookie("")).await;
+    match refused {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 401),
+        other => panic!("the cookie opened the socket: {other:?}"),
+    }
+    let key = format!("?api_key={token}&deviceId=dev-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(with_cookie(&key))
+        .await
+        .expect("the key opens it as before");
+    assert_eq!(next_json(&mut ws).await["MessageType"], "ForceKeepAlive");
+}
+
 // the 11th socket of a user is refused
 #[tokio::test]
 async fn eleventh_socket_per_user_is_refused() {

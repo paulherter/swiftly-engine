@@ -1,10 +1,19 @@
 // The words of the move from an old server: kinds, what happens to a library, and what somebody may see less or more of.
-import type { AccessLimit, AccessNote, LibrariesReport, OldLibrary } from '../api/import';
+import type { AccessLimit, AccessNote, LibrariesReport, OldLibrary, Progress } from '../api/import';
 import { lang, t } from '../i18n';
 import { isShelf } from '../state/shelves';
 
 export const num = (x: number) => new Intl.NumberFormat(lang).format(x);
-export const kindName = (k: string) => (k === 'movie' ? t('Filme') : k === 'series' ? t('Serien') : k === 'season' ? t('Staffeln') : k === 'episode' ? t('Folgen') : k);
+/** Where the move is, in numbers; empty while there are none. */
+export function stepLine(p: Progress | null): string {
+  if (!p?.total) return '';
+  const at = { n: num(Math.min(p.done + 1, p.total)), total: num(p.total) };
+  if (p.step === 'titles') return t('{n} von {total} Titeln', { ...at, n: num(p.done) });
+  if (p.step === 'collections') return t('Sammlung {n} von {total}', at);
+  if (p.step === 'playlists') return t('Playlist {n} von {total}', at);
+  return t('Person {n} von {total}', at);
+}
+export const kindName = (k: string) => (k === 'movie' ? t('Filme') : k === 'series' ? t('Serien') : k === 'season' ? t('Staffeln') : k === 'episode' ? t('Folgen') : k === 'collection' ? t('Sammlungen') : k === 'playlist' ? t('Wiedergabelisten') : k === 'artist' ? t('Künstler|mehrere') : k);
 /** What somebody would miss, by the old server's name for it. Everything else it names is its own bookkeeping. */
 const missed: Record<string, () => string> = {
   BoxSet: () => t('Sammlungen'), Audio: () => t('Musik'), Book: () => t('Bücher'), AudioBook: () => t('Hörbücher'),

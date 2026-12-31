@@ -11,3 +11,4 @@ mod photos;
 mod pipeline;
 mod playlists;
 mod real_tools;
+mod restore;

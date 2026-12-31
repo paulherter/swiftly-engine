@@ -2,10 +2,10 @@
   import { onDestroy, onMount } from 'svelte';
   import { resolve } from '$app/paths';
   import { v1 } from '#lib/api/client';
+  import { musicHomeSoon } from '#lib/state/music-home';
   import type { AlbumCard, MusicHome, NewReleases } from '#lib/api/music';
   import { t } from '#lib/i18n';
   import { mixName, mixSub } from '#lib/music-radio';
-  import { toast } from '#lib/parts/toast';
   import { features } from '#lib/state/features.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { keepShown, loading, recall, remember, settle, type Load } from '#lib/state/load';
@@ -24,7 +24,7 @@
   let view = $state<Load<MusicHome>>(recall<MusicHome>('music') ?? loading);
   let none = $state(false);
   async function load() {
-    const next = await settle(() => v1.musicHome(), (d) => !d.summary.available || d.summary.albumCount === 0);
+    const next = await settle(musicHomeSoon, (d) => !d.summary.available || d.summary.albumCount === 0);
     none = next.kind === 'empty' && !musicFlag.available;
     view = keepShown(view, next);
     remember('music', view);
@@ -54,13 +54,6 @@
   };
   const first = $derived(view.kind === 'ready' ? nine(view.data).find((a) => a.cover)?.cover : undefined);
   stands(() => (view.kind === 'loading' ? undefined : first ? { kind: 'glow', cover: first } : { kind: 'plain' }));
-  const wish = (r: { mbid: string; title: string; artist?: string }) => {
-    if (!musicFlag.rights?.request) return;
-    v1.musicRequest('album', r.mbid, r.title, r.artist).then(
-      () => void toast(t('Angefragt: {title}', { title: r.title })),
-      () => void toast(t('Das hat nicht geklappt'), 'warn')
-    );
-  };
 </script>
 
 <svelte:head><title>{t('Musik')} · Swiftly</title></svelte:head>
@@ -81,7 +74,7 @@
     {@render albums(t('Zuletzt hinzugefügt'), d.added, `${resolve('/music/albums')}?sort=newest`)}
     {@render albums(t('Oft gehört'), d.frequent)}
     {#if news?.available && news.items.length}
-      <Rail title={news.title || t('Neu erschienen')} shape="cover">{#each news.items as r (r.mbid)}<ReleaseTile release={r} canAsk={musicFlag.rights?.request === true} onask={() => wish(r)} />{/each}</Rail>
+      <Rail title={news.title || t('Neu erschienen')} shape="cover">{#each news.items as r (r.mbid)}<ReleaseTile release={r} />{/each}</Rail>
     {/if}
     {@render albums(t('Mal wieder hören'), d.random)}
     {#if d.genres.length}

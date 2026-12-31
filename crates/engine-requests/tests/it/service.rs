@@ -115,6 +115,9 @@ impl ArrApi for FakeApi {
     fn tags(&self) -> Fut<'_, Vec<Named>> {
         Box::pin(async { Ok(vec![]) })
     }
+    fn title_tags(&self, _: i64) -> Fut<'_, Option<(i64, Vec<i64>)>> {
+        Box::pin(async { Ok(None) })
+    }
     fn language_profiles(&self) -> Fut<'_, Vec<Named>> {
         Box::pin(async {
             Ok(vec![Named {
@@ -1216,6 +1219,52 @@ async fn a_season_that_left_the_library_is_open_again_and_the_others_stay() {
     assert_ne!(new.id, old.id);
     assert_eq!(seasons_of(&new), vec![1]);
     assert_eq!(seasons_of(&r.svc.get(&r.admin, old.id).unwrap()), vec![2]);
+}
+
+/// Season 1 came and went while season 2 is still on its way: 1 is open at once, and 2 can still finish the request.
+#[tokio::test]
+async fn a_season_that_went_while_another_one_loads_holds_nothing_up() {
+    let r = rig();
+    let old = r
+        .svc
+        .create(&r.admin, tv_req(10, &[(1, 1), (2, 1)]))
+        .unwrap();
+    series_with(&r, 10, &[1]);
+    r.svc.evaluate_open().unwrap();
+    empty_library(&r);
+    // The download of season 2 moves on: the request was changed just now.
+    let now = *r.now.lock().unwrap();
+    engine_domain::requests::RequestRepo::set_progress(&r.store, old.id, Some(40), now).unwrap();
+    let d = r.svc.detail(&r.admin, RequestKind::Tv, 10).await.unwrap();
+    let of = |n: u32| d.season_status.iter().find(|s| s.season == n).unwrap();
+    assert_eq!((of(1).asked, of(2).asked), (false, true));
+    // The list keeps what was asked for.
+    assert_eq!(seasons_of(&r.svc.get(&r.admin, old.id).unwrap()), [1, 2]);
+    r.store
+        .db()
+        .write_blocking(|tx| {
+            tx.conn()
+                .execute(
+                    "UPDATE request SET state = 'partially_available', arr_id = 1",
+                    [],
+                )
+                .unwrap();
+            tx.conn()
+                .execute("UPDATE episode SET season_number = 2", [])
+                .unwrap();
+            tx.conn()
+                .execute("UPDATE item SET missing_since = NULL", [])
+                .unwrap();
+            tx.conn()
+                .execute("UPDATE file SET missing_since = NULL", [])
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    picture(&r, 1920, 1080);
+    r.svc.evaluate_open().unwrap();
+    let old = r.svc.get(&r.admin, old.id).unwrap();
+    assert_eq!(old.state, RequestState::Available);
 }
 
 #[test]
@@ -4829,6 +4878,16 @@ impl engine_domain::requests::RequestRepo for SlowRepo {
     }
     fn delete_if_state(&self, id: Id, e: RequestState) -> engine_domain::Result<bool> {
         self.0.delete_if_state(id, e)
+    }
+    fn hand_over(
+        &self,
+        id: Id,
+        user: Id,
+        seasons: &[u32],
+        e: RequestState,
+        now: i64,
+    ) -> engine_domain::Result<bool> {
+        self.0.hand_over(id, user, seasons, e, now)
     }
     fn list(
         &self,

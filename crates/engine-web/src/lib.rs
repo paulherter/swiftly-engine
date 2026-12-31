@@ -3,8 +3,13 @@
 //! `_app/immutable/` never change and are cached for a year; everything else revalidates.
 //! Every answer carries the security headers.
 
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::{Mutex, PoisonError};
+
 use axum::Router;
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use rust_embed::RustEmbed;
@@ -54,8 +59,70 @@ fn secure(mut r: Response) -> Response {
     r
 }
 
-fn file(path: &str) -> Response {
-    let Some(f) = Dist::get(path) else {
+/// Text files of the bundle, packed once on their first request and kept: about a quarter of the size on the line.
+static PACKED: Mutex<Option<HashMap<String, (Bytes, String)>>> = Mutex::new(None);
+
+fn packs(path: &str) -> bool {
+    let end = path.rsplit('.').next().unwrap_or_default();
+    ["js", "css", "html", "svg", "json", "webmanifest"].contains(&end)
+}
+
+/// Whether the client takes gzip (named, and not with `q=0`).
+fn takes_gzip(h: &HeaderMap) -> bool {
+    h.get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|e| {
+            let mut parts = e.split(';').map(str::trim);
+            parts.next().is_some_and(|n| n.eq_ignore_ascii_case("gzip"))
+                && !parts.any(|p| {
+                    p.strip_prefix("q=")
+                        .and_then(|q| q.parse::<f32>().ok())
+                        .is_some_and(|q| q <= 0.0)
+                })
+        })
+}
+
+/// The packed file and its type; `None` when there is no such file.
+fn packed(path: &str) -> Option<(Bytes, String)> {
+    let kept = || PACKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(f) = kept().as_ref().and_then(|m| m.get(path)) {
+        return Some(f.clone());
+    }
+    let f = Dist::get(path)?;
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&f.data).ok()?;
+    let out = (
+        Bytes::from(z.finish().ok()?),
+        f.metadata.mimetype().to_owned(),
+    );
+    // Only files of the bundle get here, so the map can not grow beyond it.
+    kept()
+        .get_or_insert_default()
+        .insert(path.to_owned(), out.clone());
+    Some(out)
+}
+
+fn file(path: &str, asked: &HeaderMap) -> Response {
+    let mut r = whole_or_packed(path, takes_gzip(asked) && packs(path));
+    if packs(path) {
+        r.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    r
+}
+
+fn whole_or_packed(path: &str, gzip: bool) -> Response {
+    let found = if gzip {
+        packed(path)
+    } else {
+        Dist::get(path).map(|f| {
+            let mime = f.metadata.mimetype().to_owned();
+            (Bytes::from(f.data.into_owned()), mime)
+        })
+    };
+    let Some((data, mime)) = found else {
         return secure(StatusCode::NOT_FOUND.into_response());
     };
     let cache = if path.starts_with(IMMUTABLE_PREFIX) {
@@ -63,8 +130,11 @@ fn file(path: &str) -> Response {
     } else {
         "no-cache"
     };
-    let mime = f.metadata.mimetype().to_owned();
-    let mut r = Response::new(axum::body::Body::from(f.data.into_owned()));
+    let mut r = Response::new(axum::body::Body::from(data));
+    if gzip {
+        r.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     if let Ok(v) = HeaderValue::from_str(&mime) {
         r.headers_mut().insert(header::CONTENT_TYPE, v);
     }
@@ -73,18 +143,18 @@ fn file(path: &str) -> Response {
     secure(r)
 }
 
-async fn index() -> Response {
-    file("index.html")
+async fn index(asked: HeaderMap) -> Response {
+    file("index.html", &asked)
 }
 
 // Looks up the embedded web bundle (rust-embed), never the file system.
 // rustfmt would move the allow marker off the signature line.
 #[rustfmt::skip]
-async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response { // lint-security: allow SEC-26
+async fn asset(axum::extract::Path(path): axum::extract::Path<String>, asked: HeaderMap) -> Response { // lint-security: allow SEC-26
     if path.split('/').any(|s| s == ".." || s.is_empty()) {
         return secure(StatusCode::NOT_FOUND.into_response());
     }
-    file(&path)
+    file(&path, &asked)
 }
 
 async fn to_slash() -> Response {
@@ -147,6 +217,38 @@ mod tests {
             assert_secure(&r);
             let body = r.into_body().collect().await.unwrap().to_bytes();
             assert!(String::from_utf8_lossy(&body).contains("<html"));
+        }
+    }
+
+    #[tokio::test]
+    async fn text_goes_out_packed_to_who_takes_it() {
+        use std::io::Read;
+        let ask = |encoding: &'static str| async move {
+            let req = Request::get("/web/index.html").header("accept-encoding", encoding);
+            let r = router()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.headers()[header::VARY], "Accept-Encoding");
+            assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache");
+            assert_secure(&r);
+            let packed = r.headers().get(header::CONTENT_ENCODING).cloned();
+            (
+                packed,
+                r.into_body().collect().await.unwrap().to_bytes().to_vec(),
+            )
+        };
+        let (none, plain) = ask("br, gzip;q=0").await;
+        assert!(none.is_none());
+        // Twice: made, then kept.
+        for _ in 0..2 {
+            let (gz, body) = ask("gzip, deflate, br").await;
+            assert_eq!(gz.unwrap(), "gzip");
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(&body[..])
+                .read_to_end(&mut out)
+                .unwrap();
+            assert_eq!(out, plain);
         }
     }
 

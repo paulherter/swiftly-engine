@@ -319,7 +319,7 @@ pub(crate) async fn get_user(call: &Call) -> Result<Out, Fail> {
         "scrobblingEnabled": true,
         "adminRole": admin,
         "settingsRole": admin,
-        "downloadRole": true,
+        "downloadRole": me.policy.enable_content_downloading,
         "uploadRole": false,
         "playlistRole": true,
         "coverArtRole": true,

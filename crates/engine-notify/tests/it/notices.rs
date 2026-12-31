@@ -32,6 +32,10 @@ struct World {
     issue_actor: Mutex<Option<Id>>,
     /// Who manages requests (empty: nobody hears a pending request).
     request_managers: Mutex<Vec<Id>>,
+    /// The owner does not decide about music requests.
+    owner_only_asks: Mutex<bool>,
+    /// Why a request failed.
+    error: Mutex<Option<String>>,
 }
 
 struct Facts(Arc<World>);
@@ -74,7 +78,10 @@ impl Lookup for Facts {
         Some(RequestExtra {
             owner: id(OWNER),
             approved_by: by,
-            error: (state == RequestState::Failed).then(|| "Path is invalid".into()),
+            error: (state == RequestState::Failed).then(|| {
+                let own = self.0.error.lock().unwrap().clone();
+                own.unwrap_or_else(|| "Path is invalid".into())
+            }),
             from_watchlist: false,
         })
     }
@@ -128,7 +135,9 @@ impl NoticeFacts for Facts {
         }
     }
     fn music_managers(&self) -> Vec<Id> {
-        vec![id(MANAGER), id(ADMIN), id(OWNER)]
+        let mut l = vec![id(MANAGER), id(ADMIN), id(OWNER)];
+        l.retain(|u| *u != id(OWNER) || !*self.0.owner_only_asks.lock().unwrap());
+        l
     }
     fn music_request(&self, r: Id) -> Option<MusicBrief> {
         let (state, by) = *self.0.music.lock().unwrap().get(&r)?;
@@ -139,7 +148,7 @@ impl NoticeFacts for Facts {
             title: "Discovery".into(),
             artist: Some("Daft Punk".into()),
             kind: "album".into(),
-            error: None,
+            error: self.0.error.lock().unwrap().clone(),
         })
     }
 }
@@ -249,10 +258,61 @@ fn music_requests_have_their_own_events_for_their_owner() {
             (OWNER, NotifyEvent::MusicRequestApproved),
             (OWNER, NotifyEvent::MusicRequestAvailable),
             (OWNER, NotifyEvent::MusicRequestDeclined),
+            // As with films: who can do something about it hears it too.
+            (MANAGER, NotifyEvent::MusicRequestFailed),
+            (ADMIN, NotifyEvent::MusicRequestFailed),
             (OWNER, NotifyEvent::MusicRequestFailed),
         ]
     );
     assert_eq!(r.repo.all()[0].args["artist"], "Daft Punk");
+}
+
+/// Somebody took the title out of Radarr, Sonarr or Lidarr, or deleted it here: that is what they wanted, no failure.
+#[test]
+fn what_somebody_removed_is_not_told_as_a_failure() {
+    use engine_domain::requests::{REMOVED_HERE, REMOVED_IN_LIDARR, REMOVED_THERE};
+    let r = rig();
+    *r.w.request_managers.lock().unwrap() = vec![id(MANAGER)];
+    for (n, why) in [REMOVED_HERE, REMOVED_THERE, REMOVED_IN_LIDARR]
+        .into_iter()
+        .enumerate()
+    {
+        *r.w.error.lock().unwrap() = Some(why.into());
+        let req = id(120 + n as u8);
+        let failed = (RequestState::Failed, None);
+        r.w.requests.lock().unwrap().insert(req, failed);
+        r.w.music.lock().unwrap().insert(req, failed);
+        r.n.on_request(req);
+        r.n.on_music_request(req);
+        assert!(rows(&r).is_empty(), "{why}");
+    }
+    // A real failure still is one.
+    *r.w.error.lock().unwrap() = Some("Lidarr is not reachable".into());
+    r.n.on_request(id(120));
+    r.n.on_music_request(id(120));
+    let l = rows(&r);
+    assert!(l.contains(&(OWNER, NotifyEvent::RequestFailed)));
+    assert!(l.contains(&(OWNER, NotifyEvent::MusicRequestFailed)));
+}
+
+/// Lidarr's words are for who decides; the person reads only that it did not work.
+#[test]
+fn a_failed_music_request_tells_the_reason_only_to_who_decides() {
+    let r = rig();
+    *r.w.owner_only_asks.lock().unwrap() = true;
+    *r.w.error.lock().unwrap() = Some("Path is invalid".into());
+    let req = id(130);
+    let failed = (RequestState::Failed, None);
+    r.w.music.lock().unwrap().insert(req, failed);
+    r.n.on_music_request(req);
+    r.n.on_music_request(req);
+    let all = r.repo.all();
+    let of = |n: &Notice| (n.user_id, n.args["reason"].is_string());
+    let told: Vec<_> = all.iter().map(of).collect();
+    assert_eq!(
+        told,
+        [(id(MANAGER), true), (id(ADMIN), true), (id(OWNER), false)]
+    );
 }
 
 #[test]

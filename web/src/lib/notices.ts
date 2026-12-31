@@ -57,9 +57,44 @@ export function noticeText(n: Pick<Notice, 'event' | 'args'>, tr: Tr): { title: 
   }
 }
 
+export type NoticePage =
+  | { page: 'item' | 'album' | 'artist'; id: string }
+  | { page: 'request'; kind: 'movie' | 'tv'; id: string; request: string }
+  | { page: 'outAlbum' | 'outArtist'; mbid: string };
+type Aimed = Pick<Notice, 'event' | 'itemId' | 'requestId' | 'issueId' | 'about'>;
+
+/** The page of the title a notice is about. null: none is known, or the list is the better place ([`noticeHref`]). */
+export function noticePage(n: Aimed, music = true): NoticePage | null {
+  const a = n.about;
+  if (!a || n.issueId) return null;
+  if (a.kind === 'artist' || a.kind === 'album' || a.kind === 'track') {
+    // Who decides does it in the list.
+    if (!music || n.event === 'music_request_pending') return null;
+    const artist = a.kind === 'artist';
+    if (a.itemId) return { page: artist ? 'artist' : 'album', id: a.itemId };
+    return a.mbid && a.kind !== 'track' ? { page: artist ? 'outArtist' : 'outAlbum', mbid: a.mbid } : null;
+  }
+  // The reason and the button to ask again stand on the page of the request, also when some of a show is here.
+  const there = n.event === 'request_available' || n.event === 'new_episode';
+  if (there && a.itemId) return { page: 'item', id: a.itemId };
+  return n.requestId && a.tmdbId !== null ? { page: 'request', kind: a.kind === 'movie' ? 'movie' : 'tv', id: String(a.tmdbId), request: n.requestId } : null;
+}
+
+/** Shown while there is no picture. */
+export function noticeSign(n: Pick<Notice, 'event' | 'about'>): 'music' | 'person' | 'tv' | 'film' | 'people' | 'bell' {
+  if (n.event === 'password_needed') return 'people';
+  const kind = n.about?.kind;
+  if (kind === 'artist') return 'person';
+  if (kind === 'album' || kind === 'track' || n.event === 'new_album' || n.event.startsWith('music_')) return 'music';
+  if (kind === 'series' || n.event === 'new_episode') return 'tv';
+  return kind === 'movie' || /^(request|issue)_/.test(n.event) ? 'film' : 'bell';
+}
+
 /** The page a notice opens: the title when it has one, else the requests or problems page; null = nothing to open (a music notice of before, while music is off). */
-export function noticeHref(n: Pick<Notice, 'itemId' | 'requestId' | 'issueId'> & Partial<Pick<Notice, 'event'>>, music = true): '/item/[id]' | '/requests' | '/music/requests' | '/issues' | '/settings/people' | null {
-  if (n.itemId) return '/item/[id]';
+export function noticeHref(n: Pick<Notice, 'itemId' | 'requestId' | 'issueId'> & Partial<Pick<Notice, 'event'>>, music = true): '/item/[id]' | '/music/artist/[id]' | '/requests' | '/music/requests' | '/issues' | '/settings/people' | null {
+  // An engine before `about`: its item is the artist.
+  if (n.event === 'new_album') return n.itemId && music ? '/music/artist/[id]' : null;
+  if (n.itemId && !n.event?.startsWith('music_')) return '/item/[id]';
   if (n.issueId) return '/issues';
   if (n.requestId) return !n.event?.startsWith('music_') ? '/requests' : music ? '/music/requests' : null;
   if (n.event === 'password_needed') return '/settings/people';

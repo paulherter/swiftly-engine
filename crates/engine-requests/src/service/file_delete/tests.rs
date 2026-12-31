@@ -205,6 +205,7 @@ impl Story {
                     parts: Some(had.into_iter().collect()),
                     history: Some(self.next_row),
                     any_picture: false,
+                    ..Sent::default()
                 });
             }
             _ => {}

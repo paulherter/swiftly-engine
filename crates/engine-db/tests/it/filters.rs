@@ -197,6 +197,15 @@ fn the_real_store_and_the_fake_filter_and_sort_alike() {
             &["Ärger"],
         ),
         (
+            "among",
+            filter(|f, i| {
+                let gone = (0..1_100u128).map(|n| Id::from_bytes(n.to_be_bytes()));
+                f.among = Some([i[1], i[8]].into_iter().chain(gone).collect());
+            }),
+            &["Boot", "Song"],
+        ),
+        ("among nothing", filter(|f, _| f.among = Some(vec![])), &[]),
+        (
             "below",
             filter(|f, i| f.below = vec![vec![i[6], i[3]]]),
             &["Disc", "Ep 1", "Ep 2", "Song"],

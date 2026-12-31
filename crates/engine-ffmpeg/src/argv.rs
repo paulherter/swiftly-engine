@@ -39,6 +39,9 @@ pub fn aac_rates(limit: Option<u32>) -> String {
 /// Demuxers a media file may use. Everything else (concat, hls, rtsp, lavfi ...) is refused.
 pub const FORMAT_WHITELIST: &str = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpegts,mpeg,ogg,flac,mp3,wav,aac,ac3,eac3,dts,asf,flv,h264,hevc";
 
+/// The same for a song: music comes in more containers than films.
+pub const AUDIO_FORMAT_WHITELIST: &str = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpegts,mpeg,ogg,flac,mp3,wav,w64,aac,ac3,eac3,dts,asf,ape,wv,mpc,mpc8,amr,aiff,caf,truehd,mlp,dsf,iff,tta,tak,aa";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hw {
     None,

@@ -29,6 +29,10 @@ pub const WARM_WIDTHS: &[(&str, &[u32])] = &[
 /// Cast portraits are asked at 200 (cast rail) and 320 (person page).
 pub const WARM_PERSON_WIDTHS: &[u32] = &[200, 320];
 
+/// The warm-up makes sizes from this width on last. One of them costs as much as ten tiles, so every
+/// list has its pictures long before the last large backdrop is done.
+const WARM_LARGE: u32 = 1000;
+
 /// The file in the cache folder that lists the sources whose warm-up sizes are all made.
 const WARM_LEDGER: &str = "warm-done.tsv";
 
@@ -452,35 +456,70 @@ pub fn apply_orientation(img: DynamicImage, o: u8) -> DynamicImage {
     }
 }
 
-/// Decodes, resizes, encodes and moves the result into the cache (atomic rename). `base` is the
-/// cache path without its extension; returns the format written and its size.
+/// The picture in exactly this size (Lanczos). The `image` crate has the same filter, about ten times
+/// slower; it steps in for a kind of pixel the fast one does not know.
+fn resize(img: &DynamicImage, w: u32, h: u32) -> DynamicImage {
+    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+    let mut out = DynamicImage::new(w, h, img.color());
+    let how = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3))
+        .use_alpha(false);
+    if Resizer::new().resize(img, &mut out, &how).is_ok() {
+        return out;
+    }
+    img.resize_exact(w, h, image::imageops::FilterType::Lanczos3)
+}
+
+/// A decoded picture, standing upright, and the version of the file it came from.
+struct Source {
+    img: DynamicImage,
+    mtime_ns: u128,
+    /// The EXIF orientation swapped width and height.
+    turned: bool,
+}
+
+impl Source {
+    fn read(path: &Path) -> Result<Source, ImageError> {
+        // Before the pixels: a file that changes meanwhile counts as the older version.
+        let mtime_ns = mtime_ns(path);
+        let img = decode(path, MAX_RESIZE_PIXELS)?;
+        // Upright like Jellyfin's SkiaEncoder: the EXIF orientation is applied before the resize.
+        let orientation = engine_media::exif::read_photo(path).and_then(|x| x.orientation);
+        let (img, turned) = match orientation {
+            Some(o) if o > 1 => (apply_orientation(img, o), o >= 5),
+            _ => (img, false),
+        };
+        Ok(Source {
+            img,
+            mtime_ns,
+            turned,
+        })
+    }
+}
+
+/// Resizes, encodes and moves the result into the cache (atomic rename). `base` is the cache path
+/// without its extension; returns the format written and its size.
 fn make_file(
     req: &Request,
+    src: &Source,
     (tw, th): (u32, u32),
     plan: Plan,
     base: &Path,
 ) -> Result<(OutFormat, u64), ImageError> {
-    let img = decode(&req.path, MAX_RESIZE_PIXELS)?;
-    // Upright like Jellyfin's SkiaEncoder: the EXIF orientation is applied before the resize.
-    let orientation = engine_media::exif::read_photo(&req.path).and_then(|x| x.orientation);
-    let (img, (tw, th)) = match orientation {
-        Some(o) if o > 1 => (
-            apply_orientation(img, o),
-            if o >= 5 { (th, tw) } else { (tw, th) },
-        ),
-        _ => (img, (tw, th)),
-    };
-    let img = if (tw, th) == (img.width(), img.height()) {
-        img
+    let (tw, th) = if src.turned { (th, tw) } else { (tw, th) };
+    let smaller;
+    let img = if (tw, th) == (src.img.width(), src.img.height()) {
+        &src.img
     } else {
-        img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3)
+        smaller = resize(&src.img, tw, th);
+        &smaller
     };
-    let fmt = if plan.keep_alpha && see_through(&img) {
+    let fmt = if plan.keep_alpha && see_through(img) {
         OutFormat::Png
     } else {
         plan.fmt
     };
-    let bytes = encode(&img, fmt, req.quality)?;
+    let bytes = encode(img, fmt, req.quality)?;
     let out = &base.with_extension(fmt.ext());
     if let Some(dir) = out.parent() {
         fs::create_dir_all(dir)?;
@@ -605,10 +644,11 @@ impl ImageService {
             .map_err(|_| ImageError::Busy)?
             .map_err(|_| ImageError::Io("closed".into()))?;
         let base2 = base.clone();
-        let (fmt, size) =
-            tokio::task::spawn_blocking(move || make_file(&req, (tw, th), plan, &base2))
-                .await
-                .map_err(|e| ImageError::Io(e.to_string()))??;
+        let (fmt, size) = tokio::task::spawn_blocking(move || {
+            make_file(&req, &Source::read(&req.path)?, (tw, th), plan, &base2)
+        })
+        .await
+        .map_err(|e| ImageError::Io(e.to_string()))??;
         self.renders.fetch_add(1, Ordering::SeqCst);
         self.account(size, &base.with_extension(fmt.ext())).await;
         Ok((fmt, size))
@@ -639,6 +679,15 @@ impl ImageService {
     /// low-priority thread of its own (never from request code). Errors are the picture's own
     /// (broken file, too big); the caller skips it.
     pub fn warm_one(&self, req: &Request) -> Result<WarmOutcome, ImageError> {
+        self.warm_from(req, &mut None)
+    }
+
+    /// [`Self::warm_one`] that keeps the decoded picture in `src` for the next size of the same file.
+    fn warm_from(
+        &self,
+        req: &Request,
+        src: &mut Option<Source>,
+    ) -> Result<WarmOutcome, ImageError> {
         let (_, w, h) = open_checked(&req.path, MAX_RESIZE_PIXELS)?;
         let plan = plan(req);
         let (tw, th) = target_size(req, w, h);
@@ -646,14 +695,20 @@ impl ImageService {
         if cached(&base, plan).is_some() {
             return Ok(WarmOutcome::Cached);
         }
-        let (fmt, size) = make_file(req, (tw, th), plan, &base)?;
+        let now = mtime_ns(&req.path);
+        let src = match src.take().filter(|s| s.mtime_ns == now) {
+            Some(s) => src.insert(s),
+            None => src.insert(Source::read(&req.path)?),
+        };
+        let (fmt, size) = make_file(req, src, (tw, th), plan, &base)?;
         self.renders.fetch_add(1, Ordering::SeqCst);
         self.account_sync(size, &base.with_extension(fmt.ext()));
         Ok(WarmOutcome::Made)
     }
 
     /// Warms every target in order: for each width the web asks (see [`WARM_WIDTHS`]) a webp at
-    /// quality 80, the request the browser sends. One picture at a time. `pause` is asked before
+    /// quality 80, the request the browser sends. First the small sizes of every target, then the
+    /// large ones ([`WARM_LARGE`]). One picture at a time. `pause` is asked before
     /// each picture and may block while somebody plays; it returns false to stop the run.
     pub fn warm(&self, targets: &[WarmTarget], pause: &dyn Fn() -> bool) -> WarmReport {
         use std::io::Write;
@@ -662,34 +717,47 @@ impl ImageService {
         // not opened again: the header read of every picture used to cost seconds of CPU per start.
         let ledger_path = self.cache_dir.join(WARM_LEDGER);
         let mut done = load_ledger(&ledger_path);
-        for t in targets {
-            let key = ledger_key(t);
-            if key.as_ref().is_some_and(|k| done.contains(k)) {
-                rep.cached += t.widths.len() as u64;
-                continue;
-            }
-            let before = (rep.made, rep.cached, rep.failed);
-            for &mw in &t.widths {
-                if !pause() {
-                    return rep;
+        let mut broken = std::collections::HashSet::new();
+        for large in [false, true] {
+            for (n, t) in targets.iter().enumerate() {
+                let is_now = |w: &&u32| (**w >= WARM_LARGE) == large;
+                let count = t.widths.iter().filter(is_now).count();
+                if count == 0 {
+                    continue;
                 }
-                let mut req = Request::new(t.path.clone(), OutFormat::Webp);
-                req.max_width = Some(mw);
-                match self.warm_one(&req) {
-                    Ok(WarmOutcome::Made) => rep.made += 1,
-                    Ok(WarmOutcome::Cached) => rep.cached += 1,
-                    Err(_) => rep.failed += 1,
+                let key = ledger_key(t);
+                if key.as_ref().is_some_and(|k| done.contains(k)) {
+                    rep.cached += count as u64;
+                    continue;
                 }
-            }
-            if rep.failed == before.2
-                && let Some(k) = key
-                && done.insert(k.clone())
-                && let Ok(mut f) = fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&ledger_path)
-            {
-                let _ = writeln!(f, "{k}");
+                let mut src = None;
+                for &mw in t.widths.iter().filter(is_now) {
+                    if !pause() {
+                        return rep;
+                    }
+                    let mut req = Request::new(t.path.clone(), OutFormat::Webp);
+                    req.max_width = Some(mw);
+                    match self.warm_from(&req, &mut src) {
+                        Ok(WarmOutcome::Made) => rep.made += 1,
+                        Ok(WarmOutcome::Cached) => rep.cached += 1,
+                        Err(_) => {
+                            rep.failed += 1;
+                            broken.insert(n);
+                        }
+                    }
+                }
+                let more = !large && count < t.widths.len();
+                if !more
+                    && !broken.contains(&n)
+                    && let Some(k) = key
+                    && done.insert(k.clone())
+                    && let Ok(mut f) = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&ledger_path)
+                {
+                    let _ = writeln!(f, "{k}");
+                }
             }
         }
         rep

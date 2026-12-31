@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { noticeAge, noticeHref, noticeText, unreadBadge } from './notices';
+import { noticeAge, noticeHref, noticePage, noticeSign, noticeText, unreadBadge } from './notices';
 
 const tr = (s: string, v: Record<string, string | number> = {}) => s.replace(/\{(\w+)\}/g, (_, k) => String(v[k]));
 
@@ -47,6 +47,34 @@ describe('notice target and age', () => {
     expect(noticeHref({ event: 'music_request_available', itemId: null, requestId: 'r', issueId: null }, false)).toBeNull();
     expect(noticeHref({ event: 'request_available', itemId: null, requestId: 'r', issueId: null }, false)).toBe('/requests');
     expect(noticeHref({ itemId: null, requestId: null, issueId: null })).toBeNull();
+  });
+  it('opens the page of the title, music never as a film', () => {
+    const none = { itemId: null, tmdbId: null, mbid: null, poster: null, pictureUrl: null };
+    const n = (event: string, about: object, more: object = {}) => ({ event, itemId: null, requestId: 'r', issueId: null, about: { ...none, ...about } as never, ...more });
+    expect(noticePage(n('request_available', { kind: 'movie', itemId: 'i', tmdbId: 5 }))).toEqual({ page: 'item', id: 'i' });
+    expect(noticePage(n('request_available', { kind: 'movie', tmdbId: 5 }))).toEqual({ page: 'request', kind: 'movie', id: '5', request: 'r' });
+    // Declined with some of the show here: the reason stands on the page of the request.
+    expect(noticePage(n('request_declined', { kind: 'series', itemId: 'i', tmdbId: 5 }))).toEqual({ page: 'request', kind: 'tv', id: '5', request: 'r' });
+    expect(noticePage(n('music_request_available', { kind: 'album', itemId: 'i', mbid: 'm' }))).toEqual({ page: 'album', id: 'i' });
+    expect(noticePage(n('music_request_available', { kind: 'track', itemId: 'i', mbid: 'm' }))).toEqual({ page: 'album', id: 'i' });
+    expect(noticePage(n('music_request_available', { kind: 'artist', itemId: 'i', mbid: 'm' }))).toEqual({ page: 'artist', id: 'i' });
+    expect(noticePage(n('music_request_failed', { kind: 'album', mbid: 'm' }))).toEqual({ page: 'outAlbum', mbid: 'm' });
+    expect(noticePage(n('music_request_failed', { kind: 'artist', mbid: 'm' }))).toEqual({ page: 'outArtist', mbid: 'm' });
+    expect(noticePage(n('new_album', { kind: 'artist', itemId: 'a' }, { itemId: 'a', requestId: null }))).toEqual({ page: 'artist', id: 'a' });
+    // A song of nowhere, a request to decide on, music that is off: the list, or nothing.
+    expect(noticePage(n('music_request_failed', { kind: 'track', mbid: 'm' }))).toBeNull();
+    expect(noticePage(n('music_request_pending', { kind: 'album', mbid: 'm' }))).toBeNull();
+    expect(noticePage(n('new_album', { kind: 'album', itemId: 'i' }), false)).toBeNull();
+    expect(noticePage(n('issue_resolved', { kind: 'movie', itemId: 'i', tmdbId: 5 }, { requestId: null, issueId: 'x' }))).toBeNull();
+    // An engine before that.
+    expect(noticeHref({ event: 'new_album', itemId: 'a', requestId: null, issueId: null })).toBe('/music/artist/[id]');
+    expect(noticeHref({ event: 'new_album', itemId: 'a', requestId: null, issueId: null }, false)).toBeNull();
+  });
+  it('has the sign of its kind', () => {
+    const sign = (event: string, kind?: string) => noticeSign({ event, about: kind ? ({ kind } as never) : null });
+    expect([sign('music_request_failed', 'artist'), sign('music_request_failed'), sign('new_album', 'album')]).toEqual(['person', 'music', 'music']);
+    expect([sign('request_failed', 'series'), sign('new_episode'), sign('request_failed', 'movie'), sign('request_failed')]).toEqual(['tv', 'tv', 'film', 'film']);
+    expect([sign('update_available'), sign('test'), sign('password_needed')]).toEqual(['bell', 'bell', 'people']);
   });
   it('is relative for the first week, then a date', () => {
     const now = Date.UTC(2026, 11, 4, 12);

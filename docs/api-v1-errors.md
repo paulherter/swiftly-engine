@@ -1,6 +1,6 @@
 # Swiftly API v1: error codes (frozen)
 
-Every error answer of `/swiftly/v1` is `{"code", "message", "requestId"}`. The `code` and the HTTP status
+Every error answer of `/swiftly/v1` is `{"code", "message", "requestId", "number"}`. The `code` and the HTTP status
 below never change inside v1; new codes may be added. The test `error_table_equals_describe` keeps this
 table equal to the code (`engine-api-swiftly/src/error.rs`, `describe()` and `Rejected`), and
 `every_error_code_has_a_sentence_for_people` fails when a code has no German sentence in
@@ -8,6 +8,17 @@ table equal to the code (`engine-api-swiftly/src/error.rs`, `describe()` and `Re
 (starts upper case, the apps show it as it is); only `invalid_request` may carry a developer note
 (`field: note`), and the apps then show the code's own sentence. A call site may word a code itself
 (a quota with its days); the sentence listed here is the fallback.
+
+`number` (`E502`, since 0.1.0-beta.4) is for people: it stands small under the error, in the log beside the word, and at
+`https://swiftlyplayer.com/engine/docs/errors/#E502` with cause and solution. It is finer than `code`: a wrong key for Radarr and
+one for Sonarr are both `invalid_request`, but `E502` and `E512`. The table below has the number of the general meaning; all
+of them are in [error-codes.json](error-codes.json). A number never changes its meaning and is never used again; new ones
+may be added, so an app shows a number it does not know as it is and never decides anything by it. An older server sends none.
+`numberPage: false` beside it means that the website has no entry for this number: show it without a link. In German the
+address starts with `/de/engine/`.
+E1xx is sign-in and rights, E2xx the server and its disk, E3xx playback, E4xx the library, E5xx requests with Radarr and
+Sonarr, E6xx music, E7xx Live TV, E8xx connections from outside. The test `the_file_and_the_table_hold_the_same` fails when
+the file and the server differ.
 
 The routes that delete a title (`GET /items/{id}/delete-offer`, `GET /items/{id}/delete-preview`, `POST /items/{id}/delete`) have codes of their own, with `values`
 beside them: the table is in `docs/API.md` under that heading.
@@ -17,35 +28,35 @@ and music routes too (only `/health` says one word, and a browser gets a page). 
 update this can take a while, because the database is converted first: show "the server is starting", not
 "the server is not reachable", and ask again.
 
-| code | status | meaning | sentence for people (German) |
-|---|---|---|---|
-| not_found | 404 | The thing does not exist, or the account may not see it (never 403 for hidden items). | Das gibt es nicht oder du darfst es nicht sehen. |
-| forbidden | 403 | Signed in, but not allowed (admin only, wrong CSRF header, Quick Connect off). | Das darfst du nicht. Frag einen Admin. |
-| unauthorized | 401 | No valid token, or the token was revoked (after logout). | Du bist nicht angemeldet. Melde dich bitte neu an. |
-| invalid_request | 400 | A field or the body is not valid. | Die Eingabe passt nicht. Prüfe sie und versuch es noch mal. |
-| payload_too_large | 413 | The body is over the limit of the route. | Die Datei oder Eingabe ist zu groß. |
-| unsupported_media_type | 415 | Send JSON with `content-type: application/json`. | Dieses Format nimmt der Server nicht an. |
-| rate_limited | 429 | Too many requests; wait `Retry-After` seconds. | Zu viele Versuche. Warte kurz und versuch es noch mal. |
-| overloaded | 503 | The server is busy; wait `Retry-After` seconds. | Der Server ist gerade ausgelastet. Versuch es gleich noch mal. |
-| offline | 503 | The media folder is not reachable. | Der Medienordner ist nicht erreichbar. Prüfe, ob die Platte oder das Netzlaufwerk läuft. |
-| tuner_busy | 503 | An HDHomeRun has no free tuner (message "Alle Tuner belegt"); try again when someone stopped watching. | Alle Tuner belegt |
-| live_format_unsupported | 403 | A channel in a picture format this player cannot take (MPEG-2), and video conversion is off. | Läuft in Swiftly Player |
-| external_failed | 502 | An outside service (TMDB, Radarr, ...) failed. | Ein Dienst, den der Server braucht, antwortet nicht. Versuch es später noch mal. |
-| timed_out | 408 | The server took too long and ended the request. | Das hat dem Server zu lange gedauert. Versuch es noch mal. |
-| disk_full | 507 | The disk is full. | Die Platte des Servers ist voll. Ein Admin muss Platz schaffen. |
-| cursor_expired | 410 | The sync cursor is too old; start a full sync. | Der Abgleich ist zu alt. Die App lädt alles neu. |
-| capabilities_unknown | 409 | The server restarted; send the capability profile again. | Der Server wurde neu gestartet. Die App meldet sich gleich noch mal. |
-| internal | 500 | Something went wrong on the server (no detail in the body). | Auf dem Server ist etwas schiefgelaufen. Versuch es noch mal. |
-| request_quota_exceeded | 429 | The account used up its request limit (Swiftly Wish); wait `Retry-After` seconds. | Dein Limit für Anfragen ist erreicht. Später geht es wieder. |
-| request_blocked | 403 | The title is on the block list of Swiftly Wish; it does not lift by itself. | Dieser Titel ist gesperrt und kann nicht angefragt werden. |
-| metadata_off | 409 | Looking up film or music data is off on this server (no TMDB key, MusicBrainz off). | Filmdaten sind aus. Ein Admin kann sie in den Einstellungen anschalten. |
-| music_not_set_up | 404 | Nobody can request music on this server: no Lidarr is connected and on. The routes for Soulseek, Usenet and music import answer the same while the server runs without `SWIFTLY_MUSIC`. The own music library is there as before. | Musik-Anfragen sind auf diesem Server nicht eingerichtet. |
-| music_folder_read_only | 409 | The music folder cannot be written to. | Der Musikordner ist schreibgeschützt. |
-| server_id_locked | 409 | The server id can no longer be changed: devices have signed in. | Die Server-ID lässt sich nicht mehr ändern, weil sich schon Geräte angemeldet haben. |
-| missing_changed | 409 | The list of missing titles an administrator confirmed is another one by now; nothing was removed. Read it again. | Die Liste hat sich geändert. Es wurde nichts entfernt. Sieh sie dir noch mal an. |
-| scan_running | 409 | The library is being read; missing titles can be removed afterwards. | Die Mediathek wird gerade eingelesen. Versuch es danach noch mal. |
-| import_too_large | 403 | An uploaded import is over the size limit. | Der Upload ist größer als das erlaubte Limit. |
-| invite_gone | 410 | An invite link was used already or has expired. | Dieser Einladungslink wurde schon benutzt oder ist abgelaufen. Bitte um einen neuen. |
+| code | status | meaning | sentence for people (German) | number |
+|---|---|---|---|---|
+| not_found | 404 | The thing does not exist, or the account may not see it (never 403 for hidden items). | Das gibt es nicht oder du darfst es nicht sehen. | E401 |
+| forbidden | 403 | Signed in, but not allowed (admin only, wrong CSRF header, Quick Connect off). | Das darfst du nicht. Frag einen Admin. | E102 |
+| unauthorized | 401 | No valid token, or the token was revoked (after logout). | Du bist nicht angemeldet. Melde dich bitte neu an. | E101 |
+| invalid_request | 400 | A field or the body is not valid. | Die Eingabe passt nicht. Prüfe sie und versuch es noch mal. | E210 |
+| payload_too_large | 413 | The body is over the limit of the route. | Die Datei oder Eingabe ist zu groß. | E211 |
+| unsupported_media_type | 415 | Send JSON with `content-type: application/json`. | Dieses Format nimmt der Server nicht an. | E212 |
+| rate_limited | 429 | Too many requests; wait `Retry-After` seconds. | Zu viele Versuche. Warte kurz und versuch es noch mal. | E106 |
+| overloaded | 503 | The server is busy; wait `Retry-After` seconds. | Der Server ist gerade ausgelastet. Versuch es gleich noch mal. | E203 |
+| offline | 503 | The media folder is not reachable. | Der Medienordner ist nicht erreichbar. Prüfe, ob die Platte oder das Netzlaufwerk läuft. | E201 |
+| tuner_busy | 503 | An HDHomeRun has no free tuner (message "Alle Tuner belegt"); try again when someone stopped watching. | Alle Tuner belegt | E701 |
+| live_format_unsupported | 403 | A channel in a picture format this player cannot take (MPEG-2), and video conversion is off. | Läuft in Swiftly Player | E702 |
+| external_failed | 502 | An outside service (TMDB, Radarr, ...) failed. | Ein Dienst, den der Server braucht, antwortet nicht. Versuch es später noch mal. | E214 |
+| timed_out | 408 | The server took too long and ended the request. | Das hat dem Server zu lange gedauert. Versuch es noch mal. | E204 |
+| disk_full | 507 | The disk is full. | Die Platte des Servers ist voll. Ein Admin muss Platz schaffen. | E202 |
+| cursor_expired | 410 | The sync cursor is too old; start a full sync. | Der Abgleich ist zu alt. Die App lädt alles neu. | E402 |
+| capabilities_unknown | 409 | The server restarted; send the capability profile again. | Der Server wurde neu gestartet. Die App meldet sich gleich noch mal. | E301 |
+| internal | 500 | Something went wrong on the server (no detail in the body). | Auf dem Server ist etwas schiefgelaufen. Versuch es noch mal. | E205 |
+| request_quota_exceeded | 429 | The account used up its request limit (Swiftly Wish); wait `Retry-After` seconds. | Dein Limit für Anfragen ist erreicht. Später geht es wieder. | E531 |
+| request_blocked | 403 | The title is on the block list of Swiftly Wish; it does not lift by itself. | Dieser Titel ist gesperrt und kann nicht angefragt werden. | E532 |
+| metadata_off | 409 | Looking up film or music data is off on this server (no TMDB key, MusicBrainz off). | Filmdaten sind aus. Ein Admin kann sie in den Einstellungen anschalten. | E403 |
+| music_not_set_up | 404 | Nobody can request music on this server: no Lidarr is connected and on. The routes for Soulseek, Usenet and music import answer the same while the server runs without `SWIFTLY_MUSIC`. The own music library is there as before. | Musik-Anfragen sind auf diesem Server nicht eingerichtet. | E642 |
+| music_folder_read_only | 409 | The music folder cannot be written to. | Der Musikordner ist schreibgeschützt. | E643 |
+| server_id_locked | 409 | The server id can no longer be changed: devices have signed in. | Die Server-ID lässt sich nicht mehr ändern, weil sich schon Geräte angemeldet haben. | E209 |
+| missing_changed | 409 | The list of missing titles an administrator confirmed is another one by now; nothing was removed. Read it again. | Die Liste hat sich geändert. Es wurde nichts entfernt. Sieh sie dir noch mal an. | E406 |
+| scan_running | 409 | The library is being read; missing titles can be removed afterwards. | Die Mediathek wird gerade eingelesen. Versuch es danach noch mal. | E405 |
+| import_too_large | 403 | An uploaded import is over the size limit. | Der Upload ist größer als das erlaubte Limit. | E213 |
+| invite_gone | 410 | An invite link was used already or has expired. | Dieser Einladungslink wurde schon benutzt oder ist abgelaufen. Bitte um einen neuen. | E107 |
 
 Also:
 

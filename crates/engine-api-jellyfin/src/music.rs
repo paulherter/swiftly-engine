@@ -52,6 +52,9 @@ pub async fn artists(
     if !query.ids.is_empty() || query.is_favorite == Some(true) || !query.genres.is_empty() {
         return album_artists(State(st), a).await;
     }
+    if a.query.u32("limit")?.is_none() {
+        query.limit = u32::MAX;
+    }
     let term = query.search.take().map(|t| t.to_lowercase());
     let start = query.start as usize;
     let desc = a
@@ -197,10 +200,9 @@ pub fn performing_tracks(
     if let Some(real) = c.real_artist_named(s, &name)? {
         let q = ItemQuery {
             parent: Some(real.row.id),
-            limit: ItemQuery::MAX_LIMIT,
             ..performing_query()
         };
-        for v in c.items_ex(s, q, false)?.items {
+        for v in c.items_unpaged(s, q, false)?.items {
             if have.insert(v.row.id) {
                 out.push(v);
             }
@@ -909,7 +911,7 @@ async fn sound_slot(core: &engine_core::Core, session: &engine_core::Session) ->
 /// is read (a cue sheet track), `skip_ms` into it. When the client goes away the body is dropped
 /// and its pipe with it, which ends the process; the `slot` is free again when it has ended.
 #[allow(clippy::too_many_arguments)]
-fn spawn_cut(
+fn spawn_cut<S: Send + 'static>(
     ffmpeg: &std::path::Path,
     file: std::fs::File,
     cut: Option<&engine_ffmpeg::audio::Cut>,
@@ -919,11 +921,13 @@ fn spawn_cut(
     kbps: Option<u32>,
     channels: Option<u8>,
     max_rate: Option<u32>,
-    slot: SoundSlot,
+    slot: S,
 ) -> Result<Body, ApiError> {
     let (before, after) = engine_ffmpeg::audio::cut_args(cut, skip_ms);
     let mut cmd = tokio::process::Command::new(ffmpeg);
     cmd.args(["-v", "error", "-nostats", "-vn", "-sn", "-dn"]);
+    cmd.args(["-protocol_whitelist", "file,pipe", "-format_whitelist"]);
+    cmd.arg(engine_ffmpeg::argv::AUDIO_FORMAT_WHITELIST);
     cmd.args(before);
     cmd.args(["-i", "/dev/stdin", "-map", "0:a:0", "-c:a", lib]);
     if let Some(k) = kbps {
@@ -1324,5 +1328,58 @@ mod tests {
         assert_eq!(&whole.unwrap()[..], b"abc");
         let cut = axum::body::to_bytes(body("printf abc; exit 1"), 100).await;
         assert!(cut.is_err());
+    }
+
+    /// The live pipe reads what a song may be, whatever the file is called, and nothing else.
+    #[tokio::test]
+    async fn the_live_pipe_reads_songs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let have = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !have {
+            assert_ne!(
+                std::env::var("ENGINE_TEST_FFMPEG").as_deref(),
+                Ok("required")
+            );
+            return;
+        }
+        for (ext, song) in [
+            ("flac", true),
+            ("mp3", true),
+            ("m4a", true),
+            ("ogg", true),
+            ("wav", true),
+            ("aiff", true),
+            ("wv", true),
+            ("tta", true),
+            ("wma", true),
+            ("au", false),
+        ] {
+            let made = dir.path().join(format!("made.{ext}"));
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+                .arg(&made)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "{ext}");
+            let body = spawn_cut(
+                std::path::Path::new("ffmpeg"),
+                std::fs::File::open(&made).unwrap(),
+                None,
+                0,
+                "flac",
+                "flac",
+                None,
+                None,
+                None,
+                (),
+            )
+            .ok()
+            .unwrap();
+            let got = axum::body::to_bytes(body, 10 << 20).await;
+            assert_eq!(got.is_ok_and(|b| b.len() > 1000), song, "{ext}");
+        }
     }
 }

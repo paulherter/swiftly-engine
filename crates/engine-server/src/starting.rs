@@ -32,6 +32,7 @@ pub fn answer(req: &Request<Body>) -> Response {
             "code": STARTING,
             "message": "Der Server startet gerade. Nach einem Update kann das etwas dauern.",
             "requestId": "",
+            "number": "E208",
         });
         ("application/json", body.to_string())
     };
@@ -113,6 +114,7 @@ mod tests {
             assert_eq!(r.headers()["content-type"], "application/json", "{path}");
             let j: serde_json::Value = serde_json::from_str(&body).expect(path);
             assert_eq!(j["code"], STARTING, "{path}");
+            assert_eq!(j["number"], "E208", "{path}");
             assert!(j["message"].as_str().is_some_and(|m| !m.is_empty()));
         }
         for path in ["/health", "/jellyfin/health"] {

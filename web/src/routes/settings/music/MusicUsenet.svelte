@@ -3,6 +3,8 @@
   import { onMount } from 'svelte';
   import { admin, type UsenetProblem, type UsenetView } from '#lib/api/admin';
   import { errorText } from '#lib/api/error-text';
+  import { numberOf, type ErrorNumber } from '#lib/api/core';
+  import ErrorCode from '#lib/parts/ErrorCode.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
   import Icon from '#lib/ui/Icon.svelte';
   import StateView from '#lib/ui/StateView.svelte';
@@ -24,7 +26,7 @@
   let saved = $state<UsenetView | null>(null);
   let busy = $state(false);
   let testing = $state(false);
-  let msg = $state<{ bad: boolean; text: string } | null>(null);
+  let msg = $state<{ bad: boolean; text: string; number?: ErrorNumber } | null>(null);
   // What is wrong with the saved connection, one short line for each service.
   let trouble = $state<string[]>([]);
   let confirmDrop = $state(false);
@@ -94,7 +96,7 @@
       const folder = p.completeDirOk === true ? t('Den Ordner kann der Server lesen.') : p.completeDirOk === false ? t('Den Ordner kann der Server nicht lesen.') : '';
       msg = { bad: p.completeDirOk === false, text: `${t('Verbunden · Prowlarr {a}, SABnzbd {b}', { a: p.prowlarr.version, b: p.sabnzbd.version })}. ${folder}`.trim() };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     testing = false;
   }
@@ -122,7 +124,7 @@
       msg = { bad: false, text: t('Gespeichert') };
       void look();
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     busy = false;
   }
@@ -138,7 +140,7 @@
     } catch (e) {
       // In the middle of a search it is only switched off.
       await load();
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     confirmDrop = false;
     busy = false;
@@ -153,7 +155,7 @@
       trouble = problems(await admin.usenet());
       msg = trouble.length > 0 ? null : { bad: false, text: t('Fertig: {a} gesucht, {b} geholt, {c} übernommen', { a: r.searched, b: r.grabbed, c: r.imported }) };
     } catch (e) {
-      msg = { bad: true, text: errorText(e) };
+      msg = { bad: true, text: errorText(e), number: numberOf(e) };
     }
     busy = false;
   }
@@ -207,6 +209,7 @@
         <input type="number" min="1" max="20" step="1" inputmode="numeric" bind:value={tries} />
       </label>
       <p class="mf-msg" class:ad-err={msg?.bad} role="status">{msg?.text ?? ''}</p>
+      <ErrorCode number={msg?.number} />
       <div class="mf-acts">
         <button class="ad-btn primary" type="submit" disabled={busy}>{t('Speichern')}</button>
         <button class="ad-btn" type="button" disabled={!canTest || testing} onclick={test}>{t('Verbindung testen')}</button>

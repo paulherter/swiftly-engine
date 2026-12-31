@@ -242,6 +242,7 @@ impl<T: HttpTransport + 'static> DiscoverSource for Tmdb<T> {
             PictureSize::Poster => "w342",
             PictureSize::Wide => "w1280",
             PictureSize::Person => "w185",
+            PictureSize::Still => "w300",
         };
         Box::pin(async move { map(self.client.download_image(size, &path).await) })
     }

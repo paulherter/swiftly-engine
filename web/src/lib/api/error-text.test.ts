@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './core';
+import { askError } from '../requests';
 import { errorText } from './error-text';
 import { t } from '../i18n';
 
@@ -14,6 +15,11 @@ describe('errorText', () => {
   });
   it('lets a sentence written for people through', () => {
     expect(errorText(new ApiError('server', 'Dieser Name ist schon vergeben.', 'invalid_request'))).toBe('Dieser Name ist schon vergeben.');
+  });
+  it('says that somebody else asked first, not to try again', () => {
+    const twice = new ApiError('server', 'request: already requested', 'invalid_request', 0, 400, null, 'E534');
+    expect(errorText(twice)).toBe(t('Das ist schon angefragt.'));
+    expect(askError(twice)).toBe(t('Das ist schon angefragt.'));
   });
   it('says that a name is taken', () => {
     expect(errorText(new ApiError('server', 'name: a user with this name exists', 'invalid_request'))).toBe(t('Diesen Namen gibt es schon.'));

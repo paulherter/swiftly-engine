@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/core';
 import type { RequestRow } from '../api/types';
 import type { Said } from './events';
 
@@ -16,9 +17,14 @@ function wire(up: boolean) {
     up,
     held: 0,
     hold: () => (w.held++, () => void w.held--),
-    on: (_: string, f: (m: Said) => void) => (ears.push(f), () => void ears.splice(ears.indexOf(f), 1)),
+    on: (type: string, f: (m: Said) => void) => {
+      const ear = (m: Said) => void (m.type === type && f(m));
+      ears.push(ear);
+      return () => void ears.splice(ears.indexOf(ear), 1);
+    },
     onLink: (f: (up: boolean) => void) => (links.push(f), () => void links.splice(links.indexOf(f), 1)),
     say: (r: RequestRow) => [...ears].forEach((f) => f({ type: 'request', request: r })),
+    drop: (id: string) => [...ears].forEach((f) => f({ type: 'request_removed', id })),
     turn: (on: boolean) => ((w.up = on), [...links].forEach((f) => f(on))),
     ears
   };
@@ -117,6 +123,7 @@ describe('the request of a page', () => {
     let now = row({ state: 'approved' });
     let item = '';
     const shown: string[] = [];
+    const gone = vi.fn();
     const f = followRequest(
       {
         id: now.id,
@@ -127,11 +134,12 @@ describe('the request of a page', () => {
           now = r;
           item = i;
           shown.push([r.state, r.progress, i].filter((x) => x != null && x !== '').join(' '));
-        }
+        },
+        gone
       },
       w
     );
-    return { shown, f };
+    return { shown, gone, f };
   }
   it('goes from searching over the percent to its page', async () => {
     const w = wire(true);
@@ -176,6 +184,26 @@ describe('the request of a page', () => {
     w.say(row({ id: 'other', progress: 5 }));
     await vi.advanceTimersByTimeAsync(0);
     expect(shown).toEqual([]);
+  });
+  it('deleted in another window: the socket says so, once and for this one only', async () => {
+    const w = wire(true);
+    const { gone } = open(w);
+    w.drop('other');
+    expect(gone).not.toHaveBeenCalled();
+    w.drop('aa0b');
+    w.drop('aa0b');
+    expect(gone).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(oneRequest).not.toHaveBeenCalled();
+  });
+  it('without a socket the next look finds it deleted; no answer at all says nothing', async () => {
+    const { gone } = open(wire(false));
+    oneRequest.mockRejectedValueOnce(new ApiError('offline', 'x')).mockRejectedValue(new ApiError('server', 'x', 'not_found', 0, 404));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(gone).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(oneRequest).toHaveBeenCalledTimes(2);
   });
 });
 

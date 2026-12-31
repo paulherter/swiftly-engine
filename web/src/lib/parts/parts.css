@@ -270,6 +270,7 @@ button.s-glass:active:not(:disabled)::before {
 
 .s-search input {
   flex: 1;
+  min-width: 0;
   align-self: stretch;
   font: inherit;
   letter-spacing: .02px;
@@ -1216,6 +1217,30 @@ button.s-glass:active:not(:disabled)::before {
   text-wrap: pretty;
 }
 
+/* The number of an error; a link where the website has a page for it. */
+.s-code {
+  font-size: var(--p-13);
+  line-height: var(--p-17);
+  color: var(--color-text-tertiary);
+}
+
+a.s-code {
+  text-decoration: underline;
+}
+
+.s-state .s-code {
+  margin-top: var(--p-8);
+}
+
+.s-sheet .s-code {
+  display: block;
+  padding: 0 var(--p-20) var(--p-12);
+}
+
+.s-cells .s-code {
+  font-size: inherit;
+}
+
 .s-state .s-ways {
   display: flex;
   flex-wrap: wrap;
@@ -1611,7 +1636,15 @@ button.s-glass:active:not(:disabled)::before {
   --r: var(--r-s);
   display: block;
   background: var(--color-surface-control);
-  animation: s-sk 1.6s ease-in-out infinite;
+  /* design: allow a breath that goes on for ever and the wait before it are no motion from one state to the next */
+  animation: s-sk 1.6s ease-in-out infinite, s-sk-in var(--motion-fade) .3s backwards;
+}
+
+/* Most answers are there sooner: then the shape never shows. */
+@keyframes s-sk-in {
+  from {
+    visibility: hidden;
+  }
 }
 
 /* A sheet has the same surface: there the bars are a step lighter. */
@@ -1675,7 +1708,8 @@ button.s-glass:active:not(:disabled)::before {
   }
 
   .s-sk {
-    animation: none;
+    /* design: allow it only waits, nothing moves */
+    animation: s-sk-in 1ms .3s backwards;
   }
 
   .s-caps button:active {
@@ -1715,7 +1749,6 @@ button.s-glass:active:not(:disabled)::before {
 
 .s-menu .s-dev {
   font-size: var(--p-13);
-  margin-left: var(--p-8);
   color: var(--color-text-tertiary);
 }
 
@@ -2382,9 +2415,28 @@ a.s-glass {
   opacity: 1;
 }
 
-/* The one width of the side bar, in Player and Music alike. Not by half: Safari keeps the old value when only a class inside `:has()` goes. */
+/* The width of the side bar, which every page and bar stands beside. From one half to the other it glides, and all of it in one movement. */
+@property --side-w {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0;
+}
+
+:root[data-glide] {
+  transition: --side-w var(--motion-page);
+}
+
 :root:has(aside.side) {
   --side-w: var(--p-220);
+}
+
+/* Music has the whole library in it (app: WideMetric.sidebar). In a narrower window the column on the right would leave the page too little.
+   By an attribute: Safari keeps the old value when only a class inside `:has()` goes. */
+/* design: allow the wide side bar of the Mac app needs a window that leaves the page enough beside it */
+@media (min-width: 1200px) {
+  :root[data-half='music']:has(aside.side) {
+    --side-w: var(--p-292);
+  }
 }
 
 @media (min-width: 760px) {
@@ -2884,5 +2936,22 @@ a.s-glass {
   .s-win .lst .s-cell:not(.s-sel):hover {
     background: var(--white-5);
     color: var(--color-text-primary);
+  }
+}
+
+/* ---- how wide things get ----
+   The one rule for every page (app: size.read-width, titleActionBlock): a wide window gives rails and walls of tiles more room, never a
+   button, a text or a list. widths.spec.ts walks all pages with it. */
+@media (min-width: 760px) {
+  .page .stand :is(.s-main-btn, .s-side-btn, .s-cols) {
+    max-width: var(--size-press-width);
+  }
+
+  .page .stand :is(p, dl, .s-res, .s-words) {
+    max-width: var(--size-read-width);
+  }
+
+  .page .stand :is(.s-songs, .songs, ul.rows) {
+    max-width: var(--size-list-width);
   }
 }

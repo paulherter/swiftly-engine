@@ -1,13 +1,14 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import type { ErrorNumber } from '#lib/api/core';
   import type { SignName } from '#lib/parts/Sign.svelte';
   import State from '#lib/parts/State.svelte';
 
   // Why nothing plays (app: StatusPage.swift): the state every page uses, on the player's own ground with the red light from the top.
-  let { n, title, text = '', children }: { n: SignName; title: string; text?: string; children: Snippet } = $props();
+  let { n, title, text = '', number, children }: { n: SignName; title: string; text?: string; number?: ErrorNumber; children: Snippet } = $props();
 </script>
 
-<div class="status s-full"><State {n} {title} {text} ways={children} alert /></div>
+<div class="status s-full"><State {n} {title} {text} {number} ways={children} alert /></div>
 
 <style>
   .status {

@@ -37,7 +37,7 @@
 <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
 <a class="tile" {href} bind:this={el}>
   <div class="pic s-c" class:sk={members.kind === 'loading'}>
-    {#if first}<Art id={first.id} kind="primary" width={320} rev={first.rev} color={first.images?.primary?.color ?? first.image?.color} symbol={first.kind === 'movie' ? 'film' : 'tv'} />
+    {#if first}<Art id={first.id} kind="primary" width={320} of={first} color={first.images?.primary?.color ?? first.image?.color} symbol={first.kind === 'movie' ? 'film' : 'tv'} />
     {:else if members.kind !== 'loading'}<span class="dull"><Sign n="playlist" /></span>{/if}
   </div>
   <div class="tt"><b>{name}</b><span>{n === undefined ? '' : titleCount(n)}</span></div>

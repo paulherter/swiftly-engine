@@ -9,8 +9,8 @@ use engine_domain::{EngineError, Result};
 
 use crate::suggest::{SAMPLES, Suggestion, suggest};
 use crate::{
-    AvatarOptions, Flavor, HttpReader, JellyfinReader, Options, PlexDbReader, PlexReader, Report,
-    SourceReader, Store, UrlAvatars, run_source,
+    AvatarOptions, Flavor, HttpReader, JellyfinReader, Options, PlexDbReader, PlexReader, Progress,
+    Report, SourceReader, Step, Store, UrlAvatars,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,7 @@ fn bad(field: &str, message: &str) -> EngineError {
     EngineError::invalid(field, message)
 }
 
-fn reader(req: &Request) -> Result<Box<dyn SourceReader>> {
+fn reader(req: &Request, progress: &Progress) -> Result<Box<dyn SourceReader>> {
     let token = || {
         req.token
             .clone()
@@ -66,10 +66,12 @@ fn reader(req: &Request) -> Result<Box<dyn SourceReader>> {
             ));
         }
         (Source::Jellyfin, Mode::Api) => {
-            Box::new(HttpReader::new(Flavor::Jellyfin, &req.location, token()?))
+            let r = HttpReader::new(Flavor::Jellyfin, &req.location, token()?);
+            Box::new(r.with_progress(progress.clone()))
         }
         (Source::Emby, Mode::Api) => {
-            Box::new(HttpReader::new(Flavor::Emby, &req.location, token()?))
+            let r = HttpReader::new(Flavor::Emby, &req.location, token()?);
+            Box::new(r.with_progress(progress.clone()))
         }
         (Source::Plex, Mode::Api) => Box::new(
             PlexReader::new(&req.location, token()?)
@@ -80,7 +82,18 @@ fn reader(req: &Request) -> Result<Box<dyn SourceReader>> {
 
 /// Reads the source and imports (or, on a dry run, only reports).
 pub fn run_request(store: &Store, req: &Request, avatars: Option<&AvatarStore>) -> Result<Report> {
-    let r = reader(req)?;
+    run_request_with(store, req, avatars, &Progress::default())
+}
+
+/// [`run_request`] that says where it is and can be cancelled.
+pub fn run_request_with(
+    store: &Store,
+    req: &Request,
+    avatars: Option<&AvatarStore>,
+    progress: &Progress,
+) -> Result<Report> {
+    progress.go_on()?;
+    let r = reader(req, progress)?;
     let opts = Options {
         path_maps: req.path_maps.clone(),
         dry_run: req.dry_run,
@@ -96,7 +109,7 @@ pub fn run_request(store: &Store, req: &Request, avatars: Option<&AvatarStore>) 
     });
     // Database sources only copy avatars when the admin gave a folder.
     let ao = ao.filter(|a| req.mode == Mode::Api || req.images_dir.is_some() || a.urls.is_some());
-    run_source(store, r.as_ref(), &opts, ao.as_ref())
+    crate::run_with(store, r.as_ref(), &opts, ao.as_ref(), progress, &|| {})
 }
 
 /// Reads the source and takes over its libraries (or, on a dry run, only says what it would do).
@@ -106,14 +119,33 @@ pub fn libraries_request(
     req: &Request,
     setup: &crate::LibrarySetup<'_>,
 ) -> Result<(crate::LibrariesReport, Vec<engine_domain::Id>)> {
-    let src = reader(req)?.read()?;
+    libraries_request_with(store, req, setup, &Progress::default())
+}
+
+/// [`libraries_request`] that says where it is and can be cancelled.
+pub fn libraries_request_with(
+    store: &Store,
+    req: &Request,
+    setup: &crate::LibrarySetup<'_>,
+    progress: &Progress,
+) -> Result<(crate::LibrariesReport, Vec<engine_domain::Id>)> {
+    progress.go_on()?;
+    // Whoever looks again wants to see what is there now.
+    if let Some(kept) = progress.titles().filter(|_| setup.dry_run) {
+        kept.forget();
+    }
+    let src = reader(req, progress)?.read_places()?;
     crate::libraries::check(&src)?;
+    progress.go_on()?;
+    if !setup.dry_run {
+        progress.set(Step::Write, 0, 0);
+    }
     crate::libraries::take_over(store, &src, setup)
 }
 
 /// Reads the source and proposes path maps from [`SAMPLES`] of its file paths.
 pub fn suggest_request(store: &Store, req: &Request) -> Result<Vec<Suggestion>> {
-    let db = reader(req)?.read()?;
+    let db = reader(req, &Progress::default())?.read_places()?;
     let samples: Vec<String> = db.items.iter().filter_map(|i| i.path.clone()).collect();
     let ix = store.db().read_blocking(crate::matcher::read_engine)?;
     let engine: Vec<String> = ix.files.values().flatten().cloned().collect();

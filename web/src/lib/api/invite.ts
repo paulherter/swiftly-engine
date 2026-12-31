@@ -17,3 +17,12 @@ export const inviteApi = {
 export function inviteLink(token: string): string {
   return `${new URL('./', location.href).href}#/claim?token=${encodeURIComponent(token)}`;
 }
+
+/** An address that leads to this server only from the network it stands in: an invited person elsewhere gets nowhere with it. */
+export function onlyAtHome(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h.includes(':')) return h === '::1' || /^(f[cd]|fe[89ab])/.test(h);
+  if (/^[\d.]+$/.test(h)) return /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(h);
+  // One word is a name of the own router, as are these endings.
+  return !h.includes('.') || /\.(local|localhost|lan|home|internal|fritz\.box|home\.arpa)$/.test(h);
+}

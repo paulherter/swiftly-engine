@@ -88,6 +88,11 @@ impl MusicRequests {
                 out.insert(r.id, ONLY_ALBUMS);
                 continue;
             }
+            // Lidarr was asked, and brought nothing.
+            if super::stuck::says_nothing(r) {
+                out.insert(r.id, NOBODY_HAS_IT);
+                continue;
+            }
             // An artist is looked for through its albums.
             if r.kind == MusicRequestKind::Artist
                 || !matches!(r.state, RequestState::Processing | RequestState::Failed)

@@ -1230,6 +1230,7 @@ fn boot_full(
         },
         master.clone(),
         media_host::MediaHost::new(cfg),
+        engine_import::Kept::default(),
     ));
     let v1 = v1
         .layer(axum::Extension(

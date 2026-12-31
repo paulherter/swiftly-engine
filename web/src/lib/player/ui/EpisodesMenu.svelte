@@ -83,7 +83,7 @@
       {#each chapters as c (c.id)}
         <button class="stop" class:now={c.on} aria-current={c.on || undefined} onclick={() => onchapter(c.id)}>
           <span class="still">
-            {#if item && wide}<img src={imageUrl(item.id, wide, 600, item.rev)} alt="" loading="lazy" onerror={hide} />{/if}
+            {#if item && wide}<img src={imageUrl(item.id, wide, 600, item)} alt="" loading="lazy" onerror={hide} />{/if}
             {#if c.on}<span class="running"><Sign n="play" class="icon" />{t('Läuft')}</span>{/if}
           </span>
           <span class="called">{c.label}</span>

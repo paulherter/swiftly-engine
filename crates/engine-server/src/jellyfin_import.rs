@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use engine_api_swiftly::{ImportRequest, ImportService, JellyfinImport};
+use engine_api_swiftly::{
+    ImportRequest, ImportRunning, ImportService, ImportWatch, JellyfinImport,
+};
 use engine_core::advanced::Feature;
 use engine_core::settings::{Key, Settings};
 use engine_db::Store;
@@ -22,7 +24,20 @@ pub struct Importer(
     pub Vec<u8>,
     /// Which folders may become libraries.
     pub crate::media_host::MediaHost,
+    /// The titles of the old server between the steps of one move.
+    pub engine_import::Kept,
 );
+
+struct Run(engine_import::Progress);
+
+impl ImportRunning for Run {
+    fn at(&self) -> Option<serde_json::Value> {
+        serde_json::to_value(self.0.at()?).ok()
+    }
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+}
 
 /// Where read-only data folders of an old server are mounted (the same place `detect` looks).
 pub const RO_IMPORT_ROOT: &str = "/import";
@@ -179,6 +194,12 @@ impl JellyfinImport for Importer {
 }
 
 impl Importer {
+    fn progress(&self, watch: &ImportWatch) -> engine_import::Progress {
+        let p = engine_import::Progress::with_titles(&self.6);
+        watch.follow(Arc::new(Run(p.clone())));
+        p
+    }
+
     /// People's rights are written once, on the first real run: never while a library that was
     /// just taken over is still being read.
     fn wait_for_scan(&self, dry_run: bool) -> Result<()> {
@@ -237,13 +258,15 @@ impl Importer {
 impl ImportService for Importer {
     fn run(&self, req: ImportRequest) -> Result<serde_json::Value> {
         self.wait_for_scan(req.dry_run)?;
+        let progress = self.progress(&req.watch);
         let req = self.request(req)?;
         let avatars = engine_auth::avatar::AvatarStore::new(self.1.clone());
-        let report = engine_import::run_request(&self.0, &req, Some(&avatars))?;
+        let report = engine_import::run_request_with(&self.0, &req, Some(&avatars), &progress)?;
         serde_json::to_value(&report).map_err(|e| EngineError::Io(e.to_string()))
     }
 
     fn libraries(&self, req: ImportRequest) -> Result<(serde_json::Value, Vec<Id>)> {
+        let progress = self.progress(&req.watch);
         let req_leave_out = req.leave_out.clone();
         let req = self.request(req)?;
         let settings = Settings::new(Arc::new(self.0.clone()));
@@ -262,7 +285,8 @@ impl ImportService for Importer {
             leave_out: req_leave_out,
             first_run: settings.get_bool(Key::SetupPending)?,
         };
-        let (report, scan) = engine_import::libraries_request(&self.0, &req, &setup)?;
+        let (report, scan) =
+            engine_import::libraries_request_with(&self.0, &req, &setup, &progress)?;
         let report = serde_json::to_value(&report).map_err(|e| EngineError::Io(e.to_string()))?;
         Ok((report, scan))
     }

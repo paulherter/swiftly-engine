@@ -609,11 +609,19 @@ a.tile:active {
 }
 
 .libtitle {
+  min-width: 0;
   margin: 0;
   font-size: var(--p-33);
   line-height: var(--p-38);
   font-weight: 700;
   letter-spacing: -0.48px;
+}
+
+/* design: allow no second layout, only phones under 340: "Wiedergabelisten" with its arrow and number would push the page wider than the window */
+@media (max-width: 339px) {
+  .libtitle {
+    font-size: var(--p-28);
+  }
 }
 
 /* The home page shows no name of its own, it only says it. */
@@ -771,7 +779,8 @@ a.tile:active {
 .sk {
   background: var(--color-surface-control);
   border-radius: var(--radius-tile);
-  animation: pulse 1.6s ease-in-out infinite alternate;
+  /* design: allow a breath that goes on for ever and the wait before it are no motion from one state to the next */
+  animation: pulse 1.6s ease-in-out infinite alternate, s-sk-in var(--motion-fade) .3s backwards; /* seen only when the answer is late (parts.css) */
 }
 
 @keyframes pulse {
@@ -787,7 +796,8 @@ a.tile:active {
 @media (prefers-reduced-motion: reduce) {
 
   .sk {
-    animation: none;
+    /* design: allow it only waits, nothing moves */
+    animation: s-sk-in 1ms .3s backwards;
     opacity: 0.6;
   }
 

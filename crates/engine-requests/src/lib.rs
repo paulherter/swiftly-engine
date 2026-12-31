@@ -40,8 +40,9 @@ pub use service::{
     FoundPerson, Gone, IssueQuery, IssueView, ItemStatus, Left, Listed, MAX_RULES, Marked,
     NewBlock, NewIssue, NewRequest, OverrideRule, POSTERS_PER_MINUTE, PartView, PersonInfo,
     PersonPage, QuotaView, RELEASED, Refusal, Released, Removed, Requests, RequestsConfig, RowItem,
-    RowKind, Said, Sight, Slider, Stay, TitleDeleted, TitleFileKind, TitlePreview, TitleStatus,
-    TmdbStats, WatchAdded, WatchView, Watching, check_overrides, mask_key, status_of,
+    RowKind, Said, SeasonEpisode, Sight, Slider, Stay, TitleDeleted, TitleFileKind, TitlePreview,
+    TitleStatus, TmdbStats, WatchAdded, WatchView, Watching, check_overrides, mask_key, status_of,
     validate_sliders,
 };
+pub use service::{arrived_for, asked_too, told_too};
 pub use slskd::{HttpSlskdConnector, SlskdApi, SlskdClient, SlskdConnector};

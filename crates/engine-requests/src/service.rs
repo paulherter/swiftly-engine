@@ -2,7 +2,7 @@
 //! network; async parts (send to Radarr/Sonarr, queue progress, TMDB, connection tests) do.
 //! Visibility has one rule: a request is seen by its owner and by users with the `manage` or
 //! `view requests` right (SECURITY.md 2.13); everybody else gets `NotFound`. Changing a request
-//! stays with the owner (while pending) and with managers.
+//! stays with the owner (while pending; taking it back, while nothing of it is here) and with managers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,6 @@ use serde::Serialize;
 
 use crate::arr::{
     AddMovie, AddSeries, ArrApi, ArrConnector, ArrError, ArrStatus, Named, QueueItem, RootFolder,
-    user_tag_label,
 };
 use crate::crypto::Seal;
 use crate::discover::DiscoverSource;
@@ -82,8 +81,8 @@ struct Runtime {
     /// TMDB answers for a minute: key -> (stored at, cards)
     cards: BTreeMap<String, (i64, Vec<DiscoverCard>)>,
     details: BTreeMap<(&'static str, i64, String), (i64, TitleDetail)>,
-    /// Raw TMDB answers of the Seerr routes: key -> (stored at, json)
-    raw: BTreeMap<String, (i64, serde_json::Value)>,
+    /// TMDB answers of the rows, the ready-made lists and the Seerr routes: key -> (stored at, answer)
+    raw: BTreeMap<String, (i64, rows::Kept)>,
     /// Shared TMDB budget, in-flight calls and counters (see `rows.rs`).
     tmdb: rows::TmdbState,
     /// request id -> what the last queue poll saw of its download (time left, status, bytes);
@@ -106,12 +105,15 @@ mod cleanup;
 pub(crate) mod file_delete;
 mod held;
 mod hook;
-pub use browse::{CollectionInfo, CollectionPage, Found, FoundPerson, PersonInfo, PersonPage};
+pub use browse::{
+    CollectionInfo, CollectionPage, Found, FoundPerson, PersonInfo, PersonPage, SeasonEpisode,
+};
 pub use cleanup::{CleanupDue, CleanupRun, Removed};
 mod age;
 mod issues;
 mod learn;
 mod live;
+mod name_tags;
 mod overrides;
 mod released;
 mod rows;
@@ -120,6 +122,8 @@ mod seerr_support;
 mod sent;
 mod standard;
 mod stuck;
+mod take_back;
+pub use take_back::{arrived_for, asked_too, told_too};
 mod title_delete;
 mod watchlist;
 mod wish;
@@ -188,6 +192,8 @@ pub struct Requests {
     notes: Arc<Mutex<()>>,
     /// How many open sockets want to hear of requests (see `live.rs`).
     watching: Arc<std::sync::atomic::AtomicUsize>,
+    /// Titles whose tags may be out of line (see `name_tags.rs`).
+    tags_due: Arc<Mutex<name_tags::Due>>,
 }
 
 /// Longest `root_folder` and most `tags` a request may carry.
@@ -489,6 +495,7 @@ impl Requests {
             own_way: title_delete::OWN_WAY,
             notes: Arc::default(),
             watching: Arc::default(),
+            tags_due: Arc::default(),
         }
     }
 
@@ -694,6 +701,7 @@ impl Requests {
     }
 
     fn emit(&self, id: Id) {
+        self.tags_changed(id);
         self.c.sink.emit(Event::RequestChanged { request: id });
     }
 
@@ -853,6 +861,7 @@ impl Requests {
         self.forget_gone(kind, n.tmdb_id, n.is_4k, &asked)?;
         let active = self.c.repo.find_active_all(kind, n.tmdb_id, n.is_4k)?;
         if let Some(newest) = active.first() {
+            self.asked_also(a, &active, &asked)?;
             if kind == RequestKind::Movie {
                 return self.visible_copy(a, newest.clone());
             }
@@ -1064,14 +1073,25 @@ impl Requests {
     }
 
     /// Without what was fulfilled once and has left the library since: such a title can be asked
-    /// for again. `None` when nothing of the request is left.
-    fn still_active(&self, mut r: Request) -> Result<Option<Request>> {
+    /// for again. `None` when nothing of the request is left. A disk that is away takes nothing back: the scan
+    /// leaves its files in the library.
+    fn still_active(&self, r: Request) -> Result<Option<Request>> {
+        // Only the request as a whole is ever called fulfilled before the library has seen it.
+        let fresh = r.state == RequestState::Available && self.now() - r.updated_at < GONE_AFTER_MS;
+        if fresh {
+            return Ok(Some(r));
+        }
+        self.without_gone(r)
+    }
+
+    /// [`Requests::still_active`] for what the library has surely seen.
+    fn without_gone(&self, mut r: Request) -> Result<Option<Request>> {
         let Some(tmdb) = r.tmdb_id else {
             return Ok(Some(r));
         };
         let done = r.state == RequestState::Available
             || r.seasons.iter().any(|s| s.state == RequestState::Available);
-        if !done || self.now() - r.updated_at < GONE_AFTER_MS {
+        if !done {
             return Ok(Some(r));
         }
         let any = self.sent(r.id)?.is_some_and(|s| s.any_picture);
@@ -1144,6 +1164,7 @@ impl Requests {
     }
 
     fn visible_copy(&self, a: &Actor, r: Request) -> Result<Request> {
+        self.tags_changed(r.id);
         // Somebody else's request is not handed out: the caller sees "already requested" as its own
         // only if it is theirs or they manage requests.
         if r.user_id == a.id || self.rights(a)?.view_all() {
@@ -1326,7 +1347,8 @@ impl Requests {
         }
     }
 
-    /// The owner may withdraw a request nobody acted on yet; managers may delete any.
+    /// The owner may withdraw a request nobody acted on yet; managers may delete any. No service hears of it: an own request
+    /// that is under way goes through `take_back`.
     pub fn delete(&self, a: &Actor, id: Id) -> Result<()> {
         let r = self.visible(a, id)?;
         let manage = self.rights(a)?.manage();
@@ -1354,6 +1376,7 @@ impl Requests {
             }
         }
         self.forget_sent(id)?;
+        self.forget_also(id)?;
         if r.user_id == a.id && r.state != RequestState::Declined {
             // The quota still counts it: delete and ask again must not get round the limit.
             self.log_deleted(&r)?;
@@ -1501,10 +1524,12 @@ impl Requests {
                     if let Ok(next) = transition(s.state, &RequestEvent::Library(h)) {
                         s.state = next;
                     }
-                    all &= h == Have::All;
+                    // One that came and went again holds up none of the others.
+                    all &= h == Have::All
+                        || (h == Have::Nothing && s.state == RequestState::Available);
                     any |= h != Have::Nothing;
                 }
-                Ok(if r.seasons.is_empty() || !any {
+                Ok(if r.seasons.is_empty() || !(any || all) {
                     Have::Nothing
                 } else if all {
                     Have::All
@@ -1771,6 +1796,9 @@ impl Requests {
     pub async fn dispatch_approved(&self) -> Result<usize> {
         // The server went down while a title was deleted: its requests are not sent any more.
         self.blocking(Self::broken_off_deletes).await;
+        if let Err(e) = self.call_off().await {
+            tracing::warn!(error = %e, "a request taken back could not be called off");
+        }
         let mut n = 0;
         for r in self.blocking(|s| s.c.repo.approved()).await? {
             match self.dispatch(r.id).await {
@@ -1780,6 +1808,7 @@ impl Requests {
                 Err(e) => tracing::warn!(error = %e, "sending a request failed"),
             }
         }
+        self.tag_titles().await;
         Ok(n)
     }
 
@@ -1863,6 +1892,7 @@ impl Requests {
             Ok(()) => {
                 // Only now: a wrong key is tried once a round.
                 history = self.history_end(&svc, &key).await;
+                self.note_before(&r, &svc, &key).await?;
                 self.send(&mut r, &svc, &key).await
             }
             Err(e) => Err(e),
@@ -1948,9 +1978,13 @@ impl Requests {
 
     /// One send at a time per title: requests for other seasons of a show count as the same title.
     fn sending(&self, r: &Request) -> Arc<tokio::sync::Mutex<()>> {
+        self.sending_title(r.kind, r.tmdb_id)
+    }
+
+    fn sending_title(&self, kind: RequestKind, tmdb: Option<i64>) -> Arc<tokio::sync::Mutex<()>> {
         let mut rt = self.rt();
         rt.sending.retain(|_, turn| Arc::strong_count(turn) > 1);
-        Arc::clone(rt.sending.entry((r.kind.as_str(), r.tmdb_id)).or_default())
+        Arc::clone(rt.sending.entry((kind.as_str(), tmdb)).or_default())
     }
 
     async fn hold(&self, r: Request, note: &str) -> Result<Request> {
@@ -2062,16 +2096,7 @@ impl Requests {
                 tags.push(*t);
             }
         }
-        let user_tag = if svc.extras.tag_requests {
-            self.c
-                .users
-                .get(r.user_id)
-                .ok()
-                .flatten()
-                .map(|u| user_tag_label(&u.name))
-        } else {
-            None
-        };
+        let user_tag = self.tag_to_send(r, svc, api.as_ref()).await;
         match r.kind {
             RequestKind::Movie => {
                 api.add_movie(&AddMovie {
@@ -2357,17 +2382,15 @@ impl Requests {
     }
 
     pub async fn trending(&self, a: &Actor) -> Result<Vec<Marked>> {
-        self.cards(a, "trending".into(), |s| s.trending()).await
+        self.ready_list(a, rows::Call::Trending).await
     }
 
     pub async fn popular(&self, a: &Actor, kind: RequestKind) -> Result<Vec<Marked>> {
-        self.cards(a, format!("popular:{kind:?}"), |s| s.popular(kind))
-            .await
+        self.ready_list(a, rows::Call::Popular(kind)).await
     }
 
     pub async fn upcoming(&self, a: &Actor, kind: RequestKind) -> Result<Vec<Marked>> {
-        self.cards(a, format!("upcoming:{kind:?}"), |s| s.upcoming(kind))
-            .await
+        self.ready_list(a, rows::Call::Upcoming(kind)).await
     }
 
     /// Title detail from the cache or from TMDB.

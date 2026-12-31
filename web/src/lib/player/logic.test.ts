@@ -74,6 +74,8 @@ describe('hls', () => {
     expect(p).toContain('MediaSourceId=f1');
     expect(p).toContain('AudioStreamIndex=2');
     expect(hlsPath('i1', 's1', 'f1')).not.toContain('AudioStreamIndex');
+    expect(hlsPath('i1', 's1', 'f1')).not.toContain('StartMs');
+    expect(hlsPath('i1', 's1', 'f1', 2, 'direct_stream', 61_000.4)).toContain('StartMs=61000');
     expect(p).not.toMatch(/api_key|token/i);
   });
 });
@@ -243,5 +245,17 @@ describe('what stands behind a track', () => {
     expect(trackTech(a(), 'Deutsch')).toBe('AAC');
     expect(trackTech(a(6), 'Deutsch 5.1')).toBe('AAC');
     expect(trackTech({ index: 2, kind: 'subtitle', isDefault: false }, 'Deutsch')).toBe('');
+  });
+});
+
+import { ranDry } from './logic';
+describe('ranDry', () => {
+  const v = { seeking: false, paused: false, currentTime: 100, duration: 7200 };
+  it('is a running film without data, not a jump, a start or the end', () => {
+    expect(ranDry(v, true)).toBe(true);
+    expect(ranDry(v, false)).toBe(false);
+    expect(ranDry({ ...v, seeking: true }, true)).toBe(false);
+    expect(ranDry({ ...v, paused: true }, true)).toBe(false);
+    expect(ranDry({ ...v, currentTime: 7199 }, true)).toBe(false);
   });
 });

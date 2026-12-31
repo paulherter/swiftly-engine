@@ -31,7 +31,7 @@ use engine_requests::Requests;
 
 pub use bridge::{
     Action, Browse, ListArgs, NewRequest, act_on_request, browse, create_request, delete_request,
-    list_requests, title_detail,
+    list_requests, season_detail, title_detail,
 };
 pub use guard::BLOCKED_TEXT;
 pub use json::{iso, media_from_id, media_id, num};

@@ -213,6 +213,12 @@ fn push_filter(b: &mut Built, f: &engine_domain::ItemFilter) {
         }
         b.push(" ");
     }
+    if let Some(ids) = &f.among {
+        // One value however many ids: SQLite takes only so many placeholders.
+        b.push("AND i.id IN (SELECT unhex(value) FROM json_each(?)) ");
+        let hex: Vec<String> = ids.iter().map(|id| format!("\"{}\"", id)).collect();
+        b.bind(format!("[{}]", hex.join(",")));
+    }
     for group in &f.below {
         b.push(
             "AND i.id IN (WITH RECURSIVE e(id, depth) AS (SELECT id, 1 FROM item WHERE parent_id IN ",
@@ -326,7 +332,12 @@ fn push_filter(b: &mut Built, f: &engine_domain::ItemFilter) {
         b.bind(i64::from(v));
     }
     if !f.series_status.is_empty() {
-        b.push("AND i.kind = 'series' AND EXISTS (SELECT 1 FROM item_value sv WHERE sv.item_id = i.id AND sv.kind = 'status' AND sv.value IN ");
+        b.push(if f.among.is_some() {
+            "AND +i.kind = 'series' "
+        } else {
+            "AND i.kind = 'series' "
+        });
+        b.push("AND EXISTS (SELECT 1 FROM item_value sv WHERE sv.item_id = i.id AND sv.kind = 'status' AND sv.value IN ");
         b.placeholders(f.series_status.len());
         for s in &f.series_status {
             b.bind(s.as_str().to_owned());
@@ -408,8 +419,15 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
         b.bind(idb(&user).to_vec());
     }
     b.push("WHERE 1 = 1 ");
+    // `+` keeps SQLite off the indexes by kind and by library. Without statistics (a server just read in) it takes them
+    // before a list of known titles and reads every film.
+    let by_id = q.filter.among.is_some();
     if let Some(lib) = q.library {
-        b.push("AND i.library_id = ? ");
+        b.push(if by_id {
+            "AND +i.library_id = ? "
+        } else {
+            "AND i.library_id = ? "
+        });
         b.bind(idb(&lib).to_vec());
     }
     match (q.parent, q.recursive) {
@@ -440,7 +458,11 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
         (None, _) => {}
     }
     if let Some(libs) = &q.visibility.libraries {
-        b.push("AND i.library_id IN ");
+        b.push(if by_id {
+            "AND +i.library_id IN "
+        } else {
+            "AND i.library_id IN "
+        });
         b.placeholders(libs.len());
         for l in libs {
             b.bind(idb(l).to_vec());
@@ -461,7 +483,11 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
         // the kind sees them.
         b.push("AND i.kind <> 'extra' ");
     } else {
-        b.push("AND i.kind IN ");
+        b.push(if by_id {
+            "AND +i.kind IN "
+        } else {
+            "AND i.kind IN "
+        });
         b.placeholders(q.kinds.len());
         for k in &q.kinds {
             b.bind(k.as_str().to_owned());

@@ -11,26 +11,18 @@
   import type { DiscoverCard, Item, PersonDetail } from '#lib/api/types';
   import { filmsOf, newestFirst, notHere, sameName, shareTitle } from '#lib/outside-person';
   import { requestsFlag } from '#lib/state/requests.svelte';
-  import { settle, loading, type Load } from '#lib/state/load';
+  import { personPage } from '#lib/pages';
+  import { Visit } from '#lib/state/visit.svelte';
   import { lang, t } from '#lib/i18n';
 
-  let view = $state<Load<PersonDetail>>(loading);
+  // Before the page's state: opening one sets it.
+  let photo = $state<'wait' | 'in' | 'none'>('wait');
+  const visit = new Visit(personPage, () => page.params.id ?? '', () => (photo = 'wait'));
+  const view = $derived(visit.view);
   // Until the title is there the colour one comes from stays; then the page of the title says its own.
   stands(() => (view.kind === 'loading' || view.kind === 'ready' ? undefined : plain));
-  let photo = $state<'wait' | 'in' | 'none'>('wait');
-  const id = $derived(page.params.id ?? '');
+  const id = $derived(visit.id);
 
-  async function load() {
-    const i = id;
-    view = loading;
-    photo = 'wait';
-    const r = await settle(() => v1.person(i));
-    if (i === id) view = r;
-  }
-  $effect(() => {
-    void id;
-    void load();
-  });
   // The titles that are not here, for who may ask for them; the page never waits for them. Without a number (NFO file) the
   // person is looked up by name, and only somebody who shares a title with the one here counts.
   let away = $state<DiscoverCard[]>([]);
@@ -57,9 +49,9 @@
   const born = (ms?: number) => (ms ? t('Geboren am {date}', { date: new Intl.DateTimeFormat(lang, { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(ms)) }) : '');
   // The light at the top takes the hue of the photo, else of the newest title.
   const light = (p: PersonDetail) => {
-    if (p.imageTag && photo !== 'none') return { id: p.id, rev: p.imageTag };
+    if (p.imageTag && photo !== 'none') return { id: p.id, of: p.imageTag };
     const first = newestFirst(p.credits).find((i) => i.images?.primary ?? i.image);
-    return first ? { id: first.id, rev: first.rev } : null;
+    return first ? { id: first.id, of: first } : null;
   };
 </script>
 
@@ -81,7 +73,7 @@
   </TitlePage>
 {:else}
   <div class="content pad-top">
-    <StateView state={view} retry={load}>
+    <StateView state={view} retry={visit.load}>
       {#snippet skeleton()}
         <span class="s-face sk round"></span>
         <div class="sk name"></div>

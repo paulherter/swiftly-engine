@@ -29,6 +29,7 @@ mod old_missing;
 mod ops;
 mod ops1;
 mod optimize;
+mod play_start;
 mod playlists;
 mod request_rounds;
 mod selfupdate_check;

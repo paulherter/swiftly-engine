@@ -1029,7 +1029,7 @@ pub async fn request_get(State(st): State<SeerrState>, a: Authed, Path(n): Path<
 pub async fn request_delete(State(st): State<SeerrState>, a: Authed, Path(n): Path<i64>) -> Res {
     let r = find(&st, &a, n).await?;
     let (svc, who) = (st.svc.clone(), a.actor);
-    blk(move || svc.delete(&who, r.id)).await?;
+    svc.take_back(&who, r.id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

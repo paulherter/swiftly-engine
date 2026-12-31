@@ -1,4 +1,5 @@
 import { v1 } from '../api/client';
+import { ApiError } from '../api/core';
 import type { RequestRow } from '../api/types';
 import { events } from './events';
 
@@ -32,14 +33,18 @@ export function needsOf(r: Pick<RequestRow, 'state' | 'itemId'>): Needs {
 export const mostUrgent = (l: Needs[]): Needs => (l.includes('soon') ? 'soon' : l.includes('news') ? 'news' : 'off');
 
 /** Two answers can overtake each other: the newer one counts. */
-export const newer = (was: RequestRow | null | undefined, now: RequestRow): RequestRow => (was && was.id === now.id && (was.updatedAt ?? 0) > (now.updatedAt ?? Infinity) ? was : now);
+export const newer = <T extends { id: string; updatedAt?: number }>(was: T | null | undefined, now: T): T => (was && was.id === now.id && (was.updatedAt ?? 0) > (now.updatedAt ?? Infinity) ? was : now);
 
-export interface Follow {
+export interface Follow<T = RequestRow> {
   /** asks the engine and shows the answer */
   look: () => Promise<void>;
   needs: () => Needs;
   /** a request the engine told of */
-  told: (r: RequestRow) => void;
+  told: (r: T) => void;
+  /** one was taken back or deleted */
+  gone?: (id: string) => void;
+  /** the message that tells of them: those of music have their own */
+  type?: 'request' | 'music_request';
   /** whether the socket speaks of these requests at all */
   tells?: () => boolean;
 }
@@ -47,7 +52,7 @@ type Link = Pick<typeof events, 'up' | 'hold' | 'on' | 'onLink'>;
 
 /** Keeps requests on an open page as they are on the server: by the shared socket, and by looks of its own where the
  *  socket is not there. Nothing runs while the page is hidden. `changed` starts the looks over, `stop` ends it all. */
-export function follow(f: Follow, link: Link = events): { changed: () => void; stop: () => void } {
+export function follow<T = RequestRow>(f: Follow<T>, link: Link = events): { changed: () => void; stop: () => void } {
   let tries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let looking = false;
@@ -80,10 +85,11 @@ export function follow(f: Follow, link: Link = events): { changed: () => void; s
     else plan();
   };
   const off = [
-    link.on('request', (m) => {
-      f.told(m.request as RequestRow);
+    link.on(f.type ?? 'request', (m) => {
+      f.told(m.request as T);
       changed();
     }),
+    ...(f.gone ? [link.on('request_removed', (m) => f.gone?.(String(m.id)))] : []),
     // What happened while nobody listened is asked for once.
     link.onLink((up) => (up ? seen() : changed())),
     link.hold()
@@ -105,8 +111,9 @@ export function follow(f: Follow, link: Link = events): { changed: () => void; s
 const PATIENCE = 6;
 
 /** Follows the one request of a page. Fulfilled and playable come together: until the library has the title the page keeps
- *  what it says. `find`: its page in the library, '' while there is none. `show` gets that page as soon as there is one. */
-export function followRequest(o: { id: string; now: () => RequestRow | null; itemId: () => string; find: (r: RequestRow) => Promise<string>; show: (r: RequestRow, itemId: string) => void }, link: Link = events): { stop: () => void } {
+ *  what it says. `find`: its page in the library, '' while there is none. `show` gets that page as soon as there is one.
+ *  `gone`: it was taken back or deleted in another window; nothing follows after that. */
+export function followRequest(o: { id: string; now: () => RequestRow | null; itemId: () => string; find: (r: RequestRow) => Promise<string>; show: (r: RequestRow, itemId: string) => void; gone: () => void }, link: Link = events): { stop: () => void } {
   /** fulfilled, but its title is not found yet */
   let held: RequestRow | null = null;
   let waited = 0;
@@ -127,11 +134,25 @@ export function followRequest(o: { id: string; now: () => RequestRow | null; ite
     held = null;
     o.show(row, itemId);
   }
+  function stop() {
+    ended = true;
+    live.stop();
+  }
+  function gone() {
+    if (ended) return;
+    stop();
+    o.gone();
+  }
   const live = follow(
     {
       look: async () => {
-        const r = await v1.oneRequest(o.id);
-        if (!ended) await take(r);
+        try {
+          const r = await v1.oneRequest(o.id);
+          if (!ended) await take(r);
+        } catch (e) {
+          // Nobody told of it: the server does not know it any more.
+          if (e instanceof ApiError && e.code === 'not_found') gone();
+        }
       },
       needs: () => {
         const r = o.now();
@@ -140,16 +161,12 @@ export function followRequest(o: { id: string; now: () => RequestRow | null; ite
       told: (r) => {
         if (r.id === o.id) void take(r).then(() => !ended && live.changed());
       },
+      gone: (id) => id === o.id && gone(),
       tells: () => isTold(o.id)
     },
     link
   );
-  return {
-    stop() {
-      ended = true;
-      live.stop();
-    }
-  };
+  return { stop };
 }
 
 export const onItsWay = (r: Pick<RequestRow, 'state'>): boolean => r.state === 'pending' || r.state === 'approved' || r.state === 'processing';

@@ -41,6 +41,7 @@ USER_X /discover/popular
 USER_X /discover/upcoming
 USER_X /discover/poster
 USER_X /discover/{kind}/{id}
+USER_X /discover/tv/{id}/season/{season}
 USER_X /discover/person/{id}
 USER_X /discover/collection/{id}
 USER_X /discover/{kind}/{id}/similar
@@ -136,6 +137,7 @@ USER /music/requests
 USER /music/requests/rights
 USER /music/requests/{id}
 USER /music/requests/{id}/approve
+USER /music/requests/{id}/retry
 USER /music/requests/{id}/decline
 ADMIN /admin/music-request-rights
 USER /music-requests/albums/{mbid}

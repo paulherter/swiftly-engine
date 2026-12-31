@@ -5,7 +5,9 @@
 use crate::common;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Extension;
 use axum::http::{Method, StatusCode};
@@ -292,4 +294,212 @@ async fn a_long_move_goes_on_as_a_job_and_the_page_fetches_its_answer() {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK);
+}
+
+/// An old server that is read until the test lets the answer go or the work is ended.
+#[derive(Default)]
+struct Reading {
+    begun: AtomicUsize,
+    ended: AtomicBool,
+    through: AtomicBool,
+}
+
+impl engine_api_swiftly::ImportRunning for Reading {
+    fn at(&self) -> Option<Value> {
+        Some(json!({"step": "states", "done": 4, "total": 25}))
+    }
+    fn cancel(&self) {
+        self.ended.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Old(Arc<Reading>);
+
+impl ImportService for Old {
+    fn run(&self, r: ImportRequest) -> engine_domain::Result<Value> {
+        r.watch
+            .follow(Arc::<Reading>::clone(&self.0) as Arc<dyn engine_api_swiftly::ImportRunning>);
+        self.0.begun.fetch_add(1, Ordering::Relaxed);
+        // Not for ever: the runtime of a test waits for this at its end.
+        for _ in 0..5000 {
+            if self.0.through.load(Ordering::Relaxed) {
+                break;
+            }
+            if self.0.ended.load(Ordering::Relaxed) {
+                return Err(engine_domain::EngineError::invalid(
+                    "cancelled",
+                    "the move was cancelled",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(json!({"dryRun": r.dry_run}))
+    }
+    fn detect(&self) -> engine_domain::Result<Value> {
+        Ok(json!({}))
+    }
+    fn suggest(&self, _r: ImportRequest) -> engine_domain::Result<Value> {
+        Ok(json!({}))
+    }
+}
+
+/// `silent` and `closed` in milliseconds.
+fn reading(w: &mut common::World, silent: u64, closed: u64) -> Arc<Reading> {
+    let old = Arc::new(Reading::default());
+    w.app = w
+        .app
+        .clone()
+        .layer(Extension(
+            Arc::new(Old(Arc::clone(&old))) as Arc<dyn ImportService>
+        ))
+        .layer(Extension(engine_api_swiftly::ImportPatience(
+            Duration::from_millis(20),
+        )))
+        .layer(Extension(engine_api_swiftly::ImportLeaving {
+            silent: Duration::from_millis(silent),
+            closed: Duration::from_millis(closed),
+        }));
+    old
+}
+
+fn search(token: &str, dry: bool) -> Value {
+    json!({"source": "jellyfin", "url": "http://10.0.0.3:8096", "token": token, "dryRun": dry, "background": true})
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// Two windows, a reload, an impatient second press: the old server is read once, and everybody gets the report.
+#[tokio::test]
+async fn the_same_search_joins_the_one_that_runs() {
+    let mut w = world();
+    let old = reading(&mut w, 60_000, 60_000);
+    let root = w.login("root").await;
+    let mut tickets = Vec::new();
+    for _ in 0..3 {
+        let r = w
+            .send(post("/admin/import", search("k-1", true)).token(&root))
+            .await;
+        assert_eq!(r.status, StatusCode::ACCEPTED);
+        assert_eq!(
+            r.json()["progress"],
+            json!({"step": "states", "done": 4, "total": 25})
+        );
+        tickets.push(format!(
+            "/admin/import/jobs/{}",
+            r.json()["job"].as_str().unwrap()
+        ));
+    }
+    assert_eq!(old.begun.load(Ordering::Relaxed), 1);
+    assert!(tickets[0] != tickets[1] && tickets[1] != tickets[2]);
+    // Another key, or a run that writes, is another question.
+    for other in [search("k-2", true), search("k-1", false)] {
+        w.send(post("/admin/import", other).token(&root)).await;
+    }
+    until("three runs", || old.begun.load(Ordering::Relaxed) == 3).await;
+    old.through.store(true, Ordering::Relaxed);
+    for t in &tickets {
+        let mut r = w.send(get(t).token(&root)).await;
+        while r.status == StatusCode::ACCEPTED {
+            r = w.send(get(t).token(&root)).await;
+        }
+        assert_eq!(
+            (r.status, r.json()["dryRun"].as_bool()),
+            (StatusCode::OK, Some(true))
+        );
+    }
+    // What is through is not handed to who asks later: the old server may have changed.
+    let r = w
+        .send(post("/admin/import", search("k-1", true)).token(&root))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(old.begun.load(Ordering::Relaxed), 4);
+}
+
+async fn ticket(w: &common::World, root: &str, dry: bool) -> String {
+    let r = w
+        .send(post("/admin/import", search("k-1", dry)).token(root))
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED);
+    format!("/admin/import/jobs/{}", r.json()["job"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn closing_the_last_window_ends_the_reading_but_not_one_of_two() {
+    let mut w = world();
+    let old = reading(&mut w, 60_000, 60);
+    let (root, alice) = (w.login("root").await, w.login("alice").await);
+    let (mine, theirs) = (ticket(&w, &root, true).await, ticket(&w, &root, true).await);
+    let close = |t: &str| get(t).method(Method::DELETE);
+    assert_eq!(w.send(close(&mine)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        w.send(close(&mine).token(&alice)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let r = w.send(close(&mine).token(&root)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!old.ended.load(Ordering::Relaxed), "somebody still waits");
+    assert_eq!(
+        w.send(get(&theirs).token(&root)).await.status,
+        StatusCode::ACCEPTED
+    );
+    w.send(close(&theirs).token(&root)).await;
+    until("the end of the reading", || {
+        old.ended.load(Ordering::Relaxed)
+    })
+    .await;
+    // The next search does not join what was ended.
+    old.ended.store(false, Ordering::Relaxed);
+    ticket(&w, &root, true).await;
+    until("a new reading", || old.begun.load(Ordering::Relaxed) == 2).await;
+    old.through.store(true, Ordering::Relaxed);
+}
+
+/// A browser that died says nothing.
+#[tokio::test]
+async fn a_search_nobody_asks_about_ends_by_itself() {
+    let mut w = world();
+    let old = reading(&mut w, 600, 60);
+    let root = w.login("root").await;
+    let t = ticket(&w, &root, true).await;
+    for _ in 0..40 {
+        let r = w.send(get(&t).token(&root)).await;
+        assert_eq!(
+            r.status,
+            StatusCode::ACCEPTED,
+            "it is asked for all the time"
+        );
+    }
+    until("the end of the reading", || {
+        old.ended.load(Ordering::Relaxed)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_run_that_writes_goes_on_without_a_window() {
+    let mut w = world();
+    let old = reading(&mut w, 60, 60);
+    let root = w.login("root").await;
+    let t = ticket(&w, &root, false).await;
+    w.send(get(&t).method(Method::DELETE).token(&root)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!old.ended.load(Ordering::Relaxed));
+    old.through.store(true, Ordering::Relaxed);
+    let mut r = w.send(get(&t).token(&root)).await;
+    while r.status == StatusCode::ACCEPTED {
+        r = w.send(get(&t).token(&root)).await;
+    }
+    assert_eq!(
+        (r.status, r.json()["dryRun"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
 }

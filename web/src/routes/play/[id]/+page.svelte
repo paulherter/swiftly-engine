@@ -5,7 +5,8 @@
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { isShelfItem } from '#lib/state/shelves';
   import { resolve } from '$app/paths';
-  import { v1, ApiError, browserCapabilities, engineUrl, measureBandwidth } from '#lib/api/client';
+  import { v1, ApiError, browserCapabilities, engineUrl, forgetLineSpeed, measureBandwidth, networkNo } from '#lib/api/client';
+  import { numberOf, type ErrorNumber } from '#lib/api/core';
   import { everyPage } from '#lib/api/every-page';
   import type { Item, PlanPart, PlanResponse } from '#lib/api/types';
   import { holdLine, lineFree } from '#lib/player/live-line';
@@ -22,6 +23,7 @@
   import { loadAccountLook, saveAccountLook } from '#lib/player/look-account';
   import { skipOffer, skipShown, skipTarget, skipStep, skipClockIdle, type SkipClock } from '#lib/player/skip';
   import { usable as trickplayUsable } from '#lib/player/trickplay';
+  import { warmPlayer } from '#lib/player/warm';
   import Btn from '#lib/parts/Btn.svelte';
   import ChannelsMenu from '#lib/player/ui/ChannelsMenu.svelte';
   import EpisodesMenu from '#lib/player/ui/EpisodesMenu.svelte';
@@ -46,8 +48,8 @@
   import Volume from '#lib/player/ui/Volume.svelte';
   import NextCard from '#lib/player/ui/NextCard.svelte';
   import type { QualityLevel } from '#lib/player/engine/types';
-  import { SKIP_S, audioFile, audioRoute, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, needsHlsFor, ordered, placeFile, planNeedsPlayer, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
-  import { NativeEngine } from '#lib/player/engine/native';
+  import { SKIP_S, audioFile, audioRoute, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, needsHlsFor, ordered, placeFile, planNeedsPlayer, ranDry, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedNumber, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
+  import { NativeEngine, ownHlsPlayer } from '#lib/player/engine/native';
   import { SideAudio, type SideState } from '#lib/player/engine/sideaudio';
   import { decoderPresent, setSideAudioSetting, sideAudioSetting, sideAudioSupported } from '#lib/player/engine/sideaudio/availability';
   import type { SubtitleSpec } from '#lib/player/engine/types';
@@ -171,9 +173,15 @@
   /** The length of the film in s, from the length of the loaded file. */
   const wholeS = (fileS: number) => wholeMs(parts) / 1000 || base / 1000 + fileS;
   let engine: NativeEngine | null = null;
-  // The line speed measured once per page (kbit/s) and the levels of a running ladder, for the settings sheet.
+  // The line speed measured once per title and network (kbit/s) and the levels of a running ladder, for the settings sheet.
   let lineKbps: number | undefined;
-  let measured = false;
+  let line: Promise<number | undefined> | undefined;
+  let lineOf = 0;
+  function lineNow() {
+    if (line && lineOf === networkNo()) return line;
+    lineOf = networkNo();
+    return (line = measureBandwidth());
+  }
   let levels = $state<QualityLevel[]>([]);
   let curLevel = $state(-1);
   let autoLevel = $state(true);
@@ -219,19 +227,15 @@
     const keep = started ? at : storedMs(item);
     notice = '';
     try {
-      caps = await browserCapabilities();
-      if (!measured) {
-        measured = true;
-        // Fetch the hls.js chunk while the speed test runs (it used to start only after the plan came back).
-        void import('hls.js').catch(() => {});
-        lineKbps = await measureBandwidth();
-      }
+      [caps, lineKbps] = await Promise.all([browserCapabilities(), lineNow()]);
       if (my !== loadToken) return;
       const part = into ? { fileId: into.fileId, atMs: Math.max(0, at - into.offsetMs) } : partAt(parts, at);
       const p = await v1.plan({ itemId: item.id, fileId: part?.fileId ?? fileId, capabilities: caps, startMs: part?.atMs ?? at, audioIndex, subtitleIndex: undefined, maxBitrateKbps: lineKbps });
       // The answer came too late: the server has already opened this session, so it is ended here.
       if (my !== loadToken) return dropSession(p.playSessionId, keep);
       session = p.playSessionId;
+      // Converted because of the line: that is not decided on an old number twice.
+      if (p.method === 'transcode' && p.reasons.includes('bitrate_too_high')) forgetLineSpeed();
       if (p.parts?.length && !parts.length) {
         parts = p.parts;
         if (fileId) {
@@ -266,7 +270,9 @@
       if (p.ladderUrl && audioIndex === undefined) {
         p.hls = p.ladderUrl;
       } else if (needsHlsFor(p.method, p.streams, audioIndex)) {
-        p.hls = hlsPath(item.id, p.playSessionId, p.fileId, audioIndex ?? p.audioIndex, p.method);
+        // Safari's own player opens every list at its beginning and jumps then: there the place would start ffmpeg twice.
+        const begins = ownHlsPlayer(video ?? document.createElement('video')) ? undefined : p.startMs;
+        p.hls = hlsPath(item.id, p.playSessionId, p.fileId, audioIndex ?? p.audioIndex, p.method, begins);
       } else if (planNeedsPlayer(p, audioIndex)) {
         view = { kind: 'unsupported', reason: unsupportedReason(p.reasons), causes: unsupportedCauses(p.reasons), plan: p };
         return;
@@ -292,7 +298,7 @@
             if (my === loadToken) void plan(at, into);
           }, next.waitS * 1000);
         } else {
-          view = { kind: 'error', message: t('Der Server ist gerade ausgelastet. Gleich geht es wieder.') };
+          view = { kind: 'error', message: t('Der Server ist gerade ausgelastet. Gleich geht es wieder.'), number: numberOf(e) };
         }
         return;
       }
@@ -302,7 +308,7 @@
         }, 2000);
         return;
       }
-      view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e) };
+      view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e), number: numberOf(e) };
     }
   }
 
@@ -329,10 +335,16 @@
     holdAfterMove = false;
     clearTimeout(busyTimer);
     view = { kind: 'loading' };
+    // Another title: until its own names are there it has none, not those of the one before.
+    if (!live && item?.id !== id) heading = { title: '', sub: '' };
     item = null;
     picked = false;
     prefsLoad = loadPlayPrefs().then((p) => void (prefs = p));
     if (liveKind === 'channel') return void startLive();
+    // What the plan needs is asked for beside the title, not after it.
+    warmPlayer();
+    line = undefined;
+    void lineNow();
     try {
       const it = await v1.item(id);
       if (my !== loadToken) return;
@@ -342,9 +354,10 @@
         return;
       }
       item = it;
-      const names = await titles(it);
-      if (my !== loadToken) return;
-      heading = names;
+      // The names above the picture come beside the plan: the film does not wait for them.
+      void titles(it).then((names) => {
+        if (!gone && item?.id === it.id) heading = names;
+      });
       void loadNext(it);
       const q = queryParam(page.url, 'start');
       const f = queryParam(page.url, 'file');
@@ -356,7 +369,7 @@
       await plan(q === '' ? resumeMs(it) : Number(q) || 0);
     } catch (e) {
       if (my !== loadToken) return;
-      view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e) };
+      view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof Error ? e.message : String(e), number: numberOf(e) };
     }
   }
 
@@ -368,7 +381,7 @@
   let stationTries = 0;
   let playingSince = 0;
   /** The channel broke off or does not start: close it and open it again, later each time. */
-  function stationAway(message = t('Der Sender antwortet gerade nicht.')) {
+  function stationAway(message = t('Der Sender antwortet gerade nicht.'), number?: ErrorNumber) {
     if (gone) return;
     endSession();
     engine?.unload();
@@ -378,7 +391,7 @@
     const wait = stationWaitMs(stationTries++);
     away = wait !== null;
     // The last picture stays; without one the page says it.
-    if (!started || wait === null) view = { kind: 'error', message };
+    if (!started || wait === null) view = { kind: 'error', message, number };
     clearTimeout(retryTimer);
     if (wait !== null) retryTimer = setTimeout(() => void startLive(), wait);
   }
@@ -414,13 +427,13 @@
     } catch (e) {
       if (my !== loadToken) return;
       if (e instanceof ApiError && e.code === 'live_format_unsupported') {
-        view = { kind: 'error', message: t('Dieser Sender sendet in einem Format, das dein Browser nicht abspielen kann.'), app: true };
+        view = { kind: 'error', message: t('Dieser Sender sendet in einem Format, das dein Browser nicht abspielen kann.'), app: true, number: numberOf(e) };
         return;
       }
-      if (e instanceof ApiError && e.code === 'tuner_busy') return stationAway(t('Alle Tuner sind gerade belegt.'));
-      if (e instanceof ApiError && (e.code === 'external_failed' || (away && (e.kind === 'offline' || e.status === 429)))) return stationAway();
+      if (e instanceof ApiError && e.code === 'tuner_busy') return stationAway(t('Alle Tuner sind gerade belegt.'), numberOf(e));
+      if (e instanceof ApiError && (e.code === 'external_failed' || (away && (e.kind === 'offline' || e.status === 429)))) return stationAway(undefined, numberOf(e));
       away = false;
-      view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof ApiError && e.code === 'not_found' ? t('Diesen Sender gibt es nicht mehr.') : e instanceof ApiError && e.code === 'forbidden' ? t('Das darfst du nicht.') : t('Der Sender antwortet nicht.') };
+      view = e instanceof ApiError && e.kind === 'offline' ? { kind: 'offline' } : { kind: 'error', message: e instanceof ApiError && e.code === 'not_found' ? t('Diesen Sender gibt es nicht mehr.') : e instanceof ApiError && e.code === 'forbidden' ? t('Das darfst du nicht.') : t('Der Sender antwortet nicht.'), number: numberOf(e) };
     }
   }
 
@@ -1380,7 +1393,11 @@
       paused = true;
       report('progress');
     }}
-    onwaiting={() => (waiting = true)}
+    onwaiting={() => {
+      waiting = true;
+      // The line is slower than it was measured: the next film asks again.
+      if (video && !live && !moving && ranDry(video, started)) forgetLineSpeed();
+    }}
     onplaying={() => ((waiting = away = paused = false), (started = true), (playingSince ||= Date.now()))}
     oncanplay={() => (waiting = false)}
     ontimeupdate={() => {
@@ -1502,13 +1519,13 @@
   {:else if view.kind === 'unsupported'}
     {@const off = view.reason === 'transcoding_off'}
     {@const turnOn = off && account.user?.isAdmin === true}
-    <StatusPage title={t('Das spielt dein Browser nicht ab')} text={off || view.reason === 'transcoding_not_allowed' ? `${off ? t('Umwandeln ist auf diesem Server aus.') : t('Dein Konto darf auf diesem Server nicht umwandeln.')} ${t('Die Swiftly Player App spielt es ab.')}` : t('Die Swiftly Player App spielt es ab.')} n="nomonitor">
+    <StatusPage title={t('Das spielt dein Browser nicht ab')} text={off || view.reason === 'transcoding_not_allowed' ? `${off ? t('Umwandeln ist auf diesem Server aus.') : t('Dein Konto darf auf diesem Server nicht umwandeln.')} ${t('Die Swiftly Player App spielt es ab.')}` : t('Die Swiftly Player App spielt es ab.')} number={unsupportedNumber(view.reason)} n="nomonitor">
       {#if turnOn}<Btn compact href={resolve('/settings/convert')}>{t('Umwandeln einschalten')}</Btn>{/if}
       {#if PLAYER_URL}<Btn kind={turnOn ? 'side' : 'main'} compact n="out" href={PLAYER_URL}>{t('Swiftly Player holen')}</Btn>{/if}
       <Btn kind="side" compact onclick={close}>{t('Schließen')}</Btn>
     </StatusPage>
   {:else}
-    <StatusPage title={t('Das startet nicht')} text={view.app ? `${errorText(view.message)} ${live ? t('Läuft in Swiftly Player') : t('Die Swiftly Player App spielt es ab.')}` : away ? `${errorText(view.message)} ${t('Swiftly versucht es weiter.')}` : errorText(view.message)} n="warn">
+    <StatusPage title={t('Das startet nicht')} text={view.app ? `${errorText(view.message)} ${live ? t('Läuft in Swiftly Player') : t('Die Swiftly Player App spielt es ab.')}` : away ? `${errorText(view.message)} ${t('Swiftly versucht es weiter.')}` : errorText(view.message)} number={view.number} n="warn">
       {#if view.app && PLAYER_URL}<Btn compact n="out" href={PLAYER_URL}>{t('Swiftly Player holen')}</Btn>{/if}
       <Btn kind={view.app && PLAYER_URL ? 'side' : 'main'} compact n="reload" onclick={() => start()}>{t('Erneut versuchen')}</Btn>
       <Btn kind="side" compact onclick={close}>{t('Schließen')}</Btn>

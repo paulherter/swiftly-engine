@@ -971,6 +971,10 @@ pub(crate) struct RawPlaylist {
     pub owner: Option<Id>,
     /// `PlaylistMediaType` / `MediaType` said `Audio`.
     pub audio: bool,
+    /// Everybody sees it.
+    pub public: bool,
+    /// Public, or shown to somebody beside the owner.
+    pub shared: bool,
     /// Members named inside the playlist's own `Data` JSON.
     pub listed: Vec<(Option<String>, Option<Id>)>,
 }
@@ -994,11 +998,21 @@ pub(crate) fn raw_playlist(
         .or_else(|| owner_column.and_then(guid))
         .filter(|o| *o != Id::default());
     let audio = text("PlaylistMediaType").or(media_type) == Some("Audio");
+    let set = |k: &str| json.as_ref().and_then(|v| v.get(k));
+    let public = set("OpenAccess").and_then(|v| v.as_bool()) == Some(true);
+    let people = set("Shares").and_then(|v| v.as_array());
+    let other = |p: &serde_json::Value| {
+        let who = p.get("UserId").and_then(|v| v.as_str()).and_then(guid);
+        who.is_none() || who != owner
+    };
+    let shared = public || people.is_some_and(|p| p.iter().any(other));
     RawPlaylist {
         id,
         name: name.unwrap_or_default(),
         owner,
         audio,
+        public,
+        shared,
         listed: linked_entries(data),
     }
 }
@@ -1058,6 +1072,12 @@ pub(crate) fn fill_playlists(
         };
         if audio {
             used_tracks.extend(members.iter().copied());
+        }
+        if p.shared && db.users.len() > 1 {
+            db.shared_playlists.insert(p.id);
+        }
+        if p.public {
+            db.public_playlists.insert(p.id);
         }
         out.push(SrcPlaylist {
             id: p.id,

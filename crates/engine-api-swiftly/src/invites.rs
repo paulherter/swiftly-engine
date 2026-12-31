@@ -107,6 +107,8 @@ fn gone() -> Response {
             .unwrap_or_default()
             .into(),
         request_id: current_request_id(),
+        number: crate::error_numbers::number("invite_gone", "").map(Into::into),
+        number_page: None,
     };
     (StatusCode::GONE, Json(body)).into_response()
 }

@@ -3,7 +3,7 @@
   // A tap on the capsule opens it large. Sizes: MINI-PLAYER.md of the draft.
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { v1 } from '../api/client';
+  import { v1, type Marked } from '../api/client';
   import { remoteApi } from '../api/remote';
   import { seriesOf } from '../api/series';
   import type { Item } from '../api/types';
@@ -19,7 +19,7 @@
   import RemotePlayer from './RemotePlayer.svelte';
 
   // What was there last stays on while the bar slides away.
-  let shown = $state<{ id: string; name: string; text: string; device: string; sign: ReturnType<typeof deviceSign>; art: { id: string; rev?: number; wide: boolean; tall: boolean } | null; run: number } | null>(null);
+  let shown = $state<{ id: string; name: string; text: string; device: string; sign: ReturnType<typeof deviceSign>; art: { id: string; of: Marked; wide: boolean; tall: boolean } | null; run: number } | null>(null);
   let wide = $state(true);
   let large = $state(false);
   let pulled = $state<number | null>(null);
@@ -57,7 +57,7 @@
     const k = known?.item.id === p.itemId ? known : null;
     const of = k?.series ?? k?.item;
     const name = k?.series ? `${k.series.title}${episodeCode(k.item) && ` · ${episodeCode(k.item)}`}` : (k?.item.title ?? p.title ?? '');
-    shown = { id: p.itemId, name, text: d.deviceName, device: d.id, sign: deviceSign(d), art: of ? { id: of.id, rev: of.rev, wide: hasPicture(of.images, 'backdrop'), tall: hasPicture(of.images, 'primary') } : null, run: p.runtimeMs ?? k?.item.runtimeMs ?? 0 };
+    shown = { id: p.itemId, name, text: d.deviceName, device: d.id, sign: deviceSign(d), art: of ? { id: of.id, of, wide: hasPicture(of.images, 'backdrop'), tall: hasPicture(of.images, 'primary') } : null, run: p.runtimeMs ?? k?.item.runtimeMs ?? 0 };
   });
 
   const say = (job: Promise<unknown>) => void job.catch(() => toast(t('{name} antwortet nicht', { name: shown?.text ?? '' }), 'warn'));
@@ -93,7 +93,7 @@
   </div>
 {/snippet}
 {#snippet who()}
-  <span class="s-cov" class:s-c={wide}>{#if shown?.art}<Art id={shown.art.id} kind={shown.art.wide ? 'backdrop' : 'primary'} has={shown.art.wide || shown.art.tall} width={240} rev={shown.art.rev} symbol="film" eager />{/if}</span>
+  <span class="s-cov" class:s-c={wide}>{#if shown?.art}<Art id={shown.art.id} kind={shown.art.wide ? 'backdrop' : 'primary'} has={shown.art.wide || shown.art.tall} width={240} of={shown.art.of} symbol="film" eager />{/if}</span>
   <span class="s-two"><b>{shown?.name}</b><span>{#if shown}<Sign n={shown.sign} />{/if}{shown?.text}</span></span>
 {/snippet}
 

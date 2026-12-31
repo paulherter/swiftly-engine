@@ -24,6 +24,8 @@ pub struct Home {
     pub next_up: Vec<ItemView>,
     /// Per visible library, newest first.
     pub latest: Vec<(engine_domain::Library, Vec<ItemView>)>,
+    /// Every series an episode of the two lists above belongs to, once.
+    pub series: Vec<ItemView>,
 }
 
 impl Core {
@@ -51,20 +53,33 @@ impl Core {
             let items = self.latest(s, Some(lib.id), limit)?;
             latest.push((lib, items));
         }
+        let continue_watching = self.resume(s, None, limit)?;
+        let next_up = self.next_up_uncached(
+            s,
+            &crate::NextUpQuery {
+                series: None,
+                parent: None,
+                limit,
+                start: 0,
+                enable_resumable: true,
+                date_cutoff: None,
+            },
+        )?;
+        let mut of: Vec<Id> = continue_watching
+            .iter()
+            .chain(&next_up)
+            .filter_map(|v| v.series.as_ref().map(|x| x.0))
+            .collect();
+        of.sort();
+        of.dedup();
+        let rows = self.r().items.by_ids(&of)?.into_values();
+        let rows = rows.filter(|r| self.visible(s, r)).collect();
+        let series = self.enrich(s, rows, false)?;
         Ok(Home {
-            continue_watching: self.resume(s, None, limit)?,
-            next_up: self.next_up_uncached(
-                s,
-                &crate::NextUpQuery {
-                    series: None,
-                    parent: None,
-                    limit,
-                    start: 0,
-                    enable_resumable: true,
-                    date_cutoff: None,
-                },
-            )?,
+            continue_watching,
+            next_up,
             latest,
+            series,
         })
     }
 

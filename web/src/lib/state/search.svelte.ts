@@ -12,8 +12,6 @@ class SearchState {
   text = $state('');
   /** Where the search was started from (path and query); Esc in the empty field returns there. */
   origin = '';
-  /** The search was opened from the music half: its bar and tabs stay. */
-  music = $state(false);
   /** What was looked for last, kept in this browser. */
   recent = $state<string[]>(read());
 

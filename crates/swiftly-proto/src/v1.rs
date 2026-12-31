@@ -17,7 +17,8 @@ pub mod play;
 pub use crate::id::Id;
 pub use crate::ticks::Ticks;
 
-/// Every error body: `{code, message, requestId}`. `code` is a stable snake_case word.
+/// Every error body: `{code, message, requestId}`. `code` is a stable snake_case word. `number` (`E512`) is what a person
+/// looks up: one per cause, listed in `docs/error-codes.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,11 @@ pub struct ErrorBody {
     pub code: String,
     pub message: String,
     pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// `false`: the website has no page for this number, so it is shown without a link. Absent = there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_page: Option<bool>,
 }
 
 /// One start-check or runtime problem, with a plain fix line.
@@ -583,6 +589,23 @@ pub struct Home {
     /// What the user can do with requests; present while the built-in requests are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<RequestsHome>,
+    /// The series of every episode in `continueWatching` and `nextUp`, by the id of the episode: its
+    /// name and pictures, so a client need not ask for the season and the series of each one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub series: std::collections::BTreeMap<String, HomeSeries>,
+}
+
+/// The series an episode of the home belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HomeSeries {
+    pub id: Id,
+    pub title: String,
+    pub rev: u64,
+    /// As on `Item`.
+    #[serde(default)]
+    pub images: std::collections::BTreeMap<String, ImageRef>,
 }
 
 /// `GET|PUT /me/home-layout`: the person's own order of the home rows. Empty `sections` means the

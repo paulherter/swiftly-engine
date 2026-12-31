@@ -508,6 +508,49 @@ pub async fn title_detail(
     Ok(out)
 }
 
+/// The episodes of one season from Seerr, in the shape of the built-in service.
+pub async fn season_detail(
+    up: &Upstream,
+    session: &Session,
+    ids: &[Id],
+    tmdb_id: i64,
+    season: u32,
+) -> Result<Value, EngineError> {
+    let who = account(up, session, ids).await?;
+    let (ok, _) = title_allowed(up, &session.user.policy, false, tmdb_id, who)
+        .await
+        .map_err(lift)?;
+    if !ok {
+        return Err(EngineError::Denied(BLOCKED_TEXT));
+    }
+    let path = format!("/tv/{tmdb_id}/season/{season}");
+    let (status, v) = up
+        .call_json(reqwest::Method::GET, &path, who, None)
+        .await
+        .map_err(lift)?;
+    if !status.is_success() {
+        return Err(failed(status.as_u16()));
+    }
+    let episodes: Vec<Value> = v
+        .get("episodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            let number = e.get("episodeNumber").and_then(Value::as_i64).filter(|n| *n > 0)?;
+            let mut out = json!({"number": number, "title": e.get("name").and_then(Value::as_str).unwrap_or_default()});
+            for (to, from) in [("overview", "overview"), ("airDate", "airDate"), ("still", "stillPath")] {
+                if let Some(t) = e.get(from).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                    out[to] = json!(t);
+                }
+            }
+            Some(out)
+        })
+        .collect();
+    Ok(json!({"season": season, "episodes": episodes}))
+}
+
 /// Percent-encoding of a query value.
 fn encode(s: &str) -> String {
     let mut out = String::new();

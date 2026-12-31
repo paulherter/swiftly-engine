@@ -1,6 +1,7 @@
 // The areas of the app, once for the side bar and the phone's tab bar. Which ones show depends on the server and the person's rights.
 import { page } from '$app/state';
 import { resolve } from '$app/paths';
+import { queryParam } from './format';
 import { t } from './i18n';
 import { booksFlag } from './state/books.svelte';
 import { liveFlag } from './state/livetv.svelte';
@@ -9,7 +10,6 @@ import { musicFlag } from './state/music.svelte';
 import { photosFlag } from './state/photos.svelte';
 import { requestsFlag } from './state/requests.svelte';
 import type { SignName } from './parts/Sign.svelte';
-import { search } from './state/search.svelte';
 import { section } from './state/section.svelte';
 
 export type NavRow = { id: string; label: string; href: string; sign: SignName; /** the filled sign while the area is open */ lit?: SignName };
@@ -39,7 +39,13 @@ export function navRows(music: boolean): NavRow[] {
 export const onTitle = (): boolean => page.route.id === '/item/[id]' || page.route.id === '/requests/[kind]/[id]';
 
 /** The music half is open: its own pages, and a search that was started there. */
-export const inMusic = (): boolean => features.musicPages && ((page.route.id ?? '').startsWith('/music') || (page.route.id === '/search' && search.music));
+export const inMusic = (): boolean => features.musicPages && ((page.route.id ?? '').startsWith('/music') || (page.route.id === '/search' && queryParam(page.url, 'in') === 'music'));
+
+/** The search of one half. Which one stands in the address, so a reload, a bookmark and Back find the same search again. */
+export function searchHref(music: boolean, text = ''): string {
+  const q = [music && 'in=music', text && `q=${encodeURIComponent(text)}`].filter(Boolean).join('&');
+  return resolve('/search') + (q ? `?${q}` : '');
+}
 
 /** What a page means for playing music: its own half, a page of the Player half (music stops there), or one that belongs to neither. */
 export function musicPlace(): 'music' | 'player' | 'neutral' {

@@ -20,6 +20,8 @@ pub enum PictureSize {
     Wide,
     /// The round photo of a person.
     Person,
+    /// The picture of an episode.
+    Still,
 }
 
 pub trait DiscoverSource: Send + Sync {

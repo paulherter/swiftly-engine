@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { t } from '../../i18n';
-  import { calm } from '../../parts/motion';
+  import { calm, readMotion } from '../../parts/motion';
   import { lyrics } from '../../state/lyrics.svelte';
   import { music } from '../../state/music-player.svelte';
 
@@ -10,19 +10,42 @@
   lyrics.follow();
   const id = $derived(music.now?.id);
   let box = $state<HTMLElement>();
+  let lines = $state<HTMLElement>();
   let paused = 0;
-  const hold = () => (paused = Date.now() + 3500);
+  let ride: Animation | undefined;
 
+  // The list stands at its new place at once and the lines glide there from where they were on the screen: the browser moves them by
+  // itself, so it is soft in every one of them, and it runs with the same curve as the light on the line (music.css, --lyric-glide).
+  const shift = () => (ride && lines ? new DOMMatrixReadOnly(getComputedStyle(lines).transform).m42 : 0);
   function follow(smooth: boolean) {
-    const el = box?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (!box || !el) return;
-    const top = el.offsetTop - (box.clientHeight - el.offsetHeight) / 3;
-    box.scrollTo({ top: Math.max(0, top), behavior: smooth && !calm() ? 'smooth' : 'auto' });
+    const el = lines?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!box || !lines || !el) return;
+    const was = box.scrollTop - shift();
+    ride?.cancel();
+    ride = undefined;
+    box.scrollTop = Math.max(0, lines.offsetTop + el.offsetTop - (box.clientHeight - el.offsetHeight) / 3);
+    const way = box.scrollTop - was;
+    if (!smooth || calm() || Math.abs(way) < 1) return;
+    const { ms, curve } = readMotion(getComputedStyle(lines).getPropertyValue('--lyric-glide'));
+    const mine = lines.animate({ transform: [`translateY(${way}px)`, 'none'] }, { duration: ms, easing: CSS.supports('transition-timing-function', curve) ? curve : 'ease-out' });
+    ride = mine;
+    mine.onfinish = () => ride === mine && (ride = undefined);
+  }
+  // A hand on the list takes it over where it is at this moment.
+  function hold() {
+    paused = Date.now() + 3500;
+    if (!ride || !box) return;
+    const at = box.scrollTop - shift();
+    ride.cancel();
+    ride = undefined;
+    box.scrollTop = at;
   }
   let last = -2;
   $effect(() => {
     void id;
     last = -2;
+    ride?.cancel();
+    ride = undefined;
     if (box) box.scrollTop = 0;
   });
   $effect(() => {
@@ -40,11 +63,13 @@
 {:else if lyrics.load.kind === 'ready'}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="s-lyrics" class:s-plain={!lyrics.synced} bind:this={box} onwheel={hold} ontouchstart={hold} ontouchmove={hold} role="region" aria-label={t('Songtext')} tabindex="0">
-    {#each lyrics.lines as line, i (i)}
-      {#if lyrics.synced && line.text}
-        <button type="button" class:s-now={i === lyrics.current} aria-current={i === lyrics.current ? 'true' : undefined} onclick={() => ((paused = 0), music.seek(line.startMs ?? 0))}>{line.text}</button>
-      {:else}<p aria-current={i === lyrics.current ? 'true' : undefined}>{line.text}</p>{/if}
-    {/each}
+    <div class="s-lines" bind:this={lines}>
+      {#each lyrics.lines as line, i (i)}
+        {#if lyrics.synced && line.text}
+          <button type="button" class:s-now={i === lyrics.current} aria-current={i === lyrics.current ? 'true' : undefined} onclick={() => ((paused = 0), music.seek(line.startMs ?? 0))}>{line.text}</button>
+        {:else}<p aria-current={i === lyrics.current ? 'true' : undefined}>{line.text}</p>{/if}
+      {/each}
+    </div>
   </div>
 {:else}
   <div class="s-none">

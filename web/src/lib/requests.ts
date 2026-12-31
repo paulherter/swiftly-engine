@@ -1,65 +1,45 @@
 import type { DiscoverCard, DiscoverDetail, RequestRow, RequestStateName } from './api/types';
 import { percent } from './format';
 import { lang, t } from './i18n';
+import { ALREADY_REQUESTED } from './api/error-text';
 import type { ApproveChoices, AutoResult, RequestEdit } from './api/requests';
 
 /** Words and tone of a request's state (as in the design: orange waits, accent runs, red failed). */
 export type Tone = 'wait' | 'run' | 'ok' | 'bad';
-/** `short` = for the small badge on a poster (design: "wartet", "62 %"). */
-export function stateLabel(r: Pick<RequestRow, 'state' | 'progress'>, short = false): { text: string; tone: Tone } {
-  if (short) {
-    const n = r.progress != null ? Math.round(r.progress) : null;
-    const m: Record<RequestStateName, [string, Tone]> = {
-      pending: [t('wartet'), 'wait'],
-      approved: [t('freigegeben'), 'run'],
-      processing: [n !== null ? percent(n) : t('wird geholt'), 'run'],
-      partially_available: [t('teilweise'), 'ok'],
-      available: [t('da'), 'ok'],
-      declined: [t('abgelehnt'), 'bad'],
-      failed: [t('Fehler'), 'bad']
-    };
-    return { text: m[r.state][0], tone: m[r.state][1] };
-  }
-  const s: RequestStateName = r.state;
-  switch (s) {
-    case 'pending':
-      return { text: t('Wartet auf Freigabe'), tone: 'wait' };
-    case 'approved':
-      return { text: t('Freigegeben'), tone: 'run' };
-    case 'processing':
-      return { text: r.progress != null ? t('Wird geholt · {n} %', { n: Math.round(r.progress) }) : t('Wird geholt'), tone: 'run' };
-    case 'partially_available':
-      return { text: t('Teilweise da'), tone: 'ok' };
-    case 'available':
-      return { text: t('Da'), tone: 'ok' };
-    case 'declined':
-      return { text: t('Abgelehnt'), tone: 'bad' };
-    case 'failed':
-      return { text: t('Fehlgeschlagen'), tone: 'bad' };
-  }
-}
+export type Mark = { text: string; tone: Tone };
+type Standing = { state: RequestStateName; progress?: number | null; error?: string | null };
 
-/** The word on a tile and beside a name: "wartet", "62 %", "wird gesucht". An approved request with a note was
- * not taken by Radarr or Sonarr yet (`dispatch` in engine-requests keeps the reason there): nobody searches, it waits. */
-export function markOf(r: { state: RequestStateName; progress?: number | null; error?: string | null }): { text: string; tone: Tone } {
+/** Where a request stands, in the words of Swiftly Player: the short one on a tile and beside a name, the long one where there is room
+ * for a line. An approved request with a note was not taken by Radarr or Sonarr yet (`dispatch` in engine-requests keeps the reason
+ * there): nobody searches, it waits. */
+function words(r: Standing): { short: string; long: string; tone: Tone } {
   switch (r.state) {
     case 'pending':
-      return { text: t('wartet'), tone: 'wait' };
+      return { short: t('wartet'), long: t('Wartet auf Freigabe'), tone: 'wait' };
     case 'approved':
-      return r.error ? { text: t('wartet'), tone: 'wait' } : { text: t('wird gesucht'), tone: 'run' };
-    case 'processing':
-      if (foundNothing(r)) return { text: t('nichts gefunden'), tone: 'wait' };
-      return { text: r.progress ? percent(Math.round(r.progress)) : t('wird gesucht'), tone: 'run' };
+      return r.error ? { short: t('wartet'), long: t('Wartet'), tone: 'wait' } : { short: t('wird gesucht'), long: t('Wird gesucht'), tone: 'run' };
+    case 'processing': {
+      if (foundNothing(r)) return { short: t('nichts gefunden'), long: t('Nichts gefunden'), tone: 'wait' };
+      const n = r.progress ? Math.round(r.progress) : 0;
+      return n ? { short: percent(n), long: t('Wird geholt · {n} %', { n }), tone: 'run' } : { short: t('wird gesucht'), long: t('Wird gesucht'), tone: 'run' };
+    }
     case 'partially_available':
-      return { text: t('teilweise da'), tone: 'run' };
+      return { short: t('teilweise'), long: t('Teilweise da'), tone: 'run' };
     case 'available':
-      return { text: t('da'), tone: 'ok' };
+      return { short: t('da'), long: t('Auf deinem Server'), tone: 'ok' };
     case 'declined':
-      return { text: t('abgelehnt'), tone: 'bad' };
+      return { short: t('abgelehnt'), long: t('Abgelehnt'), tone: 'bad' };
     case 'failed':
-      return { text: t('fehlgeschlagen'), tone: 'bad' };
+      return { short: t('fehlgeschlagen'), long: t('Holen fehlgeschlagen'), tone: 'bad' };
   }
 }
+/** The short word. */
+export const markOf = (r: Standing): Mark => (({ short, tone }) => ({ text: short, tone }))(words(r));
+/** The long word. */
+export const stateLabel = (r: Standing): Mark => (({ long, tone }) => ({ text: long, tone }))(words(r));
+/** The line where the button of a title would be says it already: it is not said a second time above. A manager has the buttons there. */
+export const saysItself = (state: RequestStateName | null, r: Pick<RequestRow, 'state' | 'error'> | null, manage: boolean): boolean =>
+  (state === 'pending' || state === 'approved' || state === 'processing') && !(manage && r && (state === 'pending' || foundNothing(r)));
 export const TONES: Record<Tone, string> = { wait: 'var(--color-status-warning)', run: 'var(--color-accent-base)', ok: 'var(--color-accent-base)', bad: 'var(--color-status-error)' };
 
 /** The colour (degrees) of a title without a picture: always the same one for the same title. */
@@ -90,8 +70,46 @@ export function seasonPicks(d: Pick<DiscoverDetail, 'seasons' | 'seasonsHave' | 
       return { number: s.number, episodes: s.episodes, have, mark: all ? 'have' : row?.asked || st === 'requested' || st === 'pending' ? 'asked' : have > 0 ? 'part' : '' };
     });
 }
+/** It can be asked for: neither all there nor asked for already. */
+export const isOpen = (s: Pick<SeasonPick, 'mark'>): boolean => s.mark !== 'have' && s.mark !== 'asked';
 /** The season ticked at first: the first one that is neither there nor asked for, never the specials. */
-export const firstOpen = (l: SeasonPick[]): number[] => l.filter((s) => s.number > 0 && s.mark !== 'have' && s.mark !== 'asked').slice(0, 1).map((s) => s.number);
+export const firstOpen = (l: SeasonPick[]): number[] => l.filter((s) => s.number > 0 && isOpen(s)).slice(0, 1).map((s) => s.number);
+/** A request without a list of seasons is about the whole series. */
+export const covers = (r: Pick<RequestRow, 'seasons'>, season: number): boolean => r.seasons.length === 0 || r.seasons.some((s) => s.season === season);
+/** The seasons the library does not have, which this person can ask for or somebody asked for. Without a Sonarr nothing new can be fetched. */
+export const missingSeasons = (d: DiscoverDetail, own: number[]): SeasonPick[] => seasonPicks(d).filter((s) => !own.includes(s.number) && s.mark !== 'have' && (s.mark === 'asked' || !d.waitsForService));
+/** Where one season stands. A request that is through no longer says anything about a season that is not there: the server's word on it counts. */
+export function seasonState(d: DiscoverDetail, r: RequestRow | null, season: number): RequestStateName | null {
+  if (r && r.state !== 'available' && r.state !== 'partially_available') return r.state;
+  if (seasonPicks(d).find((s) => s.number === season)?.mark !== 'asked') return null;
+  return d.seasonStatus?.find((s) => s.season === season)?.status === 'pending' ? 'pending' : 'processing';
+}
+/** A season that is here in part says where the rest of it stands, one that is here whole where its 4K stands, as long as that is open. */
+export function restComes(d: DiscoverDetail, r: RequestRow | null, season: number): boolean {
+  const mark = seasonPicks(d).find((s) => s.number === season)?.mark;
+  return !!r && !!mark && (mark !== 'have' || !!r.is4k) && isOpenRequest(r);
+}
+/** The word beside a missing season in the list: "wartet", "62 %", the day it comes out; nothing when it can simply be asked for. */
+export function seasonMark(d: DiscoverDetail, r: RequestRow | null, season: number, now = Date.now()): string {
+  const state = seasonState(d, r, season);
+  if (state) return markOf({ state, progress: r?.progress, error: r?.error }).text;
+  const on = d.seasonStatus?.find((s) => s.season === season)?.airDate;
+  const day = on ? new Date(`${on}T00:00`) : null;
+  return day && day.getTime() > now ? day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+}
+/** The own seasons with the missing ones between them, by number; the missing specials stand last. */
+export function seasonRow<T extends { seasonNumber?: number }>(own: T[], missing: SeasonPick[]): (T | SeasonPick)[] {
+  const all: (T | SeasonPick)[] = [...own];
+  const no = (x: T | SeasonPick) => ('number' in x ? x.number : (x as T).seasonNumber) || Infinity;
+  for (const m of missing) {
+    const i = m.number ? all.findIndex((x) => no(x) > m.number && no(x) < Infinity) : -1;
+    const last = all.findLastIndex((x) => no(x) < Infinity);
+    all.splice(i >= 0 ? i : m.number ? last + 1 : all.length, 0, m);
+  }
+  return all;
+}
+/** Somebody still has to decide on it, fetch it or try again. */
+export const isOpenRequest = (r: Pick<RequestRow, 'state'>): boolean => ['pending', 'approved', 'processing', 'failed'].includes(r.state);
 /** Everything there is of a title is on the server. */
 export const allThere = (d: DiscoverDetail): boolean => d.inLibrary && !d.only4k && (d.card.kind === 'movie' || seasonPicks(d).every((s) => s.number === 0 || s.mark === 'have'));
 
@@ -112,6 +130,17 @@ export function requestSub(r: RequestRow): string {
     return `${kind} · ${t('Staffel')} ${list}`;
   }
   return [kind, r.year].filter(Boolean).join(' · ');
+}
+
+/** "Film", "Serie in 4K": what somebody approves. */
+export const kindWord = (r: Pick<RequestRow, 'kind' | 'is4k'>): string => (r.kind === 'tv' ? (r.is4k ? t('Serie in 4K') : t('Serie')) : r.is4k ? t('Film in 4K') : t('Film'));
+
+/** What there is to say about a request beside its state: who asked, whether for 4K, which seasons, and why it does not go on. Pairs of a word before and the thing itself. */
+export function requestWords(r: RequestRow, me: { id: string; name: string } | null | undefined): { by?: string; what?: string; seasons?: string; why?: string }[] {
+  const by = r.userId && (r.userId === me?.id ? me.name : r.userName);
+  const n = r.kind === 'tv' ? r.seasons.map((s) => s.season).sort((a, b) => a - b) : [];
+  const why = r.state === 'declined' ? declineNote(r) : sendNote(r.error);
+  return [by ? { by } : null, r.is4k ? { what: '4K' } : null, n.length ? { seasons: n.length === 1 ? seasonName(n[0]) : t('Staffel {n}', { n: n.join(', ') }) } : null, why ? { why } : null].filter((x) => x !== null);
 }
 
 /** The longest decline reason the server keeps. */
@@ -153,8 +182,13 @@ const NOTHING_FOUND = 'Die Suche hat nichts Passendes gefunden.';
 /** Radarr or Sonarr looked and took nothing (engine-requests, `NOTHING_FOUND` in `stuck.rs`): nothing is under way, a manager may search again. */
 export const foundNothing = (r: Pick<RequestRow, 'state' | 'error'> | null | undefined): boolean => r?.state === 'processing' && (r.error ?? '').startsWith(NOTHING_FOUND);
 
-/** The requester may withdraw only what nobody acted on (waiting) or what was declined; the server enforces the same. */
-export const canWithdraw = (r: Pick<RequestRow, 'state'>): boolean => r.state === 'pending' || r.state === 'declined';
+/** An own request can be taken back as long as nothing of it is here; the server enforces the same. */
+export const canWithdraw = (r: Pick<RequestRow, 'state'>): boolean => r.state !== 'partially_available' && r.state !== 'available';
+/** What the question before that has to say: the seasons that go with it, and that the download is under way. */
+export const withdrawNote = (r: Pick<RequestRow, 'kind' | 'seasons' | 'state' | 'progress' | 'error'>): string | undefined => {
+  const n = r.kind === 'tv' && r.seasons.length > 1 ? r.seasons.map((s) => s.season).sort((a, b) => a - b) : [];
+  return [n.length ? t('Staffel {n}', { n: n.join(', ') }) : '', r.state === 'processing' && r.progress ? stateLabel(r).text : ''].filter(Boolean).join(' · ') || undefined;
+};
 /** A manager may let through, decline or edit only what is still waiting. */
 export const isWaiting = (r: Pick<RequestRow, 'state'>): boolean => r.state === 'pending';
 
@@ -180,7 +214,7 @@ export function waitWords(seconds: number): string {
 }
 
 /** The shape of a failed call this file needs (an `ApiError` fits). */
-export interface CallFailure { kind?: string; code?: string; retryAfter?: number }
+export interface CallFailure { kind?: string; code?: string; retryAfter?: number; number?: string }
 
 /** What a person reads when asking failed: the limit (and when it frees up), a blocked title, no connection, or the plain "did not work". */
 export function askError(e: unknown): string {
@@ -190,6 +224,7 @@ export function askError(e: unknown): string {
       ? t('Dein Limit für Anfragen ist erreicht. In {when} geht es wieder.', { when: waitWords(f.retryAfter) })
       : t('Dein Limit für Anfragen ist erreicht.');
   }
+  if (f.number === ALREADY_REQUESTED) return t('Das ist schon angefragt.');
   if (f.code === 'request_blocked') return t('Diesen Titel kann man nicht anfragen.');
   // A plain 429 (too many calls in a short time) is not the quota: only the error code tells them apart.
   if (f.code === 'rate_limited') return t('Zu viele Versuche. Warte kurz und versuch es noch mal.');

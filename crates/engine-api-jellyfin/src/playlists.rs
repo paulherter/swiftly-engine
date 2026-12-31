@@ -225,7 +225,8 @@ pub(crate) async fn playlist_items_page(
     id: Id,
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
     let start = a.query.u32("startindex")?.unwrap_or(0);
-    let limit = a.query.u32("limit")?.unwrap_or(u32::MAX).min(1000);
+    // As everywhere: a page has at most 1000 rows, a request without a limit gets all.
+    let limit = a.query.u32("limit")?.map_or(u32::MAX, |l| l.min(1000));
     let fields = Fields::parse(
         &a.query.list("fields"),
         &a.session.user.policy,

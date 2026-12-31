@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use swiftly_net::{HttpTransport, Method};
 
-use super::{ArrError, ArrHttp, AtWork, refuse, s};
+use super::{ArrError, ArrHttp, AtWork, Search, refuse, s};
 use crate::service::file_delete::{Doomed, Quiet};
 
 /// Everything one service says about one title at one moment.
@@ -133,7 +133,10 @@ pub struct DiskRow {
 
 /// `2026-12-25T14:43:00Z` (fractions and nothing else after the seconds) as Unix seconds.
 fn unix(v: &Value, k: &str) -> Option<i64> {
-    let t = v.get(k)?.as_str()?.strip_suffix('Z')?;
+    unix_of(v.get(k)?.as_str()?)
+}
+pub(crate) fn unix_of(t: &str) -> Option<i64> {
+    let t = t.strip_suffix('Z')?;
     let t = match t.split_once('.') {
         Some((t, f)) if f.bytes().all(|b| b.is_ascii_digit()) => t,
         Some(_) => return None,
@@ -260,6 +263,35 @@ const BY_HAND: &[&str] = &[
     "DownloadedMoviesScan",
     "ManualImport",
 ];
+
+fn is_over(command: &Value) -> bool {
+    s(command, "status").is_some_and(|s| {
+        ["completed", "failed", "aborted", "cancelled", "orphaned"]
+            .iter()
+            .any(|d| s.eq_ignore_ascii_case(d))
+    })
+}
+
+/// What a command searches for, when it is one that searches and this title is among it.
+fn search_of(command: &Value, w: &Words, number: i64) -> Option<Search> {
+    let body = command.get("body").unwrap_or(command);
+    let name = s(command, "name")?.to_lowercase();
+    let mine = speaks_of(command, w, number);
+    match name.as_str() {
+        "moviessearch" | "seriessearch" if mine => Some(Search::Title),
+        "seasonsearch" if mine => small(body, "seasonNumber").map(Search::Season),
+        "episodesearch" => {
+            let l = body.get("episodeIds")?.as_array()?;
+            Some(Search::Episodes(
+                l.iter().filter_map(Value::as_i64).collect(),
+            ))
+        }
+        "missingmoviessearch" | "missingepisodesearch" if mine || speaks_of_none(command, w) => {
+            Some(Search::Title)
+        }
+        _ => None,
+    }
+}
 
 /// The entries an import by hand names with its files; empty when it does not say it of every file.
 fn import_of(command: &Value, w: &Words) -> Vec<i64> {
@@ -536,18 +568,20 @@ impl<T: HttpTransport> ArrHttp<T> {
         Ok(!open.any(|e| int(e, "id").is_none_or(|n| q.episodes().contains(&n)) && !off(e)))
     }
 
+    pub(super) async fn searches(&self, w: &Words, number: i64) -> Result<Vec<Search>, ArrError> {
+        let v = self.get("/command", &[]).await?;
+        let all = v.as_array().ok_or(ArrError::Parse)?.iter();
+        let all = all.filter(|c| !is_over(c));
+        Ok(all.filter_map(|c| search_of(c, w, number)).collect())
+    }
+
     pub(super) async fn at_work(&self, w: &Words, number: i64) -> Result<AtWork, ArrError> {
         let v = self.get("/command", &[]).await?;
         let all = v.as_array().ok_or(ArrError::Parse)?.iter();
         let of = |c: &Value| {
             let name = s(c, "name").unwrap_or_default();
             let is = |l: &[&str]| l.iter().any(|x| x.eq_ignore_ascii_case(&name));
-            let done = s(c, "status").is_some_and(|s| {
-                ["completed", "failed", "aborted", "cancelled", "orphaned"]
-                    .iter()
-                    .any(|d| s.eq_ignore_ascii_case(d))
-            });
-            if done {
+            if is_over(c) {
                 return AtWork::Nothing;
             }
             let files = import_of(c, w);

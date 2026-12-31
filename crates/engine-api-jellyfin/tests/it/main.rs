@@ -52,6 +52,7 @@ mod sec3;
 mod security;
 mod separation;
 mod series_art;
+mod session_bounds;
 mod socket;
 mod sound;
 mod sound_profile;

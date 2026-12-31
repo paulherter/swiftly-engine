@@ -4,6 +4,7 @@ mod hdhomerun;
 mod lineup;
 mod login;
 mod logos;
+mod own_network;
 mod preset;
 mod redirects;
 mod sources;

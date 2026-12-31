@@ -3,6 +3,7 @@ export const claimEn: Record<string, string> = {
   "QR-Code mit dem Einladungslink": "QR code with the invitation link",
   "Einladungslink": "Invitation link",
   "Link kopieren": "Copy link",
+  "Dieser Link geht nur bei dir zu Hause. Für unterwegs öffne Swiftly über deine Adresse von außen und lade von dort ein.": "This link only works in your home. For elsewhere, open Swiftly at the address you use from outside and invite from there.",
   "Kopiert": "Copied",
   "Fertig": "Done",
   "Die Person ist angelegt, der Link nicht. Versuch es noch mal.": "The person is added, the link is not. Try again.",

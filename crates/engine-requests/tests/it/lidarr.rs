@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use engine_db::Store;
-use engine_domain::music_requests::{MusicRequestKind, MusicRequestPerm, MusicRights};
+use engine_domain::music_requests::{
+    CatalogAnswer, CatalogFut, MusicAlbumDetail, MusicAlbumHit, MusicArtistDetail, MusicArtistHit,
+    MusicCatalog, MusicRequestKind, MusicRequestPerm, MusicRights, MusicSearchResult,
+};
 use engine_domain::requests::RequestState;
 use engine_domain::{
     Confidence, DirRef, EngineError, Event, EventSink, FileKind, FileUpsert, Id, ItemKind,
@@ -15,7 +18,10 @@ use engine_domain::{
 };
 use engine_requests::arr::{ArrError, ArrStatus, Fut, Named, RootFolder};
 use engine_requests::crypto::Seal;
-use engine_requests::lidarr::{AddAlbum, AddArtist, AlbumSent, AlbumStop, LidarrProgress};
+use engine_requests::lidarr::{
+    AddAlbum, AddArtist, AlbumSent, AlbumStop, ArtistSent, ArtistStop, BUSY_TEXT, LidarrProgress,
+    Opening, Opens, Queued,
+};
 use engine_requests::{
     Actor, LidarrApi, LidarrClient, LidarrConnector, LidarrInput, LidarrProbeInput, MusicRequests,
     MusicRequestsConfig, NewMusicRequest,
@@ -45,7 +51,7 @@ fn album_add() -> AddAlbum {
         quality_profile_id: 1,
         metadata_profile_id: 2,
         root_folder: "/music".into(),
-        monitor_new_items: "none".into(),
+        asked: vec![ALBUM.into()],
     }
 }
 
@@ -74,8 +80,7 @@ fn lookup_album(id: i64) -> String {
 
 /// `GET /command` as Lidarr 3.1.6 answers it once the refresh after an add is done.
 const COMMANDS_DONE: &str = r#"[{"name":"RefreshArtist","commandName":"Refresh Artist","status":"completed","id":5},{"name":"RescanFolders","status":"completed","id":6}]"#;
-const COMMANDS_BUSY: &str =
-    r#"[{"name":"RefreshArtist","commandName":"Refresh Artist","status":"started","id":5}]"#;
+const COMMANDS_BUSY: &str = r#"[{"name":"RefreshArtist","commandName":"Refresh Artist","status":"started","id":5,"body":{"artistIds":[3]}}]"#;
 
 /// A Lidarr that has the album and keeps it monitored once asked.
 fn lidarr_mock(id: i64) -> MockTransport {
@@ -147,7 +152,7 @@ async fn client_adds_an_album_with_its_artist_and_searches() {
     assert_eq!(b["addOptions"]["searchForNewAlbum"], false);
     assert_eq!(
         b["artist"]["addOptions"],
-        json!({"monitor": "none", "searchForMissingAlbums": false})
+        json!({"monitor": "existing", "albumsToMonitor": [ALBUM], "searchForMissingAlbums": false})
     );
     assert_eq!(b["artist"]["qualityProfileId"], 1);
     assert_eq!(b["artist"]["metadataProfileId"], 2);
@@ -180,7 +185,7 @@ async fn client_adds_an_album_with_its_artist_and_searches() {
 async fn client_waits_for_the_artist_refresh_before_it_monitors() {
     let t = MockTransport::new()
         .route("/album/lookup", 200, &lookup_album(0))
-        .route_method(Method::Post, "/album", 201, r#"{"id":77}"#)
+        .route_method(Method::Post, "/album", 201, r#"{"id":77,"artistId":3}"#)
         .route_method(Method::Get, "/command", 200, COMMANDS_BUSY)
         .route_method(Method::Get, "/command", 200, COMMANDS_DONE)
         .route_method(Method::Put, "/album/monitor", 202, "[]")
@@ -265,7 +270,13 @@ async fn client_adds_an_artist_and_refuses_what_lidarr_does_not_know() {
         monitor: "missing".into(),
         monitor_new_items: "all".into(),
     };
-    assert_eq!(c.add_artist(&add).await.unwrap(), 5);
+    assert_eq!(
+        c.add_artist(&add, no_note()).await.unwrap(),
+        ArtistSent {
+            id: 5,
+            albums: None
+        }
+    );
     let b = body_of(&c.transport().requests()[1]);
     assert_eq!(b["foreignArtistId"], ARTIST);
     assert_eq!(b["artistName"], "Radiohead");
@@ -350,6 +361,21 @@ pub(super) struct Calls {
     /// Lidarr lists the download only at the next look.
     unlisted: bool,
     stops: Vec<AlbumStop>,
+    /// The albums an artist request switched on; `None`: the artist is new to Lidarr.
+    artist_albums: Option<Vec<i64>>,
+    artist_stops: Vec<ArtistStop>,
+    artist_busy: bool,
+    /// Ending an artist takes until this is told.
+    hold: Option<Arc<tokio::sync::Notify>>,
+    /// What its catalogue finds; `None`: it answers 503.
+    found: Option<MusicSearchResult>,
+    searched: Vec<String>,
+    /// How long its catalogue takes to answer.
+    search_takes: std::time::Duration,
+    /// What Lidarr's queue lists; `None`: it does not tell.
+    queue: Option<Vec<Queued>>,
+    /// The album is not out yet.
+    unreleased: bool,
     /// Like the real Lidarr: an add takes a moment, and an album it has got meanwhile is refused.
     slow_add: bool,
 }
@@ -457,11 +483,66 @@ impl LidarrApi for MockLidarr {
         };
         Box::pin(async move { r })
     }
-    fn add_artist(&self, a: &AddArtist) -> Fut<'_, i64> {
+    fn add_artist(&self, a: &AddArtist, opens: Opens) -> Fut<'_, ArtistSent> {
         let mut c = self.0.lock().unwrap();
         c.added_artists.push(a.clone());
-        let r = c.add_error.clone().map_or(Ok(8), Err);
+        if let Some(on) = c.artist_albums.as_ref().filter(|l| !l.is_empty()) {
+            assert!(opens(&Opening {
+                artist: 8,
+                albums: on.clone(),
+                ..Opening::default()
+            }));
+        }
+        let sent = ArtistSent {
+            id: 8,
+            albums: c.artist_albums.clone(),
+        };
+        let r = c.add_error.clone().map_or(Ok(sent), Err);
         Box::pin(async move { r })
+    }
+    fn stop_artist(&self, a: &ArtistStop) -> Fut<'_, bool> {
+        let mut c = self.0.lock().unwrap();
+        let r = if c.away {
+            Err(ArrError::Network("connection refused".into()))
+        } else {
+            c.artist_stops.push(a.clone());
+            Ok(!c.artist_busy)
+        };
+        let hold = c.hold.clone();
+        Box::pin(async move {
+            if let Some(h) = hold {
+                h.notified().await;
+            }
+            r
+        })
+    }
+    fn search(&self, text: &str) -> Fut<'_, MusicSearchResult> {
+        let mut c = self.0.lock().unwrap();
+        c.searched.push(text.into());
+        let r = c
+            .found
+            .clone()
+            .ok_or_else(|| ArrError::Http(503, "down".into()));
+        let takes = c.search_takes;
+        Box::pin(async move {
+            if !takes.is_zero() {
+                tokio::time::sleep(takes).await;
+            }
+            r
+        })
+    }
+    fn artist_facts(&self, _: &str) -> Fut<'_, Option<MusicArtistDetail>> {
+        let found = self.0.lock().unwrap().found.clone();
+        Box::pin(async move {
+            Ok(found.map(|f| MusicArtistDetail {
+                artist: f.artists[0].clone(),
+                albums: f.albums,
+            }))
+        })
+    }
+    fn album_facts(&self, _: &str) -> Fut<'_, Option<MusicAlbumHit>> {
+        let found = self.0.lock().unwrap().found.clone();
+        Box::pin(async move { Ok(found.and_then(|f| f.albums.first().cloned())) })
     }
     fn album_progress(&self, _: &str) -> Fut<'_, Option<LidarrProgress>> {
         let c = self.0.lock().unwrap();
@@ -487,6 +568,15 @@ impl LidarrApi for MockLidarr {
                 tracks: 10,
             })))
         };
+        Box::pin(async move { r })
+    }
+    fn queued(&self) -> Fut<'_, Vec<Queued>> {
+        let r = self.0.lock().unwrap().queue.clone();
+        Box::pin(async move { r.ok_or(ArrError::Unsupported) })
+    }
+    fn not_stuck(&self, album: i64, today: &str) -> Fut<'_, bool> {
+        assert_eq!((album, today.len()), (7, 10));
+        let r = Ok(self.0.lock().unwrap().unreleased);
         Box::pin(async move { r })
     }
     fn album_files(&self, album: i64) -> Fut<'_, Vec<String>> {
@@ -517,6 +607,13 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    let lidarr = MockLidarr::default();
+    let mut r = rig_on(Arc::new(lidarr.clone()));
+    r.lidarr = lidarr;
+    r
+}
+
+fn rig_on(connector: Arc<dyn LidarrConnector>) -> Rig {
     let store = Store::new();
     let lib = store
         .create(NewLibrary {
@@ -531,7 +628,6 @@ fn rig() -> Rig {
         .unwrap()
         .id;
     let clock = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
-    let lidarr = MockLidarr::default();
     let sink = Arc::new(Sink::default());
     let music = MusicRequests::new(MusicRequestsConfig {
         repo: Arc::new(store.clone()),
@@ -545,14 +641,14 @@ fn rig() -> Rig {
     })
     .with_sink(Arc::clone(&sink) as Arc<dyn EventSink>)
     .with_lidarr(
-        Arc::new(lidarr.clone()),
+        connector,
         Seal::new(b"test-master-key"),
         Arc::new(store.clone()),
     );
     Rig {
         store,
         music,
-        lidarr,
+        lidarr: MockLidarr::default(),
         sink,
         clock,
         admin: Actor {
@@ -800,10 +896,7 @@ async fn an_approved_album_is_added_to_lidarr_and_turns_available_when_it_lands(
             (a.mbid.as_str(), a.quality_profile_id, a.metadata_profile_id),
             (ALBUM, 1, 2)
         );
-        assert_eq!(
-            (a.root_folder.as_str(), a.monitor_new_items.as_str()),
-            ("/music", "new")
-        );
+        assert_eq!(a.root_folder.as_str(), "/music");
         assert_eq!(
             c.connects[0],
             ("http://192.168.1.5:8686".to_string(), KEY.to_string())
@@ -1361,7 +1454,9 @@ fn stop(downloads: &[&str]) -> AlbumStop {
         id: 77,
         mbid: ALBUM.into(),
         downloads: downloads.iter().map(|d| (*d).to_owned()).collect(),
+        artists: Vec::new(),
         unwatch: true,
+        artist_off: None,
     }
 }
 
@@ -1416,6 +1511,22 @@ async fn client_leaves_an_album_alone_whose_number_belongs_to_another_one_now() 
     assert!(changes(&c).is_empty());
 }
 
+/// What goes on behind an answer comes to its end.
+async fn settle() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn take_back(r: &Rig, who: &Actor, id: Id) {
+    r.music.delete_and_stop(who, id).await.unwrap();
+    settle().await;
+}
+
+fn no_note() -> Opens {
+    Arc::new(|_| true)
+}
+
 fn stops(r: &Rig) -> Vec<AlbumStop> {
     r.lidarr.0.lock().unwrap().stops.clone()
 }
@@ -1431,7 +1542,7 @@ async fn deleting_a_request_ends_what_lidarr_downloads_for_it() {
     let id = request(&r, MusicRequestKind::Album, ALBUM);
     r.lidarr.0.lock().unwrap().grabs = Some(vec!["OURS".into()]);
     r.music.lidarr_run().await.unwrap();
-    r.music.delete_and_stop(&r.admin, id).await.unwrap();
+    take_back(&r, &r.admin, id).await;
     let got = stops(&r);
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].id, got[0].mbid.as_str()), (7, ALBUM));
@@ -1448,7 +1559,7 @@ async fn a_delete_waits_for_our_search_the_queue_and_a_lidarr_that_is_away() {
     let id = request(&r, MusicRequestKind::Album, ALBUM);
     r.music.lidarr_run().await.unwrap();
     r.lidarr.0.lock().unwrap().away = true;
-    r.music.delete_and_stop(&r.admin, id).await.unwrap();
+    take_back(&r, &r.admin, id).await;
     assert!(r.music.get(&r.admin, id).is_err(), "gone at once");
     assert!(stops(&r).is_empty());
     // Back, but our search still runs: the album is no longer watched, its download is to come.
@@ -1481,7 +1592,7 @@ async fn an_album_asked_for_again_is_not_ended_by_the_delete_before() {
     r.lidarr.0.lock().unwrap().grabs = Some(vec!["OURS".into()]);
     r.music.lidarr_run().await.unwrap();
     r.lidarr.0.lock().unwrap().away = true;
-    r.music.delete_and_stop(&r.admin, id).await.unwrap();
+    take_back(&r, &r.admin, id).await;
     let again = request(&r, MusicRequestKind::Album, ALBUM);
     {
         let mut c = r.lidarr.0.lock().unwrap();
@@ -1492,7 +1603,7 @@ async fn an_album_asked_for_again_is_not_ended_by_the_delete_before() {
     assert_eq!(state(&r, again), RequestState::Processing);
     assert!(stops(&r).is_empty(), "the new request wants it");
     // Deleted as well: the album is no longer watched, we had switched it on.
-    r.music.delete_and_stop(&r.admin, again).await.unwrap();
+    take_back(&r, &r.admin, again).await;
     let got = stops(&r);
     assert_eq!((got.len(), got[0].unwatch), (1, true));
 }
@@ -1508,18 +1619,18 @@ async fn an_available_album_another_lidarr_and_an_artist_are_left_alone() {
     put_in_library(&r, ARTIST, ALBUM);
     r.music.lidarr_run().await.unwrap();
     assert_eq!(state(&r, id), RequestState::Available);
-    r.music.delete_and_stop(&r.admin, id).await.unwrap();
+    take_back(&r, &r.admin, id).await;
     // An artist: Lidarr searches by itself, nothing says which download is ours.
     let id = request(&r, MusicRequestKind::Artist, OTHER);
     r.music.lidarr_run().await.unwrap();
-    r.music.delete_and_stop(&r.admin, id).await.unwrap();
+    take_back(&r, &r.admin, id).await;
     // Another Lidarr is connected meanwhile: our numbers mean nothing there.
     let id = request(&r, MusicRequestKind::Album, &nth_album(5));
     r.music.lidarr_run().await.unwrap();
     let mut i = input();
     i.url = "http://192.168.1.9:8686".into();
     r.music.lidarr_save(&r.admin, i).unwrap();
-    r.music.delete_and_stop(&r.admin, id).await.unwrap();
+    take_back(&r, &r.admin, id).await;
     r.music.lidarr_run().await.unwrap();
     assert!(stops(&r).is_empty());
 }
@@ -1537,5 +1648,1235 @@ async fn a_request_deleted_while_it_is_sent_is_ended_in_the_same_round() {
     let (run, del) = tokio::join!(r.music.lidarr_run(), r.music.delete_and_stop(&r.admin, id));
     run.unwrap();
     del.unwrap();
+    settle().await;
     assert_eq!(stops(&r)[0].downloads, ["OURS"]);
+}
+
+// ---- taking an own request back ----
+
+#[tokio::test]
+async fn the_owner_takes_back_what_is_on_its_way_and_lidarr_ends_it() {
+    let r = rig();
+    connect(&r);
+    let bob = user(&r, 5);
+    let rights = MusicRights {
+        perm: MusicRequestPerm::REQUEST | MusicRequestPerm::AUTO_APPROVE,
+        ..MusicRights::default()
+    };
+    r.music.set_rights(&r.admin, Some(bob.id), &rights).unwrap();
+    let ask = |mbid: &str| {
+        let q = NewMusicRequest {
+            kind: MusicRequestKind::Album,
+            mbid: mbid.into(),
+            title: "OK Computer".into(),
+            artist: None,
+        };
+        r.music.create(&bob, q).unwrap()
+    };
+    // Let through by itself, and not sent yet.
+    let first = ask(ALBUM);
+    assert_eq!(first.state, RequestState::Approved);
+    take_back(&r, &bob, first.id).await;
+    assert!(stops(&r).is_empty());
+    // It loads already.
+    let second = ask(ALBUM);
+    r.lidarr.0.lock().unwrap().grabs = Some(vec!["OURS".into()]);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, second.id), RequestState::Processing);
+    let eve = user(&r, 6);
+    assert!(r.music.delete_and_stop(&eve, second.id).await.is_err());
+    take_back(&r, &bob, second.id).await;
+    assert_eq!(stops(&r)[0].downloads, ["OURS"]);
+    // It is here: nothing to take back any more.
+    let third = ask(ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    put_in_library(&r, ARTIST, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, third.id), RequestState::Available);
+    assert!(matches!(
+        r.music.delete_and_stop(&bob, third.id).await,
+        Err(EngineError::Forbidden)
+    ));
+}
+
+#[tokio::test]
+async fn an_album_goes_on_for_who_asked_for_the_whole_artist() {
+    let r = rig();
+    connect(&r);
+    request(&r, MusicRequestKind::Artist, ARTIST);
+    let album = request(&r, MusicRequestKind::Album, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    take_back(&r, &r.admin, album).await;
+    assert_eq!(stops(&r)[0].artists, [8]);
+    // And the client then changes nothing.
+    let c = LidarrClient::new(
+        MockTransport::new().route(
+            "/album/7",
+            200,
+            &json!({"id": 7, "foreignAlbumId": ALBUM, "artistId": 8}).to_string(),
+        ),
+        base(),
+        KEY,
+    );
+    let mut s = stop(&["OURS"]);
+    s.artists = vec![8];
+    assert!(c.stop_album(&s).await.unwrap());
+    assert!(changes(&c).is_empty());
+}
+
+// ---- what Lidarr does not find ----
+
+const DAY: i64 = 86_400_000;
+const EMPTY: &str = "Die Suche hat nichts Passendes gefunden.";
+
+/// An album Lidarr looked for: `grabs` is what the search brought, `queue` what loads now.
+async fn searched(r: &Rig, grabs: &[&str], queue: &[i64]) -> Id {
+    connect(r);
+    let id = request(r, MusicRequestKind::Album, ALBUM);
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.grabs = Some(grabs.iter().map(|g| (*g).to_owned()).collect());
+        c.queue = Some(queue_of(queue));
+    }
+    r.music.lidarr_run().await.unwrap();
+    id
+}
+
+fn queue_of(albums: &[i64]) -> Vec<Queued> {
+    let row = |a: &i64| Queued {
+        artist: 8,
+        album: *a,
+    };
+    albums.iter().map(row).collect()
+}
+
+fn said(r: &Rig, id: Id) -> (RequestState, Option<String>) {
+    let q = r.music.get(&r.admin, id).unwrap();
+    (q.state, q.error)
+}
+
+#[tokio::test]
+async fn a_search_that_brought_nothing_is_said_and_can_be_started_again() {
+    let r = rig();
+    let id = searched(&r, &[], &[]).await;
+    assert_eq!(
+        said(&r, id),
+        (RequestState::Processing, None),
+        "give it time"
+    );
+    later(&r, 3 * 60_000);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, Some(EMPTY.into())));
+    let row = r.music.get(&r.admin, id).unwrap();
+    let code = r.music.error_codes(std::slice::from_ref(&row));
+    assert_eq!(code.get(&id).copied(), Some("nobody_has_it"));
+    // Only who manages starts it again; Lidarr is then asked once more.
+    let bob = user(&r, 5);
+    assert!(r.music.retry(&bob, id).is_err());
+    r.music.retry(&r.admin, id).unwrap();
+    assert_eq!(said(&r, id), (RequestState::Approved, None));
+    r.lidarr.0.lock().unwrap().watched = true; // from the first time
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+    assert_eq!(added(&r, ALBUM), 2);
+    // We had switched it on: taking it back still ends that.
+    take_back(&r, &r.admin, id).await;
+    assert!(stops(&r)[0].unwatch);
+}
+
+#[tokio::test]
+async fn a_download_that_comes_later_takes_the_note_away() {
+    let r = rig();
+    let id = searched(&r, &[], &[]).await;
+    later(&r, 3 * 60_000);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id).1.as_deref(), Some(EMPTY));
+    r.lidarr.0.lock().unwrap().queue = Some(queue_of(&[7]));
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+}
+
+#[tokio::test]
+async fn after_the_days_of_the_setting_the_request_gives_up() {
+    let r = rig();
+    // The setting of films, not one of its own.
+    let films = engine_requests::Requests::new(engine_requests::RequestsConfig {
+        repo: Arc::new(r.store.clone()),
+        arr: Arc::new(r.store.clone()),
+        avail: Arc::new(r.store.clone()),
+        settings: Arc::new(r.store.clone()),
+        users: Arc::new(r.store.clone()),
+        sink: Arc::clone(&r.sink) as Arc<dyn EventSink>,
+        clock: Arc::new(|| NOW),
+        seal: Seal::new(b"test-master-key"),
+        connector: Arc::new(engine_requests::arr::HttpConnector),
+        discover: None,
+    });
+    films.set_stuck_days(&r.admin, 3).unwrap();
+    let id = searched(&r, &["OURS"], &[7]).await;
+    // It loads for five days: that is no reason to give up.
+    for _ in 0..5 {
+        later(&r, DAY);
+        r.music.lidarr_run().await.unwrap();
+    }
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+    r.lidarr.0.lock().unwrap().queue = Some(Vec::new());
+    later(&r, 2 * DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Processing);
+    later(&r, DAY);
+    r.music.lidarr_run().await.unwrap();
+    let gave_up = Some("Kein Download gefunden.".to_owned());
+    assert_eq!(said(&r, id), (RequestState::Failed, gave_up));
+    r.music.lidarr_run().await.unwrap();
+    // A new try gets its full time.
+    r.music.retry(&r.admin, id).unwrap();
+    r.music.lidarr_run().await.unwrap();
+    later(&r, DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Processing);
+}
+
+#[tokio::test]
+async fn nobody_gives_up_on_an_album_that_is_not_out_or_without_an_answer() {
+    let r = rig();
+    let id = searched(&r, &[], &[]).await;
+    r.lidarr.0.lock().unwrap().unreleased = true;
+    for _ in 0..3 {
+        later(&r, 5 * DAY);
+        r.music.lidarr_run().await.unwrap();
+    }
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+    // Out by now, but Lidarr does not show its queue.
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.unreleased = false;
+        c.queue = None;
+    }
+    later(&r, 9 * DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+}
+
+#[tokio::test]
+async fn an_artist_of_whom_nothing_comes_gives_up_too() {
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().queue = Some(queue_of(&[31]));
+    let id = request(&r, MusicRequestKind::Artist, ARTIST);
+    r.music.lidarr_run().await.unwrap();
+    later(&r, 8 * DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Processing, "one album loads");
+    r.lidarr.0.lock().unwrap().queue = Some(Vec::new());
+    later(&r, 8 * DAY);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::Failed);
+}
+
+#[tokio::test]
+async fn client_reads_the_queue_and_whether_an_album_is_worth_waiting_for() {
+    let album = |date: &str, files: u32| {
+        json!({"id": 7, "releaseDate": date, "statistics": {"trackFileCount": files}}).to_string()
+    };
+    let t = MockTransport::new()
+        .route(
+            "/queue",
+            200,
+            &json!({"records": [{"id": 1, "artistId": 8, "albumId": 7}, {"id": 2}]}).to_string(),
+        )
+        .route("/album/1", 200, &album("2026-12-31T00:00:00Z", 0))
+        .route("/album/2", 200, &album("2026-12-30T00:00:00Z", 0))
+        .route("/album/3", 200, &album("2020-01-01T00:00:00Z", 1));
+    let c = LidarrClient::new(t, base(), KEY);
+    let rows = c.queued().await.unwrap();
+    assert_eq!((rows[0].artist, rows[0].album), (8, 7));
+    assert_eq!((rows[1].artist, rows[1].album), (0, 0));
+    assert!(c.not_stuck(1, "2026-12-30").await.unwrap(), "out tomorrow");
+    assert!(!c.not_stuck(2, "2026-12-30").await.unwrap(), "out today");
+    assert!(c.not_stuck(3, "2026-12-30").await.unwrap(), "it has a file");
+}
+
+// ---- a whole artist, and what is not here ----
+
+fn artist_now(mbid: &str) -> String {
+    json!({"id": 8, "artistName": "Radiohead", "foreignArtistId": mbid}).to_string()
+}
+
+fn of_artist(id: i64, artist: i64, album: i64, download: &str, state: &str) -> Value {
+    json!({"id": id, "artistId": artist, "albumId": album, "downloadId": download,
+        "status": "downloading", "trackedDownloadState": state})
+}
+
+#[tokio::test]
+async fn client_switches_on_every_album_of_an_artist_lidarr_has_for_one_album() {
+    let t = MockTransport::new()
+        .route(
+            "/artist/lookup",
+            200,
+            &json!([{"id": 8, "artistName": "Radiohead", "foreignArtistId": ARTIST, "monitored": true}])
+                .to_string(),
+        )
+        .route_method(
+            Method::Get,
+            "/album",
+            200,
+            r#"[{"id":1,"monitored":true},{"id":2,"monitored":false},{"id":3,"monitored":false}]"#,
+        )
+        .route_method(Method::Get, "/command", 200, COMMANDS_DONE)
+        .route_method(Method::Put, "/album/monitor", 202, "[]")
+        .route_method(Method::Post, "/command", 201, r#"{"id":9}"#);
+    let c = LidarrClient::new(t, base(), KEY);
+    let mut add = AddArtist {
+        mbid: ARTIST.into(),
+        quality_profile_id: 1,
+        metadata_profile_id: 1,
+        root_folder: "/music".into(),
+        monitor: "all".into(),
+        monitor_new_items: "all".into(),
+    };
+    let sent = c.add_artist(&add, no_note()).await.unwrap();
+    assert_eq!((sent.id, sent.albums), (8, Some(vec![2, 3])));
+    let seen = c.transport().requests();
+    let put = seen.iter().find(|r| r.method == Method::Put).unwrap();
+    assert_eq!(body_of(put), json!({"albumIds": [2, 3], "monitored": true}));
+    assert_eq!(body_of(seen.last().unwrap())["name"], "ArtistSearch");
+    // The admin wants only what comes out from now on: nothing is switched on.
+    add.monitor = "future".into();
+    let n = seen.len();
+    assert_eq!(
+        c.add_artist(&add, no_note()).await.unwrap().albums,
+        Some(vec![])
+    );
+    assert!(
+        c.transport().requests()[n..]
+            .iter()
+            .all(|r| r.method != Method::Put)
+    );
+}
+
+#[tokio::test]
+async fn client_ends_a_whole_artist_but_not_what_others_wait_for() {
+    let queue = json!({"records": [
+        of_artist(1, 8, 21, "MINE", "downloading"),
+        of_artist(2, 8, 22, "KEPT", "downloading"),
+        of_artist(3, 8, 23, "BOTH", "downloading"),
+        of_artist(4, 8, 22, "BOTH", "downloading"),
+        of_artist(5, 9, 31, "OTHER", "downloading"),
+        of_artist(6, 8, 23, "DONE", "importPending"),
+    ]})
+    .to_string();
+    let t = MockTransport::new()
+        .route_method(Method::Get, "/artist/8", 200, &artist_now(ARTIST))
+        .route_method(Method::Put, "/artist/editor", 202, "[]")
+        .route_method(
+            Method::Get,
+            "/album",
+            200,
+            r#"[{"id":21,"monitored":true},{"id":22,"monitored":true},{"id":23,"monitored":true},{"id":24,"monitored":false}]"#,
+        )
+        .route_method(Method::Put, "/album/monitor", 202, "[]")
+        .route_method(Method::Get, "/queue", 200, &queue)
+        .route_method(Method::Delete, "/queue/1", 200, "{}")
+        .route_method(Method::Get, "/command", 200, COMMANDS_DONE);
+    let c = LidarrClient::new(t, base(), KEY);
+    let stop = ArtistStop {
+        id: 8,
+        mbid: ARTIST.into(),
+        albums: None,
+        keep: vec![22],
+        artist_off: None,
+    };
+    assert!(
+        !c.stop_artist(&stop).await.unwrap(),
+        "it is looked at once more"
+    );
+    let seen = c.transport().requests();
+    let puts: Vec<Value> = seen
+        .iter()
+        .filter(|r| r.method == Method::Put)
+        .map(body_of)
+        .collect();
+    assert_eq!(
+        puts,
+        [
+            json!({"artistIds": [8], "monitored": true, "monitorNewItems": "none"}),
+            json!({"albumIds": [21, 23], "monitored": false}),
+        ]
+    );
+    let gone: Vec<&str> = seen
+        .iter()
+        .filter(|r| r.method == Method::Delete)
+        .map(|r| r.url.path())
+        .collect();
+    assert_eq!(gone.len(), 1);
+    assert!(gone[0].ends_with("/queue/1"), "{gone:?}");
+}
+
+#[tokio::test]
+async fn client_leaves_an_artist_alone_whose_number_belongs_to_another_one_now() {
+    let t = MockTransport::new().route_method(Method::Get, "/artist/8", 200, &artist_now(OTHER));
+    let c = LidarrClient::new(t, base(), KEY);
+    let stop = ArtistStop {
+        id: 8,
+        mbid: ARTIST.into(),
+        albums: None,
+        keep: vec![],
+        artist_off: None,
+    };
+    assert!(c.stop_artist(&stop).await.unwrap());
+    assert_eq!(c.transport().requests().len(), 1);
+}
+
+#[tokio::test]
+async fn withdrawing_a_whole_artist_ends_it_in_lidarr_until_it_is_quiet_there() {
+    let r = rig();
+    connect(&r);
+    let artist = request(&r, MusicRequestKind::Artist, ARTIST);
+    request(&r, MusicRequestKind::Album, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    r.lidarr.0.lock().unwrap().artist_busy = true;
+    take_back(&r, &r.admin, artist).await;
+    let got = r.lidarr.0.lock().unwrap().artist_stops.clone();
+    assert_eq!(got.len(), 1, "at once");
+    assert_eq!(
+        (got[0].id, got[0].mbid.as_str(), &got[0].albums),
+        (8, ARTIST, &None)
+    );
+    assert_eq!(got[0].keep, [7], "somebody still waits for this album");
+    // It is told again until Lidarr is done with the artist and no late download came.
+    later(&r, 60_000);
+    r.music.lidarr_run().await.unwrap();
+    r.lidarr.0.lock().unwrap().artist_busy = false;
+    r.music.lidarr_run().await.unwrap();
+    later(&r, 3 * 60_000);
+    r.music.lidarr_run().await.unwrap();
+    let n = r.lidarr.0.lock().unwrap().artist_stops.len();
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(
+        r.lidarr.0.lock().unwrap().artist_stops.len(),
+        n,
+        "then it is over"
+    );
+}
+
+#[tokio::test]
+async fn an_artist_that_is_partly_here_can_still_be_ended() {
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().artist_albums = Some(vec![2, 3]);
+    let id = request(&r, MusicRequestKind::Artist, ARTIST);
+    r.music.lidarr_run().await.unwrap();
+    put_in_library(&r, ARTIST, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(&r, id), RequestState::PartiallyAvailable);
+    r.music.lidarr_run().await.unwrap();
+    take_back(&r, &r.admin, id).await;
+    let c = r.lidarr.0.lock().unwrap();
+    assert_eq!(c.artist_stops.len(), 1);
+    assert_eq!(c.artist_stops[0].albums, Some(vec![2, 3]));
+}
+
+#[tokio::test]
+async fn taking_an_artist_back_does_not_wait_for_lidarr() {
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().artist_albums = Some(vec![2, 3]);
+    let id = request(&r, MusicRequestKind::Artist, ARTIST);
+    r.music.lidarr_run().await.unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    r.lidarr.0.lock().unwrap().hold = Some(Arc::clone(&hold));
+    let left = || {
+        let v = SettingRepo::get(&r.store, "music_requests.lidarr.state")
+            .unwrap()
+            .unwrap();
+        v["stops"].as_object().unwrap().len()
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        r.music.delete_and_stop(&r.admin, id),
+    )
+    .await
+    .expect("answered while Lidarr still works on it")
+    .unwrap();
+    assert!(r.music.get(&r.admin, id).is_err(), "gone at once");
+    settle().await;
+    // Lidarr was told, and until it is done the order stands where a restart finds it.
+    assert_eq!(r.lidarr.0.lock().unwrap().artist_stops.len(), 1);
+    assert_eq!(left(), 1);
+    // It fails behind the answer: the next round tells Lidarr again, until it is over.
+    r.lidarr.0.lock().unwrap().hold = None;
+    r.music.lidarr_run().await.unwrap();
+    later(&r, 3 * 60_000);
+    r.music.lidarr_run().await.unwrap();
+    assert!(r.lidarr.0.lock().unwrap().artist_stops.len() > 1);
+    assert_eq!(left(), 0);
+    hold.notify_waiters();
+    settle().await;
+    assert_eq!(left(), 0, "a late answer brings nothing back");
+}
+
+#[tokio::test]
+async fn client_says_which_albums_it_opens_before_the_search_can_fail() {
+    let t = MockTransport::new()
+        .route(
+            "/artist/lookup",
+            200,
+            &json!([{"id": 8, "artistName": "Radiohead", "foreignArtistId": ARTIST, "monitored": true}])
+                .to_string(),
+        )
+        .route_method(Method::Get, "/album", 200, r#"[{"id":1,"monitored":true},{"id":2,"monitored":false}]"#)
+        .route_method(Method::Get, "/command", 200, COMMANDS_DONE)
+        .route_method(Method::Put, "/album/monitor", 202, "[]")
+        .route_method(Method::Post, "/command", 503, "{}");
+    let c = LidarrClient::new(t, base(), KEY);
+    let add = AddArtist {
+        mbid: ARTIST.into(),
+        quality_profile_id: 1,
+        metadata_profile_id: 1,
+        root_folder: "/music".into(),
+        monitor: "all".into(),
+        monitor_new_items: "all".into(),
+    };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let note = |ok: bool| -> Opens {
+        let h = Arc::clone(&heard);
+        Arc::new(move |o| {
+            h.lock().unwrap().push((o.artist, o.albums.clone()));
+            ok
+        })
+    };
+    // Not written down: nothing is switched on.
+    assert!(c.add_artist(&add, note(false)).await.is_err());
+    assert!(changes(&c).is_empty());
+    assert!(c.add_artist(&add, note(true)).await.is_err());
+    assert_eq!(*heard.lock().unwrap(), [(8, vec![2]), (8, vec![2])]);
+}
+
+#[tokio::test]
+async fn albums_switched_on_before_a_failed_search_are_switched_off_again() {
+    for again in [false, true] {
+        let r = rig();
+        connect(&r);
+        {
+            let mut c = r.lidarr.0.lock().unwrap();
+            c.artist_albums = Some(vec![2, 3]);
+            c.add_error = Some(ArrError::Http(503, "the search did not start".into()));
+        }
+        let id = request(&r, MusicRequestKind::Artist, ARTIST);
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(state(&r, id), RequestState::Approved);
+        if again {
+            // The next try finds them on already.
+            {
+                let mut c = r.lidarr.0.lock().unwrap();
+                c.artist_albums = Some(vec![]);
+                c.add_error = None;
+            }
+            later(&r, 60 * 60_000);
+            r.music.lidarr_run().await.unwrap();
+            assert_eq!(state(&r, id), RequestState::Processing);
+        }
+        take_back(&r, &r.admin, id).await;
+        let c = r.lidarr.0.lock().unwrap();
+        assert_eq!(c.artist_stops.len(), 1, "again: {again}");
+        assert_eq!(c.artist_stops[0].albums, Some(vec![2, 3]));
+    }
+}
+
+#[tokio::test]
+async fn client_reads_artists_and_albums_from_the_search_of_lidarr() {
+    let album: Value = serde_json::from_str::<Value>(&lookup_album(0)).unwrap()[0].clone();
+    let t = MockTransport::new().route(
+        "/search",
+        200,
+        &json!([
+            {"id": 1, "foreignId": ARTIST, "artist":
+                {"artistName": "Radiohead", "foreignArtistId": ARTIST, "disambiguation": ""}},
+            {"id": 2, "foreignId": ALBUM, "album": album},
+            {"id": 3, "foreignId": "x", "artist": {"artistName": "No id", "foreignArtistId": "x"}},
+        ])
+        .to_string(),
+    );
+    let c = LidarrClient::new(t, base(), KEY);
+    let r = c.search("radio head").await.unwrap();
+    assert_eq!((r.artists.len(), r.albums.len()), (1, 1));
+    assert_eq!(r.artists[0].name, "Radiohead");
+    let a = &r.albums[0];
+    assert_eq!((a.mbid.as_str(), a.year), (ALBUM, Some(1997)));
+    assert_eq!(a.release_date.as_deref(), Some("1997-06-16"));
+    assert_eq!(a.artist_mbid.as_deref(), Some(ARTIST));
+    assert_eq!(a.primary_type.as_deref(), Some("Album"));
+}
+
+fn found() -> MusicSearchResult {
+    MusicSearchResult {
+        artists: vec![MusicArtistHit {
+            mbid: ARTIST.into(),
+            name: "Ariana Grande".into(),
+            disambiguation: None,
+            country: None,
+        }],
+        albums: vec![MusicAlbumHit {
+            mbid: ALBUM.into(),
+            title: "Sweetener".into(),
+            artist: Some("Ariana Grande".into()),
+            artist_mbid: Some(ARTIST.into()),
+            primary_type: Some("Album".into()),
+            secondary_types: vec![],
+            year: Some(2018),
+            release_date: None,
+            cover_url: String::new(),
+        }],
+    }
+}
+
+/// MusicBrainz: `true` answers, `false` is overloaded.
+struct Brainz(bool, Mutex<u32>);
+impl Brainz {
+    fn say<T>(&self, v: T) -> engine_domain::Result<T> {
+        *self.1.lock().unwrap() += 1;
+        if self.0 {
+            Ok(v)
+        } else {
+            Err(EngineError::External {
+                provider: "musicbrainz".into(),
+            })
+        }
+    }
+}
+impl MusicCatalog for Brainz {
+    fn search(&self, _: &str) -> CatalogFut<'_> {
+        let r = self.say(found());
+        Box::pin(async move { r })
+    }
+    fn album_detail(&self, _: &str) -> CatalogAnswer<'_, Option<MusicAlbumDetail>> {
+        let r = self.say(None);
+        Box::pin(async move { r })
+    }
+    fn artist_detail(&self, _: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
+        let f = found();
+        let r = self.say(Some(MusicArtistDetail {
+            artist: f.artists[0].clone(),
+            albums: vec![],
+        }));
+        Box::pin(async move { r })
+    }
+}
+
+#[tokio::test]
+async fn the_search_asks_lidarr_and_holds_while_music_brainz_is_overloaded() {
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().found = Some(found());
+    let down = Brainz(false, Mutex::default());
+    for word in ["ariana", " Ariana "] {
+        let got = r.music.search_outside(Some(&down), word).await.unwrap();
+        assert_eq!(got.artists[0].name, "Ariana Grande");
+    }
+    assert_eq!(r.lidarr.0.lock().unwrap().searched, ["ariana"], "kept");
+    assert_eq!(*down.1.lock().unwrap(), 0, "MusicBrainz is left alone");
+    // The pages too, and the artist's says that these are not all albums.
+    let page = r.music.artist_outside(Some(&down), ARTIST).await.unwrap();
+    let (d, partial) = page.unwrap();
+    assert_eq!((d.albums.len(), partial), (1, true));
+    let album = r.music.album_outside(Some(&down), ALBUM).await.unwrap();
+    assert_eq!(album.unwrap().album.title, "Sweetener");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lidarr_that_hangs_costs_a_search_a_moment_and_the_next_ones_nothing() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.found = Some(found());
+        c.search_takes = Duration::from_secs(3600);
+        c.away = true;
+    }
+    let up = Brainz(true, Mutex::default());
+    let search = async |word: &str| {
+        let from = tokio::time::Instant::now();
+        let got = r.music.search_outside(Some(&up), word).await.unwrap();
+        assert_eq!(got.albums.len(), 1);
+        from.elapsed()
+    };
+    let took = search("ariana").await;
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    // Seen to be gone, Lidarr gets its pause: the next word does not wait for it at all.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(search("grande").await, Duration::ZERO);
+    assert_eq!(r.lidarr.0.lock().unwrap().searched, ["ariana"]);
+    later(&r, 31_000);
+    search("sweetener").await;
+    assert_eq!(
+        r.lidarr.0.lock().unwrap().searched,
+        ["ariana", "sweetener"],
+        "asked again after the pause"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_catalogue_that_hangs_does_not_stop_a_lidarr_that_answers() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.found = Some(found());
+        c.search_takes = Duration::from_secs(3600);
+    }
+    let up = Brainz(true, Mutex::default());
+    r.music.search_outside(Some(&up), "ariana").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    request(&r, MusicRequestKind::Album, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(r.lidarr.0.lock().unwrap().added_albums.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_lidarr_still_answers_when_music_brainz_does_not_and_is_remembered() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.found = Some(found());
+        c.search_takes = Duration::from_secs(4);
+    }
+    let down = Brainz(false, Mutex::default());
+    let up = Brainz(true, Mutex::default());
+    let got = r.music.search_outside(Some(&down), "ariana").await.unwrap();
+    assert_eq!(got.albums.len(), 1);
+    // MusicBrainz is faster here; what Lidarr says later is kept all the same.
+    let from = tokio::time::Instant::now();
+    r.music.search_outside(Some(&up), "grande").await.unwrap();
+    assert!(from.elapsed() < Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let from = tokio::time::Instant::now();
+    r.music.search_outside(Some(&down), "grande").await.unwrap();
+    assert_eq!(from.elapsed(), Duration::ZERO);
+    assert_eq!(r.lidarr.0.lock().unwrap().searched, ["ariana", "grande"]);
+}
+
+#[tokio::test]
+async fn music_brainz_stands_in_when_lidarr_does_not_answer_or_is_not_there() {
+    let r = rig();
+    let up = Brainz(true, Mutex::default());
+    let got = r.music.search_outside(Some(&up), "ariana").await.unwrap();
+    assert_eq!(got.albums.len(), 1, "no Lidarr at all");
+    connect(&r);
+    r.music.search_outside(Some(&up), "ariana").await.unwrap();
+    assert_eq!(*up.1.lock().unwrap(), 2);
+    let (_, partial) = r
+        .music
+        .artist_outside(Some(&up), ARTIST)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!partial, "MusicBrainz knows all albums");
+    let down = Brainz(false, Mutex::default());
+    assert!(r.music.search_outside(Some(&down), "ariana").await.is_err());
+    assert!(r.music.search_outside(Some(&up), "a").await.is_err());
+}
+
+// ---- a Lidarr that does by itself what the real one does ----
+
+/// (id, MusicBrainz id, watched)
+type Rows = Vec<(i64, String, bool)>;
+
+/// What Lidarr 3.1.6 did in the lab (`scripts/lab/lidarr-only.py`, 30.12.): `monitor: none` switches a new artist off
+/// at once; the refresh and then the folder scan follow, and only that scan applies the `addOptions` to the albums.
+#[derive(Default)]
+struct House {
+    /// id 3; `None`: Lidarr does not know the artist.
+    artist: Option<Value>,
+    /// (id, MusicBrainz id, watched)
+    albums: Rows,
+    /// `addOptions` of the artist, until the folder scan is over.
+    orders: Option<Value>,
+    /// Looks at `/command` since the artist came.
+    looks: u32,
+    /// Its own refresh does not end.
+    stuck: bool,
+    /// Somebody refreshes all artists, for hours.
+    foreign: bool,
+    /// What that refresh read when it began; it writes that back in the end.
+    read: Option<(Option<Value>, Rows)>,
+    asked: Vec<(Method, String, Value)>,
+}
+
+#[derive(Clone, Default)]
+struct Real(Arc<Mutex<House>>);
+
+const SECOND: &str = "0383dadf-2a4e-4d10-a46a-e9e041da8001";
+const THIRD: &str = "0383dadf-2a4e-4d10-a46a-e9e041da8002";
+
+impl House {
+    fn all() -> Rows {
+        vec![
+            (77, ALBUM.into(), false),
+            (78, SECOND.into(), false),
+            (79, THIRD.into(), false),
+        ]
+    }
+
+    fn album(&self, a: &(i64, String, bool)) -> Value {
+        json!({"id": a.0, "title": "T", "foreignAlbumId": a.1, "artistId": 3, "monitored": a.2, "artist": self.artist})
+    }
+
+    fn comes_in(&mut self, artist: &Value) {
+        let mut a = artist.clone();
+        let orders = a["addOptions"].take();
+        a["id"] = json!(3);
+        a["monitored"] = json!(orders["monitor"] != "none");
+        self.artist = Some(a);
+        self.albums = Self::all();
+        self.orders = Some(orders);
+        self.looks = 0;
+    }
+
+    fn scan_is_over(&mut self) {
+        let Some(o) = self.orders.take() else { return };
+        let named = o["albumsToMonitor"].as_array().filter(|l| !l.is_empty());
+        for a in &mut self.albums {
+            a.2 = named.map_or(o["monitor"] == "all", |l| l.contains(&json!(a.1)));
+        }
+    }
+
+    fn foreign_begins(&mut self) {
+        self.foreign = true;
+        self.read = Some((self.artist.clone(), self.albums.clone()));
+    }
+
+    fn foreign_ends(&mut self) {
+        self.foreign = false;
+        (self.artist, self.albums) = self.read.take().unwrap();
+    }
+
+    fn commands(&mut self) -> Value {
+        self.looks += 1;
+        let step = if self.stuck { 1 } else { self.looks };
+        let row = |name: &str, on: bool, artists: Value| {
+            let status = if on { "started" } else { "completed" };
+            json!({"name": name, "status": status, "body": {"artistIds": artists}})
+        };
+        let mut l = vec![row(
+            "RefreshArtist",
+            self.orders.is_some() && step < 3,
+            json!([3]),
+        )];
+        if step >= 3 {
+            l.push(row(
+                "RescanFolders",
+                step < 5 && self.orders.is_some(),
+                json!([3]),
+            ));
+        }
+        if step >= 5 {
+            self.scan_is_over();
+        }
+        if self.foreign {
+            l.push(row("RefreshArtist", true, json!([])));
+        }
+        json!(l)
+    }
+
+    fn answer(&mut self, m: Method, path: &str, query: &str, b: &Value) -> (u16, Value) {
+        let last = path.rsplit('/').next().unwrap().to_owned();
+        let on = |b: &Value, k: &str| b[k].as_array().cloned().unwrap_or_default();
+        match (m, path) {
+            (_, "/system/status") => (200, json!({"appName": "Lidarr", "version": "3.1.6"})),
+            (_, "/command") if m == Method::Get => (200, self.commands()),
+            (_, "/command") => (201, json!({"id": 90})),
+            (_, "/queue" | "/history") => (200, json!({"records": []})),
+            (_, "/artist/lookup") => {
+                let new = json!({"artistName": "Radiohead", "foreignArtistId": ARTIST});
+                (200, json!([self.artist.clone().unwrap_or(new)]))
+            }
+            (_, "/album/lookup") => {
+                let hit = self.albums.iter().find(|a| query.contains(&a.1));
+                let mut v = serde_json::from_str::<Value>(&lookup_album(0)).unwrap();
+                match hit {
+                    Some(a) => v[0] = self.album(a),
+                    None => {
+                        let all = Self::all();
+                        let a = all.iter().find(|a| query.contains(&a.1)).unwrap();
+                        v[0]["foreignAlbumId"] = json!(a.1);
+                    }
+                }
+                (200, v)
+            }
+            (_, "/album") if m == Method::Post => {
+                self.comes_in(&b["artist"]);
+                let mine = b["foreignAlbumId"].as_str().unwrap();
+                let a = self.albums.iter_mut().find(|a| a.1 == mine).unwrap();
+                a.2 = true;
+                let a = a.clone();
+                (201, self.album(&a))
+            }
+            (_, "/album") => (200, self.albums.iter().map(|a| self.album(a)).collect()),
+            (_, "/album/monitor") => {
+                for a in &mut self.albums {
+                    if on(b, "albumIds").contains(&json!(a.0)) {
+                        a.2 = b["monitored"] == true;
+                    }
+                }
+                (202, json!([]))
+            }
+            (_, "/artist/editor") => {
+                let a = self.artist.as_mut().unwrap();
+                for k in ["monitored", "monitorNewItems"] {
+                    if !b[k].is_null() {
+                        a[k] = b[k].clone();
+                    }
+                }
+                (202, json!([]))
+            }
+            (_, "/artist") => (200, json!([self.artist])),
+            (_, p) if p.starts_with("/artist/") => (200, json!(self.artist)),
+            (_, p) if p.starts_with("/album/") => {
+                match self.albums.iter().find(|a| a.0.to_string() == last) {
+                    Some(a) => (200, self.album(a)),
+                    None => (404, json!({})),
+                }
+            }
+            (_, p) if p.starts_with("/command/") => (404, json!({})),
+            _ => panic!("{m:?} {path}"),
+        }
+    }
+}
+
+impl swiftly_net::HttpTransport for Real {
+    async fn send(
+        &self,
+        r: swiftly_net::HttpRequest,
+    ) -> Result<swiftly_net::HttpResponse, swiftly_net::ErrorKind> {
+        let b = r
+            .body
+            .as_deref()
+            .map_or(Value::Null, |b| serde_json::from_slice(b).unwrap());
+        let path = r.url.path().rsplit("/api/v1").next().unwrap().to_owned();
+        let mut h = self.0.lock().unwrap();
+        h.asked.push((r.method, path.clone(), b.clone()));
+        let (code, v) = h.answer(r.method, &path, r.url.query().unwrap_or(""), &b);
+        let mut out = swiftly_net::HttpResponse::new(code, v.to_string());
+        out.url = Some(r.url.clone());
+        Ok(out)
+    }
+}
+
+impl Real {
+    fn client(&self) -> LidarrClient<Real> {
+        LidarrClient::new(self.clone(), base(), KEY)
+    }
+
+    /// A Lidarr whose owner has the artist, with these albums watched.
+    fn owned(on: bool, new_items: &str, watched: &[i64]) -> Self {
+        let r = Real::default();
+        {
+            let mut h = r.0.lock().unwrap();
+            h.artist = Some(
+                json!({"id": 3, "artistName": "Radiohead", "foreignArtistId": ARTIST,
+                "monitored": on, "monitorNewItems": new_items}),
+            );
+            h.albums = House::all();
+            for a in &mut h.albums {
+                a.2 = watched.contains(&a.0);
+            }
+        }
+        r
+    }
+
+    /// (artist on, new albums, watched albums) once all of Lidarr's own work is over.
+    fn stands(&self) -> (bool, String, Vec<i64>) {
+        let mut h = self.0.lock().unwrap();
+        h.scan_is_over();
+        let a = h.artist.clone().unwrap();
+        let on = h.albums.iter().filter(|a| a.2).map(|a| a.0).collect();
+        (
+            a["monitored"] == true,
+            a["monitorNewItems"].as_str().unwrap().into(),
+            on,
+        )
+    }
+
+    fn looks_at_commands(&self) -> usize {
+        let h = self.0.lock().unwrap();
+        h.asked
+            .iter()
+            .filter(|a| a.0 == Method::Get && a.1 == "/command")
+            .count()
+    }
+}
+
+fn stand(on: bool, new_items: &str, watched: &[i64]) -> (bool, String, Vec<i64>) {
+    (on, new_items.into(), watched.to_vec())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_artist_and_the_album_stay_on_after_the_folder_scan() {
+    let lidarr = Real::default();
+    lidarr.client().add_album(&album_add()).await.unwrap();
+    assert!(
+        lidarr.0.lock().unwrap().orders.is_none(),
+        "searched only after the scan"
+    );
+    assert_eq!(lidarr.stands(), stand(true, "none", &[77]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn somebody_elses_refresh_of_everything_holds_up_nothing() {
+    let known = Real::owned(true, "none", &[]);
+    known.0.lock().unwrap().foreign = true;
+    known.client().add_album(&album_add()).await.unwrap();
+    assert_eq!(known.stands(), stand(true, "none", &[77]));
+    assert_eq!(
+        known.looks_at_commands(),
+        0,
+        "an album Lidarr has needs no waiting"
+    );
+    let new = Real::default();
+    new.0.lock().unwrap().foreign = true;
+    new.client().add_album(&album_add()).await.unwrap();
+    assert_eq!(new.stands(), stand(true, "none", &[77]));
+}
+
+impl LidarrConnector for Real {
+    fn connect(&self, _: &str, _: &str) -> Result<Box<dyn LidarrApi>, ArrError> {
+        Ok(Box::new(self.client()))
+    }
+}
+
+/// Requests against that Lidarr; the admin wants new albums of whole artists, as the settings suggest.
+fn real_rig(l: &Real) -> Rig {
+    let r = rig_on(Arc::new(l.clone()));
+    let mut i = input();
+    i.monitor_new_items = Some("all".into());
+    r.music.lidarr_save(&r.admin, i).unwrap();
+    r
+}
+
+async fn sent(r: &Rig, kind: MusicRequestKind, mbid: &str) -> Id {
+    let id = request(r, kind, mbid);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(state(r, id), RequestState::Processing);
+    id
+}
+
+#[tokio::test(start_paused = true)]
+async fn taking_back_switches_off_only_what_we_switched_on() {
+    // The artist came with the request.
+    let l = Real::default();
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    assert_eq!(l.stands(), stand(true, "none", &[77]));
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(false, "none", &[]));
+
+    // The owner has the artist, switched off, with a choice of their own for new albums.
+    let l = Real::owned(false, "all", &[]);
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    assert_eq!(l.stands(), stand(true, "none", &[77]));
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(false, "all", &[]));
+
+    // By now the owner watches another album of an artist we brought: that goes on.
+    let l = Real::default();
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    l.0.lock().unwrap().albums[1].2 = true;
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(true, "none", &[78]));
+
+    // The artist and the album were on before anybody asked.
+    let l = Real::owned(true, "all", &[77]);
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(true, "all", &[77]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_artist_goes_on_until_the_last_request_for_it_is_taken_back() {
+    let l = Real::default();
+    let r = real_rig(&l);
+    let first = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    let second = sent(&r, MusicRequestKind::Album, SECOND).await;
+    take_back(&r, &r.admin, first).await;
+    assert_eq!(l.stands(), stand(true, "none", &[78]));
+    take_back(&r, &r.admin, second).await;
+    assert_eq!(l.stands(), stand(false, "none", &[]));
+
+    // The whole artist on top of one album.
+    let l = Real::default();
+    let r = real_rig(&l);
+    let album = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    let whole = sent(&r, MusicRequestKind::Artist, ARTIST).await;
+    take_back(&r, &r.admin, album).await;
+    assert_eq!(l.stands(), stand(true, "none", &[77, 78, 79]));
+    take_back(&r, &r.admin, whole).await;
+    assert_eq!(l.stands(), stand(false, "none", &[]));
+}
+
+/// As an older version left an album: the artist off, and nothing noted about it. `added`: since when Lidarr has the artist.
+fn left_by_an_older_version(r: &Rig, l: &Real, id: Id, added: &str) {
+    let key = "music_requests.lidarr.state";
+    let mut v = SettingRepo::get(&r.store, key).unwrap().unwrap();
+    let job = v["jobs"][id.to_string()].as_object_mut().unwrap();
+    for k in ["of", "artist_on", "settled"] {
+        assert!(job.remove(k).is_some(), "{k}");
+    }
+    SettingRepo::set(&r.store, key, v, NOW).unwrap();
+    let mut h = l.0.lock().unwrap();
+    let a = h.artist.as_mut().unwrap();
+    a["monitored"] = json!(false);
+    a["monitorNewItems"] = json!("all");
+    if added.is_empty() {
+        a.as_object_mut().unwrap().remove("added");
+    } else {
+        a["added"] = json!(added);
+    }
+}
+
+/// The owner had the artist before anybody asked, and switched it off: only a request made now changes that, no update.
+#[tokio::test(start_paused = true)]
+async fn an_artist_the_owner_switched_off_stays_off_after_an_update() {
+    for added in ["2025-11-30T12:00:00Z", ""] {
+        let l = Real::owned(false, "all", &[]);
+        let r = real_rig(&l);
+        let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+        left_by_an_older_version(&r, &l, id, added);
+        for _ in 0..3 {
+            r.music.lidarr_run().await.unwrap();
+            assert_eq!(l.stands(), stand(false, "all", &[77]), "{added}");
+        }
+        take_back(&r, &r.admin, id).await;
+        assert_eq!(l.stands(), stand(false, "all", &[]), "{added}");
+    }
+}
+
+/// Albums that are still marked as watched under a switched-off artist would start to load with it.
+#[tokio::test(start_paused = true)]
+async fn an_artist_with_watched_albums_nobody_asked_for_stays_off() {
+    // A request made now.
+    let l = Real::owned(false, "all", &[79]);
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    for _ in 0..3 {
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(l.stands(), stand(false, "all", &[77, 79]));
+    }
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(false, "all", &[79]));
+
+    // One from before the update, whose artist came with it; the owner marked another album since.
+    let l = Real::default();
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    left_by_an_older_version(&r, &l, id, "2025-12-02T00:00:02Z");
+    l.0.lock().unwrap().albums[2].2 = true;
+    for _ in 0..3 {
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(l.stands(), stand(false, "all", &[77, 79]));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn albums_of_other_requests_do_not_keep_an_artist_off() {
+    let l = Real::default();
+    let r = real_rig(&l);
+    let first = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    let second = sent(&r, MusicRequestKind::Album, SECOND).await;
+    for id in [first, second] {
+        left_by_an_older_version(&r, &l, id, "2025-12-02T00:00:02Z");
+    }
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(l.stands(), stand(true, "none", &[77, 78]));
+}
+
+/// With "none" and its like an artist only comes in: nothing of it is switched on, now or later.
+#[tokio::test(start_paused = true)]
+async fn a_whole_artist_is_only_switched_on_when_the_setting_wants_its_albums() {
+    let l = Real::owned(false, "all", &[]);
+    let r = real_rig(&l);
+    let mut i = input();
+    i.monitor = Some("none".into());
+    r.music.lidarr_save(&r.admin, i).unwrap();
+    sent(&r, MusicRequestKind::Artist, ARTIST).await;
+    for _ in 0..3 {
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(l.stands(), stand(false, "all", &[]));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_artist_of_an_open_request_from_before_is_switched_on_once() {
+    let l = Real::default();
+    let r = real_rig(&l);
+    let id = sent(&r, MusicRequestKind::Album, ALBUM).await;
+    // The artist came with the request, two seconds after somebody asked.
+    left_by_an_older_version(&r, &l, id, "2025-12-02T00:00:02Z");
+    let off = || l.0.lock().unwrap().artist.as_mut().unwrap()["monitored"] = json!(false);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(l.stands(), stand(true, "none", &[77]));
+    r.music.lidarr_run().await.unwrap();
+    // Whoever switches it off after that means it.
+    off();
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(l.stands(), stand(false, "none", &[77]));
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(false, "all", &[]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lidarr_that_is_only_busy_is_not_called_unreachable() {
+    let l = Real::default();
+    l.0.lock().unwrap().stuck = true;
+    let r = real_rig(&l);
+    let id = request(&r, MusicRequestKind::Album, ALBUM);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(
+        said(&r, id),
+        (RequestState::Approved, Some(BUSY_TEXT.into()))
+    );
+    // The next try finds the album there already, and still knows that we brought it.
+    l.0.lock().unwrap().stuck = false;
+    later(&r, 60_000);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(said(&r, id), (RequestState::Processing, None));
+    assert_eq!(l.stands(), stand(true, "none", &[77]));
+    take_back(&r, &r.admin, id).await;
+    assert_eq!(l.stands(), stand(false, "none", &[]));
+}
+
+/// Seen in the lab: the refresh of all artists wrote its old copy over what was switched on meanwhile.
+#[tokio::test(start_paused = true)]
+async fn what_somebody_elses_refresh_undoes_is_done_once_more() {
+    for kind in [MusicRequestKind::Album, MusicRequestKind::Artist] {
+        // For one album an artist with other watched ones would stay off.
+        let (mbid, had, ours): (_, &[i64], _) = match kind {
+            MusicRequestKind::Album => (ALBUM, &[], stand(true, "none", &[77])),
+            _ => (ARTIST, &[79], stand(true, "all", &[77, 78, 79])),
+        };
+        let l = Real::owned(false, "all", had);
+        let r = real_rig(&l);
+        l.0.lock().unwrap().foreign_begins();
+        let id = sent(&r, kind, mbid).await;
+        r.music.lidarr_run().await.unwrap();
+        l.0.lock().unwrap().foreign_ends();
+        assert_eq!(l.stands(), stand(false, "all", had), "undone");
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(l.stands(), ours, "{kind:?}");
+        r.music.lidarr_run().await.unwrap();
+        // The same while it is taken back.
+        l.0.lock().unwrap().foreign_begins();
+        take_back(&r, &r.admin, id).await;
+        l.0.lock().unwrap().foreign_ends();
+        assert!(l.stands().0, "undone");
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(l.stands(), stand(false, "all", had), "{kind:?}");
+    }
 }
