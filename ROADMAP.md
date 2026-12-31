@@ -22,11 +22,15 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-039 | bug | building |  | Docker | Skip intro shows up late for new episodes | It will be there soon after a season arrives. | the team |
+| SE-037 | feature | building |  | Docker | Charts and new music on the music home page | When music requests are set up. | the team |
+| SE-036 | feature | building |  | Docker | Artist pages with everything they’ve released | Popular songs, albums and singles. What’s missing can be requested. | the team |
+| SE-035 | change | building |  | Docker | One page for every movie and series | It looks the same whether it’s on your server or not, with all seasons and episodes. | the team |
 | SE-034 | bug | building |  | Docker | Series with new episodes aren’t at the top | Sorted by latest, a series counts from its first season. New episodes will move it up. | the team |
 | SE-033 | change | building |  | Docker | Recent requests show who asked and when | A series shows up once, with its seasons. | the team |
 | SE-032 | bug | building |  | Docker | You can’t delete seasons from a request | Delete only removes the request there. You’ll be able to pick the seasons. | the team |
 | SE-027 | feature | building |  | Docker | Discover what’s popular and request it | Popular films and series, also by streaming service. In the browser and in Swiftly Player. | the team |
-| SE-031 | feature | building |  | Docker | Plugins | Small add-ons that run shielded from the rest of the server. | the team |
+| SE-031 | feature | building |  | Docker | Plugins | Add them from public repositories. They run shielded from the rest of the server. | the team |
 | SE-030 | bug | building | 0.1.0 Beta 4 | Docker | Moving from Jellyfin needs too much memory | Seen with 7 GB in use after an hour. | Fix.IT |
 | SE-025 | feature | building | 0.1.0 Beta 4 | Docker | Error codes you can look up | Every error gets a short code, and the docs explain it. | the team |
 | SE-016 | bug | building | 0.1.0 Beta 4 | Docker | One tap on an artist requests all of their albums | Tapping will only open the page. Requesting gets its own button. | the team |
@@ -38,6 +42,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
+| SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
 | SE-026 | change | planned | 0.1.0 Beta 4 | Docker | Smooth switching between movies, series and music | The same spacing everywhere, no flicker. | the team |
 | SE-024 | bug | planned | 0.1.0 Beta 4 | Docker | Lyrics jump from line to line in the browser | They will glide like in Swiftly Music. | the team |
 | SE-023 | bug | planned | 0.1.0 Beta 4 | Docker | Gray lines flash when you switch between albums |  | the team |
