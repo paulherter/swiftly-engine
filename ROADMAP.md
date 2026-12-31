@@ -22,6 +22,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-048 | bug | building | 0.1.0 Beta 6 | Docker | A requested song arrives even when only the album version is found |  | the team |
 | SE-040 | feature | beta | 0.1.0 Beta 5 | Docker | Choose when background tasks run | Set the hours in the settings, for example when power is cheaper. | someone on Discord |
 | SE-039 | bug | beta | 0.1.0 Beta 5 | Docker | Skip intro shows up late for new episodes | It will be there soon after a season arrives. | the team |
 | SE-037 | feature | beta | 0.1.0 Beta 5 | Docker | Charts and new music on the music home page | When music requests are set up. | the team |
