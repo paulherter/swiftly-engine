@@ -81,3 +81,4 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-046 | feature | idea |  | Docker | A tag with the name of the person in Lidarr, too | Sonarr and Radarr already get it. | Fix.IT |
 | SE-055 | feature | idea |  | Docker | Find songs, albums and artists that sound alike | The server would compare how your music sounds. | Fix.IT |
 | SE-056 | feature | idea |  | Docker | Send the music you play to Last.fm or ListenBrainz | Songs you play offline would follow once you’re back online. | a tester on Discord |
+| SE-060 | feature | idea |  | Docker | Request a single song instead of the whole album | Today some songs can only be requested with their album. | the team |
