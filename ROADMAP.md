@@ -68,7 +68,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-003 | feature | beta | 0.1.0 Beta 1 | Docker | Ask for films and series without Seerr |  | the team |
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
-| SE-058 | bug | planned | 0.1.0 Beta 7 | Docker | Sound comes slightly before the picture in converted films | By less than a tenth of a second. Films in original quality are fine. | the team |
+| SE-058 | bug | building | 0.1.0 Beta 7 | Docker | Sound comes slightly before the picture in converted films | By less than a tenth of a second. Films in original quality are fine. | the team |
+| SE-059 | feature | planned |  | Docker | Name your server when you set it up | So it doesn’t show up as Swiftly Engine for everyone. You can already change the name in the settings. | the team |
 | SE-051 | feature | planned |  | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
 | SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
 | SE-006 | feature | planned |  | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
