@@ -69,6 +69,9 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-004 | feature | beta | 0.1.0 Beta 1 | Docker | Live TV with a program guide |  | the team |
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
 | SE-058 | bug | building | 0.1.0 Beta 7 | Docker | Sound comes slightly before the picture in converted films | By less than a tenth of a second. Films in original quality are fine. | the team |
+| SE-063 | bug | planned |  | Docker | Artists with the same name are mixed up |  | the team |
+| SE-062 | feature | planned |  | Docker | Import a playlist from a link | What you already have becomes a playlist, the rest can be requested. | the team |
+| SE-061 | feature | planned |  | Docker | Everyone can ask for a title to be deleted | The administrator says yes or no. | the team |
 | SE-059 | feature | planned |  | Docker | Name your server when you set it up | So it doesn’t show up as Swiftly Engine for everyone. You can already change the name in the settings. | the team |
 | SE-051 | feature | planned |  | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
 | SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
