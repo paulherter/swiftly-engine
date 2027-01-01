@@ -22,6 +22,15 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-056 | feature | building | 0.1.0 Beta 7 | Docker | Send the music you play to Last.fm or ListenBrainz | Songs you play offline would follow once you’re back online. | a tester on Discord |
+| SE-055 | feature | building | 0.1.0 Beta 7 | Docker | Find songs, albums and artists that sound alike | The server would compare how your music sounds. | Fix.IT |
+| SE-046 | feature | building | 0.1.0 Beta 7 | Docker | A tag with the name of the person in Lidarr, too | Sonarr and Radarr already get it. | Fix.IT |
+| SE-029 | feature | building | 0.1.0 Beta 7 | Docker | Sync what you watched with Simkl | In both directions. | Fix.IT |
+| SE-028 | feature | building | 0.1.0 Beta 7 | Docker | Recent requests on the start page | With who asked and where each request stands. | the team |
+| SE-012 | feature | building | 0.1.0 Beta 7 | Docker | Mark a request as complete yourself | For series that come in different releases. | ponchofreedo |
+| SE-007 | feature | building | 0.1.0 Beta 7 | Docker | Suggestions based on what you’ve watched |  | someone on Discord |
+| SE-006 | feature | building | 0.1.0 Beta 7 | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
+| SE-038 | feature | building | 0.1.0 Beta 7 | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
 | SE-064 | bug | building | 0.1.0 Beta 7 | Docker | Swiftly Player counts 0 movies in 4K, HD and SD |  | the team |
 | SE-063 | bug | building | 0.1.0 Beta 7 | Docker | Artists with the same name are mixed up |  | the team |
 | SE-062 | feature | building | 0.1.0 Beta 7 | Docker | Import a playlist | For example from Spotify. What you already have becomes a playlist, the rest can be requested. | the team |
@@ -76,13 +85,4 @@ One table, one line per entry. The website and GitHub read this file.
 | SE-005 | feature | beta | 0.1.0 Beta 1 | Docker | Jellyfin apps keep working | We’re still checking Infuse, Swiftfin and Symfonium with a real server. | the team |
 | SE-058 | bug | building | 0.1.0 Beta 7 | Docker | Sound comes slightly before the picture in converted films | By less than a tenth of a second. Films in original quality are fine. | the team |
 | SE-051 | feature | planned |  | Docker | HDR movies are transcoded entirely on AMD graphics cards | Today the processor converts the colors, which costs a lot of power. | Fix.IT |
-| SE-038 | feature | planned |  | Docker | Keep charts on your server automatically | You choose the charts and the quality. | the team |
-| SE-006 | feature | planned |  | Docker | Updates from inside the app | Until then you update the container yourself. | the team |
-| SE-007 | feature | idea |  | Docker | Suggestions based on what you’ve watched |  | someone on Discord |
-| SE-012 | feature | idea |  | Docker | Mark a request as complete yourself | For series that come in different releases. | ponchofreedo |
 | SE-013 | change | idea |  | Docker | Subtitles from OpenSubtitles without a key of your own | You’ll only sign in with your OpenSubtitles account. | Fix.IT |
-| SE-028 | feature | idea |  | Docker | Recent requests on the start page | With who asked and where each request stands. | the team |
-| SE-029 | feature | idea |  | Docker | Sync what you watched with Simkl | In both directions. | Fix.IT |
-| SE-046 | feature | idea |  | Docker | A tag with the name of the person in Lidarr, too | Sonarr and Radarr already get it. | Fix.IT |
-| SE-055 | feature | idea |  | Docker | Find songs, albums and artists that sound alike | The server would compare how your music sounds. | Fix.IT |
-| SE-056 | feature | idea |  | Docker | Send the music you play to Last.fm or ListenBrainz | Songs you play offline would follow once you’re back online. | a tester on Discord |
