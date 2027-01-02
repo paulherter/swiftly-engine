@@ -22,6 +22,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SE-065 | feature | building | 0.1.0 Beta 7 | Docker | Use several files of a movie as qualities | On Automatic, playback switches between them when your connection changes. | the team |
 | SE-056 | feature | building | 0.1.0 Beta 7 | Docker | Send the music you play to Last.fm or ListenBrainz | Songs you play offline would follow once you’re back online. | a tester on Discord |
 | SE-055 | feature | building | 0.1.0 Beta 7 | Docker | Find songs, albums and artists that sound alike | The server would compare how your music sounds. | Fix.IT |
 | SE-046 | feature | building | 0.1.0 Beta 7 | Docker | A tag with the name of the person in Lidarr, too | Sonarr and Radarr already get it. | Fix.IT |
