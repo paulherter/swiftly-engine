@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use engine_auth::ClientAuth;
-use engine_core::LoginRequest;
+use engine_core::{LoginRequest, list_rule};
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, SortField, SortOrder};
 use serde::Deserialize;
 use swiftly_proto::v1 as w;
@@ -64,6 +64,12 @@ pub async fn system(
         }
         _ => false,
     };
+    let delete_requests = match &svc {
+        Some(s) if s.takes_delete_asks() => {
+            crate::requests::backend(&st, s, proxy.is_some()).await == RequestBackend::BuiltIn
+        }
+        _ => false,
+    };
     let music_requests =
         crate::music_switch::requests_there(&st, music_requests.map(|axum::Extension(m)| m)).await;
     let src = crate::requests_switch::sources(&st, svc, proxy).await;
@@ -77,10 +83,9 @@ pub async fn system(
             ))
         })
         .await?;
-    let cfg = st.core.config();
     Ok(Json(w::System {
         name: st.core.server_name(),
-        server_id: cfg.server_id,
+        server_id: st.core.server_id(),
         version: st.info.version.clone(),
         product: "swiftly-engine".into(),
         api_version: swiftly_proto::SWIFTLY_MARKER_VALUE.into(),
@@ -90,6 +95,7 @@ pub async fn system(
             music_requests,
             music_fetch: music_on.is_some(),
             delete_title,
+            delete_requests: delete_requests && requests_enabled,
             hidden,
         }),
         setup_required,
@@ -129,9 +135,10 @@ pub(crate) fn login_response(st: &V1State, ok: engine_core::LoginOk) -> w::Login
             id: ok.user.id,
             name: ok.user.name.clone(),
             is_admin: ok.is_admin(),
+            can_download: ok.user.policy.enable_content_downloading,
         },
         token: ok.token,
-        server_id: st.core.config().server_id,
+        server_id: st.core.server_id(),
     }
 }
 
@@ -327,58 +334,30 @@ pub struct ItemsParams {
     /// `false`: only what this person has not watched, `true`: only what they have (a series: every
     /// episode).
     played: Option<bool>,
-    /// `name`, `latest` (added; with `favorite`: marked), `rating` or `year`; absent: the order that fits the list.
+    /// `uhd`: only titles with a file in 4K (a series: one episode is enough).
+    resolution: Option<String>,
+    /// Language codes of the sound separated by commas, every spelling (`de,deu,ger`): only titles with such a track
+    /// (a series: one episode is enough).
+    audio: Option<String>,
+    /// `name`, `latest` (added; with `favorite`: marked), `rating`, `year`, `watched` (by this person; a series: any
+    /// of its episodes) or `random`; absent: the order that fits the list.
     sort: Option<String>,
+    /// For `sort=random`: the same number gives the same order. Absent: a new one, which `nextCursor` carries on.
+    seed: Option<u32>,
     /// `asc` or `desc`; absent: names from A, everything else from the newest or best.
     order: Option<String>,
     cursor: Option<String>,
     limit: Option<u32>,
 }
 
-/// The order a client asks for. Titles with the same value follow by name, so pages never repeat or miss one.
-fn wanted_order(p: &ItemsParams) -> Result<Vec<(SortField, SortOrder)>, ApiError> {
-    let turned = match p.order.as_deref() {
-        None | Some("") => None,
-        Some("asc") => Some(SortOrder::Ascending),
-        Some("desc") => Some(SortOrder::Descending),
-        Some(_) => return Err(invalid("order must be asc or desc")),
-    };
-    let field = match p.sort.as_deref() {
-        None | Some("") if turned.is_some() => return Err(invalid("order needs sort")),
-        None | Some("") => return Ok(Vec::new()),
-        Some("name") => {
-            return Ok(vec![(
-                SortField::SortName,
-                turned.unwrap_or(SortOrder::Ascending),
-            )]);
-        }
-        // On the watchlist the newest is what was put there last.
-        Some("latest") if p.favorite == Some(true) => SortField::DateFavorited,
-        // A series stands where its newest episode puts it.
-        Some("latest") => SortField::DateLastContentAdded,
-        Some("rating") => SortField::CommunityRating,
-        Some("year") => SortField::Year,
-        Some(_) => return Err(invalid("sort must be name, latest, rating or year")),
-    };
-    Ok(vec![
-        (field, turned.unwrap_or(SortOrder::Descending)),
-        (SortField::SortName, SortOrder::Ascending),
-    ])
+fn wanted_order(p: &ItemsParams, seed: u32) -> Result<Vec<(SortField, SortOrder)>, ApiError> {
+    let (sort, order) = (p.sort.as_deref(), p.order.as_deref());
+    list_rule::named_order(sort, order, p.favorite == Some(true), seed).map_err(ApiError)
 }
 
 /// The names of a comma separated `genre` parameter.
 fn genre_names(g: &Option<String>) -> Result<Vec<String>, ApiError> {
-    let names: Vec<String> = g
-        .iter()
-        .flat_map(|g| g.split(','))
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if names.len() > 20 || names.iter().any(|n| n.chars().count() > 100) {
-        return Err(invalid("genre is too long"));
-    }
-    Ok(names)
+    list_rule::genre_names(g.as_deref()).map_err(ApiError)
 }
 
 fn offset_cursor(c: &str) -> Option<u32> {
@@ -393,10 +372,24 @@ pub async fn items(
     a: Authed,
     V1Query(p): V1Query<ItemsParams>,
 ) -> Result<Json<w::ItemPage>, ApiError> {
-    let start = match p.cursor.as_deref() {
-        None | Some("") => 0,
-        Some(c) => offset_cursor(c).ok_or_else(|| invalid("cursor is not valid"))?,
+    // A random order goes on with the number of its first page: `o100r1f`.
+    let random = p.sort.as_deref() == Some("random");
+    let (at, kept) = match p.cursor.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) if random => match c.split_once('r') {
+            Some((at, seed)) => (
+                Some(at),
+                Some(u32::from_str_radix(seed, 16).map_err(|_| invalid("cursor is not valid"))?),
+            ),
+            None => return Err(invalid("cursor is not valid")),
+        },
+        c => (c, None),
     };
+    let start = at.map_or(Ok(0), |c| {
+        offset_cursor(c).ok_or_else(|| invalid("cursor is not valid"))
+    })?;
+    let seed = kept.or(p.seed).unwrap_or_else(rand::random);
+    let resolutions = list_rule::resolutions(p.resolution.as_deref()).map_err(ApiError)?;
+    let audio = list_rule::audio_codes(p.audio.as_deref()).map_err(ApiError)?;
     let limit = p.limit.unwrap_or(100).clamp(1, MAX_ITEMS);
     let mut kinds = Vec::new();
     for k in p
@@ -410,12 +403,17 @@ pub async fn items(
     if p.search.as_ref().is_some_and(|s| s.chars().count() > 200) {
         return Err(invalid("search is too long"));
     }
-    let sort = wanted_order(&p)?;
+    let sort = wanted_order(&p, seed)?;
     if let Some(collection) = p.collection {
         // A collection has its own order and is always whole.
-        if !sort.is_empty() || p.begun.is_some() || p.played.is_some() {
+        if !sort.is_empty()
+            || p.begun.is_some()
+            || p.played.is_some()
+            || !resolutions.is_empty()
+            || !audio.is_empty()
+        {
             return Err(invalid(
-                "sort, order, begun and played do not go with collection",
+                "sort, order, begun, played, resolution and audio do not go with collection",
             ));
         }
         let s = a.session;
@@ -440,6 +438,8 @@ pub async fn items(
         && p.favorite.is_none()
         && p.begun.is_none()
         && p.played.is_none()
+        && resolutions.is_empty()
+        && audio.is_empty()
         && sort.is_empty()
         && p.library_id.is_none()
         && (kinds.is_empty() || kinds == [ItemKind::Episode])
@@ -473,6 +473,11 @@ pub async fn items(
         is_played: p.played,
         genres: genre_names(&p.genre)?,
         sort,
+        filter: engine_domain::ItemFilter {
+            resolutions,
+            audio,
+            ..Default::default()
+        },
         start,
         limit,
         ..ItemQuery::default()
@@ -485,7 +490,13 @@ pub async fn items(
     let more = got > 0 && u64::from(next) < total;
     Ok(Json(w::ItemPage {
         items: page.items.iter().map(map::item_view).collect(),
-        next_cursor: more.then(|| format!("o{next}")),
+        next_cursor: more.then(|| {
+            if random {
+                format!("o{next}r{seed:x}")
+            } else {
+                format!("o{next}")
+            }
+        }),
         total,
     }))
 }
@@ -543,7 +554,7 @@ pub async fn item_letters(
     {
         kinds.push(ItemKind::from_str(k).map_err(|_| invalid("unknown kind"))?);
     }
-    let sort = wanted_order(&p)?;
+    let sort = wanted_order(&p, 0)?;
     if !sort.is_empty() && sort != [(SortField::SortName, SortOrder::Ascending)] {
         return Err(invalid("letters need the order by name from A"));
     }
@@ -589,6 +600,8 @@ pub async fn item(
     let s = a.session;
     let (v, collections, (genres, locked), road) = blocking(&st.core, move |c| {
         let v = c.item(&s, id)?;
+        // Who looks at a title may play it soon: which of its files are one film is known by then.
+        c.compare_files(&v.row);
         let collections = c.collections_of(&s, id)?;
         let state = c.edit_state(&s, id)?;
         let road: Vec<(Id, Vec<u32>, i64)> = v
@@ -798,6 +811,7 @@ fn user_data_of(v: &engine_core::ItemView) -> w::UserData {
             is_favorite: false,
             last_played_at: None,
             unplayed_count: None,
+            rating: None,
         },
         map::user_data,
     );
@@ -830,10 +844,48 @@ pub async fn user_data_patch(
         played: p.played,
         is_favorite: p.is_favorite,
         position_ms: p.position_ms,
+        dismissed: p.dismissed,
+        rating: p.rating,
         ..engine_core::DataPatch::default()
     };
     let v = blocking(&st.core, move |c| c.patch_user_data(&s, id, patch)).await?;
     Ok(Json(user_data_of(&v)))
+}
+
+#[derive(serde::Deserialize)]
+pub struct DownloadParams {
+    /// One of the title's files; absent: the one it plays.
+    file: Option<Id>,
+}
+
+/// `GET /items/{id}/download`: the file as it lies on the disk, for the downloads of the browser. Needs the
+/// right to download. A broken download goes on with `Range`.
+pub async fn item_download(
+    State(st): State<V1State>,
+    a: Authed,
+    V1Path(id): V1Path<Id>,
+    V1Query(q): V1Query<DownloadParams>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    use axum::http::header;
+    let s = a.session;
+    if !s.user.policy.enable_content_downloading {
+        return Err(ApiError(EngineError::Forbidden));
+    }
+    let get = |n: header::HeaderName| {
+        let v = headers.get(n)?.to_str().ok()?;
+        Some(v.to_owned())
+    };
+    let (range, known) = (get(header::RANGE), get(header::IF_NONE_MATCH));
+    let opts = engine_api_jellyfin::StreamOpts {
+        if_range: get(header::IF_RANGE),
+        download: true,
+    };
+    let plan = blocking(&st.core, move |c| {
+        c.stream(&s, id, q.file, range.as_deref(), known.as_deref())
+    })
+    .await?;
+    Ok(engine_api_jellyfin::stream_response_with(plan, &opts).await?)
 }
 
 #[allow(clippy::too_many_arguments)] // axum extractors, one per argument
@@ -850,11 +902,15 @@ pub async fn home(
     top: Option<
         axum::Extension<std::sync::Arc<dyn engine_domain::music_requests::TopArtistCatalog>>,
     >,
+    simkl: Option<axum::Extension<engine_scrobble::simkl::Simkl>>,
     headers: axum::http::HeaderMap,
     V1Query(p): V1Query<HomeParams>,
 ) -> Result<Json<w::Home>, ApiError> {
     let de = crate::discover::wants_german(&headers);
     let music = crate::discover::MusicSide::new(&on, music, cat, top);
+    if let Some(axum::Extension(k)) = simkl {
+        k.opened(a.session.user.id);
+    }
     let s = a.session.clone();
     let limit = p.limit.unwrap_or(20);
     let rows = p.discover.unwrap_or(true);
@@ -881,6 +937,11 @@ pub async fn home(
         discover,
         requests,
         series,
+        because: h.because.as_ref().map(|b| w::HomeBecause {
+            id: b.of.row.id,
+            title: b.of.row.title.clone(),
+            items: items(&b.items),
+        }),
     }))
 }
 

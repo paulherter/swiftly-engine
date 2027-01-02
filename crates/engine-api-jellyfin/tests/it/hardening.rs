@@ -404,6 +404,55 @@ async fn one_account_is_limited_across_many_ips_with_retry_after() {
     assert_eq!(r.status, StatusCode::OK);
 }
 
+/// Tries of strangers for one name do not shut out the person on a device or at an address they signed in
+/// from before, and neither is a place to guess on.
+#[tokio::test]
+async fn a_known_device_or_address_gets_in_while_strangers_guess() {
+    let w = world();
+    let try_it = |pw: &str, device: &str, ip: &str| {
+        let client = format!(
+            "MediaBrowser Client=\"T\", Device=\"D\", DeviceId=\"{device}\", Version=\"1\""
+        );
+        let mut r = anon("/Users/AuthenticateByName")
+            .method(Method::POST)
+            .json(json!({"Username": "alice", "Pw": pw}))
+            .peer(ip);
+        r.headers.push(("x-emby-authorization", client));
+        w.send(r)
+    };
+    let (ok, no, busy) = (
+        StatusCode::OK,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::TOO_MANY_REQUESTS,
+    );
+    let (home, away) = ("198.51.100.4", "198.51.100.99");
+    assert_eq!(try_it("secret-pass", "phone", home).await.status, ok);
+    for i in 0..20 {
+        let ip = format!("203.0.113.{}", i + 1);
+        assert_eq!(try_it("wrong", "x", &ip).await.status, no, "try {i}");
+    }
+    let stranger = || try_it("secret-pass", "x", "203.0.113.77");
+    assert_eq!(stranger().await.status, busy);
+    // The phone somewhere else, and another device at the address of the phone.
+    assert_eq!(try_it("secret-pass", "phone", away).await.status, ok);
+    assert_eq!(try_it("secret-pass", "tablet", home).await.status, ok);
+    assert_eq!(stranger().await.status, busy, "that ended nothing");
+    // Somebody who knows the name of the device has five tries, from wherever they come.
+    for i in 0..5 {
+        let ip = format!("192.0.2.{}", i + 1);
+        assert_eq!(try_it("wrong", "phone", &ip).await.status, no);
+    }
+    assert_eq!(
+        try_it("secret-pass", "phone", "192.0.2.50").await.status,
+        busy
+    );
+    // And so has somebody at the address.
+    for _ in 0..5 {
+        assert_eq!(try_it("wrong", "y", home).await.status, no);
+    }
+    assert_ne!(try_it("secret-pass", "y", home).await.status, ok);
+}
+
 #[tokio::test]
 async fn json_answers_carry_referrer_and_csp_but_not_pictures() {
     use axum::response::IntoResponse;

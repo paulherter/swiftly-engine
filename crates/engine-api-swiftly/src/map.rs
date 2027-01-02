@@ -95,6 +95,7 @@ pub fn user_data(d: &UserItemData) -> w::UserData {
         is_favorite: d.is_favorite,
         last_played_at: d.last_played_at,
         unplayed_count: None,
+        rating: d.rating,
     }
 }
 
@@ -114,6 +115,7 @@ pub fn item_row(r: &ItemRow, data: Option<&UserItemData>) -> w::Item {
         community_rating: r.community_rating,
         season_number: r.numbers.and_then(|n| n.season),
         episode_number: r.numbers.and_then(|n| n.episode),
+        episode_number_end: r.numbers.and_then(|n| n.end_episode),
         added_at: r.added_at,
         modified_at: r.modified_at,
         rev: r.rev,
@@ -223,6 +225,7 @@ pub fn item_view(v: &ItemView) -> w::Item {
             is_favorite: false,
             last_played_at: None,
             unplayed_count: None,
+            rating: None,
         });
         d.unplayed_count = Some(n);
         d.played |= v.all_played();

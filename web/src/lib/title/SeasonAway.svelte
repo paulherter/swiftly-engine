@@ -1,27 +1,21 @@
-<script lang="ts" module>
-  import type { SeasonEpisode } from '../api/types';
-  /** Seen before: shown at once when one comes back to the season. */
-  const seen = new Map<string, SeasonEpisode[]>();
-</script>
-
 <script lang="ts">
-  import { v1 } from '../api/client';
+  import type { SeasonEpisode } from '../api/types';
   import { t } from '../i18n';
   import Btn from '../parts/Btn.svelte';
   import State from '../parts/State.svelte';
   import Episodes from './Episodes.svelte';
+  import { knownSeason, readSeason } from './season-list';
 
   // The episodes of a season that is not on the server, out of the catalogue.
   let { tmdbId, season }: { tmdbId: number; season: number } = $props();
   const key = $derived(`${tmdbId} ${season}`);
   let got = $state.raw<{ key: string; list: SeasonEpisode[] | null } | null>(null);
-  const list = $derived(got?.key === key ? got.list : seen.get(key));
+  const list = $derived(got?.key === key ? got.list : knownSeason(tmdbId, season));
   async function load() {
     const of = key;
     got = null;
-    const l = await v1.discoverSeason(tmdbId, season).catch(() => null);
-    if (l) seen.set(of, l);
-    if (of === key) got = { key: of, list: l ?? seen.get(of) ?? null };
+    const list = await readSeason(tmdbId, season);
+    if (of === key) got = { key: of, list };
   }
   $effect(() => {
     void key;

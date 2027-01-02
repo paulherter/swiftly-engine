@@ -117,6 +117,12 @@ pub struct Plan {
     pub settings: Vec<(&'static str, serde_json::Value)>,
     /// Switch the engine's video conversion on (the old server had it on, the engine has it off).
     pub enable_transcoding: bool,
+    /// What was written by hand over there, by the title here.
+    pub own: Vec<(Id, engine_domain::MetaPatch)>,
+    pub sign_ins: Vec<crate::signins::SignInWrite>,
+    pub keys: Vec<crate::source::SrcKey>,
+    /// Go on under the id of the old server: no app has signed in here yet.
+    pub server_id: Option<Id>,
     pub report: Report,
 }
 
@@ -466,6 +472,7 @@ pub(crate) fn policy_of(u: &SrcUser) -> Policy {
             .enable_all_devices
             .unwrap_or_else(|| perm(14, d.enable_all_devices)),
         enabled_devices: r.enabled_devices.clone(),
+        sync_play_access: r.sync_play_access.unwrap_or(d.sync_play_access),
     }
 }
 
@@ -498,6 +505,7 @@ pub fn plan(store: &Store, reader: &dyn SourceReader, opts: &Options) -> Result<
         stock,
         seen,
         doubt,
+        own,
     ) = store.db().read_blocking(|c| {
         let transcoding_on = engine_db::repo::misc::setting_get(c, TRANSCODING_SETTING)?
             .and_then(|v| v.as_bool())
@@ -564,6 +572,7 @@ pub fn plan(store: &Store, reader: &dyn SourceReader, opts: &Options) -> Result<
             stock,
             seen,
             doubt,
+            crate::own::Here::read(c)?,
         ))
     })?;
     let renamed = free_names(&mut jf, &engine_users, &aliases);
@@ -580,12 +589,14 @@ pub fn plan(store: &Store, reader: &dyn SourceReader, opts: &Options) -> Result<
             folders,
             seen,
             doubt,
+            own,
         },
         opts,
     );
     plan.report.users.renamed = renamed;
     adopt_bootstrap_password(&mut plan, &jf.users, mark.as_deref());
     plan_transcoding(&mut plan, &jf, transcoding_on);
+    crate::signins::plan(store, &mut plan, &jf, store.db().now())?;
     Ok(plan)
 }
 
@@ -636,6 +647,7 @@ struct Here {
     /// What earlier imports left behind: [`SEEN`] and [`DOUBT`].
     seen: serde_json::Value,
     doubt: serde_json::Value,
+    own: crate::own::Here,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -654,6 +666,12 @@ fn build(
     plan.report.skipped_types = jf.skipped_types.clone();
     plan.report.short_lists = jf.short_lists;
     let m = matcher::match_all(jf, ix, &opts.path_maps);
+    plan.report.same = jf
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, SrcKind::Movie | SrcKind::Series))
+        .filter_map(|i| Some((i.id, m.map.get(&i.id)?.0)))
+        .collect();
     let accounts = accounts(jf, engine_users, aliases);
     let account = |u: &SrcUser| accounts.get(&u.id).copied();
     // Judged is always by the rights that will count here. Made by an earlier import and never
@@ -684,9 +702,11 @@ fn build(
         folders,
         seen,
         doubt,
+        own,
     } = here;
     let mut doubt = Doubt::read(&doubt);
     doubt.lift(&people, &mut stock);
+    crate::own::plan(&mut plan, jf, own, &mut stock);
     let access = Access::new(&rights::Inputs {
         jf,
         m: &m,
@@ -697,6 +717,7 @@ fn build(
         seen: &seen,
     });
     let mut marks = access.marks(jf, &people, &others, &mut stock);
+    crate::own::lock(&plan, &mut stock);
 
     // Users.
     let ur = &mut plan.report.users;
@@ -1107,10 +1128,17 @@ fn build(
     }
     plan.report.notes.extend(jf.notes.iter().cloned());
     if plan.report.users.reset_required > 0 {
-        plan.report.notes.push(format!(
-            "No password came along for {}. Nobody signs in as them until they set one: give them an invite link.",
-            plan.report.users.reset_names.join(", ")
-        ));
+        let names = plan.report.users.reset_names.join(", ");
+        plan.report.users.old_password = jf.answers_sign_in;
+        plan.report.notes.push(if jf.answers_sign_in {
+            format!(
+                "{names}: the old password works here once the old server has confirmed it, so let it run until everybody has signed in. Without it they need an invite link."
+            )
+        } else {
+            format!(
+                "No password came along for {names}. Nobody signs in as them until they set one: give them an invite link."
+            )
+        });
     }
     plan
 }
@@ -1156,6 +1184,7 @@ fn settle_rights(
         if let Some(n) = &mut u.new {
             n.config[GIVEN] = given(&person.here);
             n.config[GIVEN_BY] = given_by(jf, person.src);
+            crate::habits::fill(&mut n.config, jf.habits.get(&person.src.id));
             n.policy = person.here;
             continue;
         }
@@ -1163,6 +1192,7 @@ fn settle_rights(
             continue;
         };
         let mut config = e.config.clone();
+        crate::habits::fill(&mut config, jf.habits.get(&person.src.id));
         if person.ours {
             config[GIVEN] = given(&person.here);
             config[GIVEN_BY] = given_by(jf, person.src);

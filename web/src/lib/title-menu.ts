@@ -12,14 +12,16 @@ import { toast } from './parts/toast';
 import { resumeMs } from './player/logic';
 import { marks } from './state/marks.svelte';
 import { remote } from './state/remote.svelte';
+import { session } from './state/session.svelte';
 import { allEpisodes } from './title/detail';
+import AddToCollection from './ui/AddToCollection.svelte';
 import AddToPlaylist from './ui/AddToPlaylist.svelte';
 
-/** The sheet that puts titles into a playlist, from anywhere. */
-export function addToPlaylist(itemIds: string[]) {
+/** A sheet that puts titles somewhere, from anywhere. */
+function putInto(what: typeof AddToPlaylist | typeof AddToCollection, itemIds: string[]) {
   const back = document.activeElement as HTMLElement | null;
   let there = true;
-  const sheet = mount(AddToPlaylist, {
+  const sheet = mount(what, {
     target: document.body,
     props: {
       itemIds,
@@ -31,6 +33,20 @@ export function addToPlaylist(itemIds: string[]) {
       }
     }
   });
+}
+export const addToPlaylist = (itemIds: string[]) => putInto(AddToPlaylist, itemIds);
+export const addToCollection = (itemIds: string[]) => putInto(AddToCollection, itemIds);
+
+/** Titles into a playlist: of a series all its episodes. */
+export async function listTitles(items: Item[]) {
+  try {
+    const ids: string[] = [];
+    for (const i of items) ids.push(...(i.kind === 'series' ? (await allEpisodes(i.id)).map((e) => e.id) : [i.id]));
+    if (ids.length) addToPlaylist(ids);
+    else toast(t('Dazu gibt es keine Datei.'), 'warn');
+  } catch {
+    failed();
+  }
 }
 
 const failed = () => toast(t('Das hat nicht geklappt'), 'warn');
@@ -52,22 +68,21 @@ async function toPlay(item: Item): Promise<ToPlay | undefined> {
   return it && { id: it.id, startMs: resumeMs({ ...it, userData: marks.of(it) }) };
 }
 
-/** The rows of the menu. `watching`: the tile stands in "Weiterschauen". */
-export function titleRows(anchor: HTMLElement, item: Item, watching: boolean): MenuRow[] {
+/** The rows of the menu. `row`: the tile stands in "Weiterschauen" or "Nächste Folge" and can go from there. `choose`: starts choosing several in this list. */
+export function titleRows(anchor: HTMLElement, item: Item, row?: 'continue' | 'next', choose?: () => void): MenuRow[] {
   const ud = marks.of(item);
   const set = (patch: UserDataPatch) => void marks.set(item.id, patch).catch(failed);
   const rows: (MenuRow | false)[] = [
     { n: 'play', label: t('Abspielen'), pick: () => void play(item) },
     item.kind !== 'episode' && { n: ud?.isFavorite ? 'bookmarkF' : 'bookmarkO', label: ud?.isFavorite ? t('Nicht mehr merken') : t('Merken'), pick: () => set({ isFavorite: !ud?.isFavorite }) },
     { n: ud?.played ? 'close' : 'check', label: ud?.played ? t('Als nicht gesehen') : t('Als gesehen'), pick: () => set({ played: !ud?.played }) },
-    {
-      n: 'listplus',
-      label: t('Zur Wiedergabeliste'),
-      pick: () => (item.kind === 'series' ? void allEpisodes(item.id).then((l) => addToPlaylist(l.map((e) => e.id)), failed) : addToPlaylist([item.id]))
-    },
+    { n: 'listplus', label: t('Zur Wiedergabeliste'), pick: () => void listTitles([item]) },
+    session.user?.isAdmin === true && (item.kind === 'movie' || item.kind === 'series') && { n: 'plus', label: t('Zur Sammlung'), pick: () => addToCollection([item.id]) },
     remote.targets.length > 0 && { n: 'cast', label: t('Abspielen auf …'), pick: () => deviceMenu(anchor, () => toPlay(item)) },
-    watching && { n: 'minus', label: t('Aus Weiterschauen'), pick: () => set({ positionMs: 0 }) }
+    // An episode without a place would come right back as the next one.
+    !!row && { n: 'minus', label: row === 'next' ? t('Aus Nächste Folge') : t('Aus Weiterschauen'), pick: () => set({ ...(row === 'continue' && { positionMs: 0 }), dismissed: true }) },
+    !!choose && { n: 'checkC', label: t('Mehrere wählen'), pick: choose }
   ];
   return rows.filter((r): r is MenuRow => !!r);
 }
-export const titleMenu = (anchor: HTMLElement, item: Item, title: string, watching = false) => openMenu(anchor, { title, rows: titleRows(anchor, item, watching) });
+export const titleMenu = (anchor: HTMLElement, item: Item, title: string, row?: 'continue' | 'next', choose?: () => void) => openMenu(anchor, { title, rows: titleRows(anchor, item, row, choose) });

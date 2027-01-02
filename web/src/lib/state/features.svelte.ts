@@ -36,6 +36,10 @@ class Features {
   get deleteTitle(): boolean {
     return this.list.includes('delete-title');
   }
+  /** People can ask for a title to be deleted; who may is a right of the person. */
+  get deleteRequests(): boolean {
+    return this.list.includes('delete-requests');
+  }
   on(name: HiddenFeature): boolean {
     return this.list.includes(name);
   }

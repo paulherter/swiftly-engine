@@ -62,6 +62,22 @@ impl World {
         }
     }
 
+    /// The library of a database another engine made, over `root`.
+    pub fn of(store: Store, root: Tmp) -> World {
+        let cache = Tmp::new("keep-cache");
+        let probe = Arc::new(StubProbe::default());
+        let scanner = scanner(&store, Arc::<StubProbe>::clone(&probe) as _, &cache);
+        let lib = LibraryRepo::list(&store).unwrap().remove(0);
+        World {
+            store,
+            probe,
+            scanner,
+            lib,
+            roots: vec![root],
+            cache,
+        }
+    }
+
     pub fn scan(&self) {
         self.scanner.scan_library(self.lib.id).unwrap();
     }
@@ -80,6 +96,7 @@ impl World {
         .items
     }
 
+    #[track_caller]
     pub fn only(&self, kind: ItemKind) -> ItemRow {
         let mut v = self.live(kind);
         assert_eq!(
@@ -91,7 +108,7 @@ impl World {
         v.remove(0)
     }
 
-    fn user(&self) -> Id {
+    pub fn user(&self) -> Id {
         UserRepo::create(
             &self.store,
             NewUser {

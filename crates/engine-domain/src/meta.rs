@@ -258,6 +258,29 @@ pub struct MusicEditStep {
     pub locked: Option<Vec<String>>,
 }
 
+/// Kind of the values that say which tags of an item its NFO file brought ([`MetaRepo::file_tags`]).
+pub const FILE_TAG: &str = "file_tag";
+
+/// What the first look at the NFO file of a title brought ([`MetaRepo::first_read`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirstRead {
+    /// `None` = there is no file to take them from.
+    pub tags: Option<Vec<String>>,
+    /// Only used while the title has none.
+    pub rating: Option<String>,
+    /// A look-up of the rating on the net follows.
+    pub rating_to_come: bool,
+    /// Why the file could not be read (short, English): the title stays unread.
+    pub failed: Option<String>,
+}
+
+/// A title that stays unread because something went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    pub title: String,
+    pub why: String,
+}
+
 /// Writes metadata and reads the parts `ItemRow` does not carry.
 pub trait MetaRepo: Send + Sync {
     /// Applies every step in ONE transaction (an album and its tracks): all or nothing. Returns
@@ -309,6 +332,34 @@ pub trait MetaRepo: Send + Sync {
     fn plugin_tag(&self, _item: Id, _tag: &str, _on: bool) -> Result<bool> {
         Err(EngineError::NotFound)
     }
+    /// The tags the NFO file of an item has now: they stand beside those from elsewhere, and one that
+    /// left the file goes again. Nothing happens when the tags are locked. Returns whether something
+    /// changed. Default: none are kept.
+    fn file_tags(&self, _item: Id, _tags: &[String]) -> Result<bool> {
+        Ok(false)
+    }
+    /// Titles whose NFO file was not read yet, films and series first: those nobody tried, or with
+    /// `failed` those that could not be read. Default: none.
+    fn unread(&self, _failed: bool, _limit: u32) -> Result<Vec<Id>> {
+        Ok(Vec::new())
+    }
+    /// Nobody tried to read the NFO file of one of these titles, or of what it lies in.
+    fn any_unread(&self, _items: &[Id]) -> Result<bool> {
+        Ok(false)
+    }
+    /// What these NFO files say; from then on the rules of a person decide about the title.
+    /// Returns those that got their rating from it.
+    fn first_read(&self, _reads: Vec<(Id, FirstRead)>) -> Result<Vec<Id>> {
+        Ok(Vec::new())
+    }
+    /// The look-up of the rating came to an end (`None`), or why it did not.
+    fn rating_read(&self, _item: Id, _failed: Option<&str>) -> Result<()> {
+        Ok(())
+    }
+    /// How many titles something went wrong with, and the first few of them.
+    fn unread_problems(&self, _limit: u32) -> Result<(u64, Vec<Unread>)> {
+        Ok((0, Vec::new()))
+    }
     /// Somebody added these tags by hand: from now on they are not a plugin's. Returns whether one
     /// was. Default: the store has no plugins.
     fn claim_tags(&self, _item: Id, _tags: &[String]) -> Result<bool> {
@@ -319,6 +370,12 @@ pub trait MetaRepo: Send + Sync {
     /// the never filled ones first and of them the newest (a series before what lies in it), then
     /// oldest first. `kinds` as `item.kind` texts (e.g. `movie`).
     fn pending_meta(&self, kinds: &[&str], before: i64, limit: u32) -> Result<Vec<Id>>;
+    /// Films and series without a poster whose metadata was never fetched (or before `before`), in
+    /// the order people see them: what they are watching, the newest of each library, the first
+    /// ones of each library by name, then the rest, newest first. Default: none.
+    fn without_poster(&self, _before: i64, _limit: u32) -> Result<Vec<Id>> {
+        Ok(Vec::new())
+    }
     /// Replaces the locked fields (the user edits and locks).
     fn set_locked_fields(&self, item: Id, fields: Vec<String>) -> Result<()>;
     /// Marks these items as never filled (`metadata_at` empty), so the metadata worker reads

@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::extract::{Authed, V1Json, V1Path};
+use crate::extract::{Authed, AuthedBig, V1Json, V1Path};
 use crate::{Entry, V1State, blocking};
 
 pub(crate) fn routes() -> Vec<Entry> {
@@ -169,13 +169,14 @@ async fn pin(
 
 /// The body is the picture itself (JPEG, PNG or WebP, at most 5 MiB).
 async fn avatar_put(
-    a: Authed,
+    AuthedBig(a, place): AuthedBig,
     State(st): State<V1State>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let s = a.session;
     let me = s.user.id;
     blocking(&st.core, move |c| {
+        let _place = place;
         let bytes = engine_auth::avatar::upload_bytes(&body)?;
         c.set_avatar(&s, me, &bytes)
     })

@@ -1,4 +1,5 @@
 mod anime;
+mod belongings;
 mod bench_library;
 mod beside;
 mod books;
@@ -11,6 +12,7 @@ mod forget;
 mod instant;
 mod keep;
 mod large;
+mod namesakes;
 mod nfc;
 mod photos;
 mod pipeline;

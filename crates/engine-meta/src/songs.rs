@@ -13,23 +13,30 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use engine_domain::music_requests::{
     CatalogAnswer, ChartRange, KnownBy, MusicArtistHit, OutPerson, OutSong, SongCatalog,
-    SongRelease, song_key,
+    SongRelease, SongsSoFar, song_key,
 };
+use engine_domain::outside_match::{names_a_version, version_of};
 use engine_domain::{EngineError, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
+use tokio::sync::watch;
 
 use crate::artist_pictures::{JSON_BYTES, WIKIDATA_HOST, get_checked, host_allowed, is_qid};
 use crate::listenbrainz::LB_HOST;
-use crate::musicbrainz::{MB_HOST, MbError, MusicBrainzClient, is_uuid, non_empty, norm, year_of};
+use crate::mb_line::{Rank, Urgency};
+use crate::musicbrainz::{
+    MB_HOST, MbError, MusicBrainzClient, is_uuid, non_empty, norm, plain_words, recordings_url,
+    year_of,
+};
+use crate::stock::{Stock, store};
 use crate::tmdb::Limiter;
 
 /// The data sets ListenBrainz offers for use in other programs.
@@ -57,7 +64,9 @@ const HALF_TTL: u64 = HOUR;
 const COOL: Duration = Duration::from_secs(15 * 60);
 /// So long somebody waits for a first answer; the ask itself goes on.
 const PATIENCE: Duration = Duration::from_secs(12);
-const FILES_MAX: usize = 3000;
+const A_MOMENT: Duration = Duration::from_secs(120);
+/// Each song has a file of about a kilobyte, and the artists of a large library ten songs each.
+const FILES_MAX: usize = 20_000;
 
 /// How many songs a chart has, and how many of them may be by one artist: the fans of one band
 /// would fill it otherwise.
@@ -68,11 +77,21 @@ const TOP: usize = 100;
 const MEMBERS: &str = "members";
 const MEMBER_TTL: u64 = 28 * DAY;
 const POPULAR: usize = 10;
+/// Of so many singles and albums ListenBrainz is asked for the song of the same name.
+const SINGLES: usize = 12;
+const ALBUMS: usize = 3;
+/// The first list is no longer waited for after this.
+const QUICK: Duration = Duration::from_secs(15);
+/// So long the questions for the titles may take together once there is something to show.
+const ASKING: Duration = Duration::from_millis(1200);
 const SIMILAR: usize = 30;
 const FOUND: usize = 10;
 /// What this week counts beside all the years.
 const NOW_COUNTS: u64 = 20;
-const FIND_TTL: Duration = Duration::from_secs(15 * 60);
+/// What people mean by a few words hardly changes from day to day.
+const FIND_TTL: Duration = Duration::from_secs(24 * 3600);
+/// How long a search remembers which release brings a song.
+const WAYS_TTL: Duration = Duration::from_secs(15 * 60);
 const FIND_MAX: usize = 256;
 /// Release groups kept per song.
 const GROUPS: usize = 40;
@@ -91,6 +110,8 @@ impl From<MbError> for Miss {
             MbError::RateLimited(after) => {
                 Some(Duration::from_secs(after.unwrap_or(30).clamp(5, 3600)))
             }
+            // A line that broke is mostly there again soon.
+            MbError::Network => Some(Duration::from_secs(30)),
             _ => None,
         })
     }
@@ -125,11 +146,23 @@ struct Inner<T> {
     transport: T,
     mb: MusicBrainzClient<T>,
     limiter: Limiter,
+    /// ListenBrainz allows thirty questions in ten seconds and says so with every answer.
+    gate: search::Gate,
+    /// Its data sets name no limit.
+    labs_gate: search::Gate,
     dir: PathBuf,
     lanes: Lanes,
     /// Until when a key, or all of ListenBrainz (`""`), is left alone.
     cool: Mutex<HashMap<String, Instant>>,
-    found: Memory<Vec<OutSong>>,
+    /// What is being fetched, and how urgent it is.
+    running: Mutex<HashMap<String, Rank>>,
+    /// The first songs of an artist whose others are still being read.
+    early: Mutex<HashMap<String, watch::Sender<Option<Vec<OutSong>>>>>,
+    found: Stock<Vec<OutSong>>,
+    /// What a search found while a source was missing.
+    halves: Memory<Vec<OutSong>>,
+    /// The searches under way.
+    looking: search::Looking,
     /// Which release brings a song, as a search said it.
     ways: Memory<OutSong>,
     /// Ask who is similar at all: see [`Songs::with_similar`].
@@ -276,6 +309,9 @@ fn joined(a: &mut OutSong, b: &OutSong) {
     if a.cover.is_none() {
         a.cover.clone_from(&b.cover);
     }
+    if a.album.is_none() {
+        a.album.clone_from(&b.album);
+    }
     for g in &b.also {
         if !a.also.contains(g) && a.also.len() < GROUPS {
             a.also.push(g.clone());
@@ -303,13 +339,57 @@ pub fn parse_song(x: &Value) -> Option<OutSong> {
         duration_ms: x["length"].as_u64().filter(|l| *l > 0),
         on: pick_release(x),
         also: groups(x),
+        album: original_album(x),
         cover: None,
     })
 }
 
+/// The first official studio album a recording is on.
+fn original_album(rec: &Value) -> Option<String> {
+    let all = rec["releases"].as_array().into_iter().flatten();
+    all.filter(|r| {
+        let g = &r["release-group"];
+        g["primary-type"] == "Album"
+            && g["secondary-types"].as_array().is_none_or(Vec::is_empty)
+            && r["status"].as_str().is_none_or(|s| s == "Official")
+            && r["artist-credit"][0]["name"] != "Various Artists"
+    })
+    .filter_map(|r| {
+        let date = r["date"].as_str().filter(|d| !d.is_empty());
+        Some((date.unwrap_or("9999"), uuid(&r["release-group"]["id"])?))
+    })
+    .min()
+    .map(|(_, id)| id)
+}
+
 /// Songs with their counts, each song once. `heard` are lines of the public statistics about the
-/// same people: they know songs the list may miss, and count what is one song together.
-fn in_order(list: Vec<(OutSong, u64)>, heard: &[(Heard, u64)]) -> Vec<OutSong> {
+/// same people: they know songs the list may miss, and count what is one song together. An instrumental, a live take, a
+/// remix and the like are left out when the song itself is there; `versions` are recordings that are one without their
+/// title saying so.
+fn in_order(
+    list: Vec<(OutSong, u64)>,
+    heard: &[(Heard, u64)],
+    versions: &HashSet<String>,
+) -> Vec<OutSong> {
+    let version = |title: &str, mbid: Option<&String>| {
+        version_of(title).or_else(|| {
+            mbid.is_some_and(|m| versions.contains(m))
+                .then(|| song_key(title))
+        })
+    };
+    let itself: HashSet<String> = list
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(s, _)| (&*s.title, Some(&s.mbid)))
+        .chain(heard.iter().map(|(h, _)| (&*h.title, h.mbid.as_ref())))
+        .filter(|(t, m)| version(t, *m).is_none())
+        .map(|(t, _)| song_key(t))
+        .collect();
+    // What counts as one song; `None`: a version of one that is there.
+    let key = |title: &str, mbid: Option<&String>| match version(title, mbid) {
+        Some(of) => (!itself.contains(&of)).then_some(of),
+        None => Some(song_key(title)),
+    };
     struct One {
         song: OutSong,
         best: u64,
@@ -319,7 +399,9 @@ fn in_order(list: Vec<(OutSong, u64)>, heard: &[(Heard, u64)]) -> Vec<OutSong> {
     let mut by: HashMap<String, One> = HashMap::new();
     let mut order = Vec::new();
     for (song, n) in list {
-        let k = song_key(&song.title);
+        let Some(k) = key(&song.title, Some(&song.mbid)) else {
+            continue;
+        };
         match by.get_mut(&k) {
             Some(o) => {
                 o.all += n;
@@ -345,7 +427,9 @@ fn in_order(list: Vec<(OutSong, u64)>, heard: &[(Heard, u64)]) -> Vec<OutSong> {
         }
     }
     for (h, weight) in heard {
-        let k = song_key(&h.title);
+        let Some(k) = key(&h.title, h.mbid.as_ref()) else {
+            continue;
+        };
         let n = h.count.saturating_mul(*weight);
         match by.get_mut(&k) {
             Some(o) => o.stat += n,
@@ -362,6 +446,7 @@ fn in_order(list: Vec<(OutSong, u64)>, heard: &[(Heard, u64)]) -> Vec<OutSong> {
                             duration_ms: None,
                             on: None,
                             also: Vec::new(),
+                            album: None,
                             cover: h.cover.clone(),
                         },
                         best: 0,
@@ -527,6 +612,7 @@ pub fn chart_of(
                 duration_ms: None,
                 on: None,
                 also: Vec::new(),
+                album: None,
                 cover: l.heard.cover.clone(),
             })
         })
@@ -588,10 +674,16 @@ impl<T: HttpTransport + Clone + 'static> Songs<T> {
             transport,
             mb,
             limiter: Limiter::new(per_second),
+            gate: search::Gate::new(per_second * 20, Duration::from_secs(10)),
+            labs_gate: search::Gate::new(per_second * 30, Duration::from_secs(10)),
+            found: Stock::within(FIND_TTL, dir.join("found")),
+            halves: Mutex::default(),
+            looking: Mutex::default(),
             dir,
             lanes: Mutex::default(),
             cool: Mutex::default(),
-            found: Mutex::default(),
+            running: Mutex::default(),
+            early: Mutex::default(),
             ways: Mutex::default(),
             similar: false,
         }))
@@ -599,10 +691,17 @@ impl<T: HttpTransport + Clone + 'static> Songs<T> {
 }
 
 impl<T: HttpTransport + 'static> Inner<T> {
-    fn cooling(&self, key: &str) -> bool {
-        let now = Instant::now();
+    /// How long this is still left alone.
+    fn resting(&self, key: &str) -> Option<Duration> {
         let c = lock(&self.cool);
-        c.get(key).is_some_and(|t| *t > now)
+        c.get(key)?
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+    }
+
+    #[cfg(test)]
+    fn cooling(&self, key: &str) -> bool {
+        self.resting(key).is_some()
     }
 
     fn leave_alone(&self, key: &str, how_long: Duration) {
@@ -633,17 +732,21 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return;
         };
         let (dir, key) = (self.dir.clone(), key.to_owned());
-        let _ = tokio::task::spawn_blocking(move || store(&dir, &key, &bytes)).await;
+        let _ = tokio::task::spawn_blocking(move || store(&dir, &key, &bytes, FILES_MAX)).await;
     }
 
     /// A ListenBrainz answer; `None` when it has nothing yet (204).
     async fn ask(&self, req: HttpRequest) -> Got<Option<Value>> {
         // Gone or too busy: what it is asked does not matter then.
-        if self.cooling("") {
-            return Err(Miss(None));
+        if let Some(left) = self.resting("") {
+            return Err(Miss(Some(left)));
         }
-        self.limiter.wait().await;
         let host = req.url.host_str().unwrap_or_default().to_owned();
+        if host == LB_LABS_HOST {
+            self.labs_gate.wait().await;
+        } else {
+            self.gate.wait().await;
+        }
         let mut req = req;
         req.set_header("User-Agent", USER_AGENT);
         req.set_header("Accept", "application/json");
@@ -669,12 +772,25 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 self.leave_alone("", wait);
                 return Err(Miss(Some(wait)));
             }
+            503 => {
+                let after = resp.header("retry-after");
+                let after = after.and_then(|v| v.trim().parse::<u64>().ok());
+                let wait = after.map_or(COOL, |s| Duration::from_secs(s.clamp(5, HOUR)));
+                return Err(Miss(Some(wait)));
+            }
             // It wants an account for this one now: once a day is enough to look whether it still does.
             401 | 403 => return Err(Miss(Some(Duration::from_secs(DAY)))),
             _ => return Err(Miss(None)),
         }
         if resp.body.len() > MAX_BYTES {
             return Err(Miss(None));
+        }
+        // A page that wants to see a browser instead of an answer: programs are not wanted right now. That is a
+        // no, so nobody asks again for a while, and nothing here tries to get past it.
+        let page = resp.header("content-type");
+        if page.is_some_and(|t| t.starts_with("text/html")) {
+            self.leave_alone("", COOL);
+            return Err(Miss(Some(COOL)));
         }
         serde_json::from_slice(&resp.body)
             .map(Some)
@@ -831,11 +947,15 @@ impl<T: HttpTransport + 'static> Inner<T> {
         Ok(())
     }
 
-    async fn chart_now(self: Arc<Self>, range: ChartRange) -> Got<(Vec<OutSong>, bool)> {
+    async fn chart_now(
+        self: Arc<Self>,
+        range: ChartRange,
+        rank: Rank,
+    ) -> Got<(Vec<OutSong>, bool)> {
         let heard = Songs(Arc::clone(&self))
-            .stats(range)
+            .stats(range, Urgency::Search)
             .await
-            .map_err(|_| Miss(None))?;
+            .map_err(missed)?;
         let mut seen = HashSet::new();
         let ids: Vec<String> = heard
             .iter()
@@ -848,61 +968,84 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let fans = fans.unwrap_or_default();
         let (bands, told) = self.bands(&heard, &fans).await;
         let mut list = chart_of(&heard, &fans, &bands);
-        let whole = self.look_up(&mut list).await && counted && told && !list.is_empty();
+        let whole = self.look_up(&mut list, &rank).await && counted && told && !list.is_empty();
         self.agree_all(&mut list).await;
         Ok((list, whole))
     }
 
-    /// One page of a MusicBrainz search for recordings, and how many there are in all.
+    /// One page of a MusicBrainz search for recordings. `words`: as somebody typed them, not a query.
     async fn recordings(
         &self,
         query: &str,
         offset: usize,
-        loose: bool,
-    ) -> Got<(Vec<OutSong>, usize)> {
-        let mut url = address(MB_HOST, "/ws/2/recording")?;
-        url.query_pairs_mut()
-            .append_pair("query", query)
-            .append_pair("fmt", "json")
-            .append_pair("limit", "100")
-            .append_pair("offset", &offset.to_string());
-        if loose {
-            url.query_pairs_mut().append_pair("dismax", "true");
-        }
-        let v = self.mb.get_json_patient(url, MAX_BYTES).await?;
-        let songs = v["recordings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(parse_song)
-            .collect();
-        let all = v["count"].as_u64().unwrap_or(0);
-        Ok((songs, usize::try_from(all).unwrap_or(usize::MAX)))
+        words: bool,
+        rank: &Rank,
+    ) -> Got<Recordings> {
+        let url = recordings_url(query, offset, words).map_err(|_| Miss(None))?;
+        let v = self.mb.get_json_patient(url, MAX_BYTES, rank).await?;
+        let all = || v["recordings"].as_array().into_iter().flatten();
+        let count = v["count"].as_u64().unwrap_or(0);
+        let (songs, facts) = all()
+            .filter_map(|x| Some((parse_song(x)?, Facts::of(x))))
+            .unzip();
+        Ok(Recordings {
+            songs,
+            facts,
+            all: usize::try_from(count).unwrap_or(usize::MAX),
+            versions: all()
+                .filter(|x| x["disambiguation"].as_str().is_some_and(names_a_version))
+                .filter_map(|x| uuid(&x["id"]))
+                .collect(),
+        })
     }
 
-    async fn popular_now(self: Arc<Self>, artist: String) -> Got<(Vec<OutSong>, bool)> {
-        let mut songs: Vec<OutSong> = Vec::new();
-        let mut seen = HashSet::new();
+    async fn popular_now(self: Arc<Self>, artist: String, rank: Rank) -> Got<(Vec<OutSong>, bool)> {
+        let all = Arc::clone(&self).popular_songs(&artist, rank).await;
+        // The first ones have had their time.
+        lock(&self.early).remove(&artist);
+        all
+    }
+
+    async fn popular_songs(
+        self: Arc<Self>,
+        artist: &String,
+        rank: Rank,
+    ) -> Got<(Vec<OutSong>, bool)> {
+        // ListenBrainz has a first list within a second or two, whether MusicBrainz is busy or not.
+        let quick = tokio::time::timeout(QUICK, Arc::clone(&self).known_by_singles(artist)).await;
+        let quick = quick.ok().and_then(Got::ok).unwrap_or_default();
+        let mut songs: Vec<OutSong> = quick.iter().map(|(s, _)| s.clone()).collect();
+        let mut versions = HashSet::new();
+        let mut seen: HashSet<String> = songs.iter().map(|s| s.mbid.clone()).collect();
+        self.show_early(artist, in_order(quick, &[], &versions));
         let mut whole = true;
-        // The songs of the singles first: what is heard much is mostly one. A song that is also on a
-        // sampler says so, therefore only live albums can be left out by asking.
-        for kind in [
+        // What is on a single and on an album first: nearly all songs people know of somebody are, and few
+        // others. Then the singles. A song that is also on a sampler says so, therefore only live albums
+        // can be left out by asking.
+        'all: for kind in [
+            "primarytype:single AND primarytype:album",
             "primarytype:single",
             "primarytype:album AND NOT secondarytype:live",
         ] {
             let q = format!("arid:{artist} AND status:official AND {kind}"); // lint-security: allow SEC-55 a search at MusicBrainz, no SQL
             for offset in [0, 100] {
-                match self.recordings(&q, offset, false).await {
-                    Ok((page, all)) => {
-                        songs.extend(page.into_iter().filter(|s| seen.insert(s.mbid.clone())));
-                        if all <= offset + 100 {
+                match self.recordings(&q, offset, false, &rank).await {
+                    Ok(page) => {
+                        versions.extend(page.versions);
+                        let new = page.songs.into_iter();
+                        songs.extend(new.filter(|s| seen.insert(s.mbid.clone())));
+                        if offset == 0 && !songs.is_empty() {
+                            rank.first_part_is_there();
+                            self.tell_early(artist, &songs, &versions).await;
+                        }
+                        if page.all <= offset + 100 {
                             break;
                         }
                     }
                     Err(e) if songs.is_empty() => return Err(e),
                     Err(_) => {
                         whole = false;
-                        break;
+                        break 'all;
                     }
                 }
             }
@@ -912,32 +1055,180 @@ impl<T: HttpTransport + 'static> Inner<T> {
         // The songs most heard in the world know a famous artist better than two pages of recordings.
         let mut heard = Vec::new();
         for (range, weight) in [(ChartRange::AllTime, 1), (ChartRange::Week, NOW_COUNTS)] {
-            let list = Songs(Arc::clone(&self)).stats(range).await;
+            let list = Songs(Arc::clone(&self)).stats(range, rank.get()).await;
             whole &= list.is_ok();
             heard.extend(
                 list.unwrap_or_default()
                     .into_iter()
-                    .filter(|h| h.artists.contains(&artist))
+                    .filter(|h| h.artists.contains(artist))
                     .map(|h| (h, weight)),
             );
         }
-        let list = songs
-            .into_iter()
-            .map(|s| {
-                let n = counts.get(&s.mbid).copied().unwrap_or(0);
-                (s, n)
-            })
-            .collect();
-        let mut out = in_order(list, &heard);
+        let mut out = in_order(counted(songs, &counts), &heard, &versions);
         out.truncate(POPULAR);
-        self.look_up(&mut out).await;
+        self.look_up(&mut out, &rank).await;
         self.agree_all(&mut out).await;
         Ok((out, whole))
     }
 
+    /// The songs of the singles and albums of an artist that are heard most: the songs people know of
+    /// somebody mostly had a single. Asks ListenBrainz alone.
+    async fn known_by_singles(self: Arc<Self>, artist: &str) -> Got<Vec<(OutSong, u64)>> {
+        let mut url = address(LB_HOST, "/1/metadata/artist/")?;
+        url.query_pairs_mut()
+            .append_pair("artist_mbids", artist)
+            .append_pair("inc", "release_group");
+        let v = self.ask(HttpRequest::new(Method::Get, url)).await?;
+        let v = v.unwrap_or_default();
+        let by = name(&v[0]["name"]).ok_or(Miss(None))?;
+        let titles = self.heard_titles(&v[0]["release_group"]).await?;
+        let mut ids = Vec::new();
+        let mut there = HashSet::new();
+        let late = tokio::time::Instant::now() + ASKING;
+        // A few at a time: somebody who searches meanwhile gets a turn.
+        for some in titles.chunks(5) {
+            let mut asked = tokio::task::JoinSet::new();
+            for title in some {
+                let (me, title) = (Arc::clone(&self), title.clone());
+                let text = format!("{by} {title}");
+                asked.spawn(async move {
+                    let same = |t: &str| version_of(t).is_none() && song_key(t) == song_key(&title);
+                    let found = me.labs(&text).await.unwrap_or_default().into_iter();
+                    found.filter(|(_, t)| same(t)).collect::<Vec<_>>()
+                });
+            }
+            // Late ones are left out, but only when there is something to show.
+            while let Some(found) = if ids.is_empty() {
+                asked.join_next().await
+            } else {
+                let next = tokio::time::timeout_at(late, asked.join_next());
+                next.await.unwrap_or_default()
+            } {
+                for (id, title) in found.unwrap_or_default() {
+                    there.insert(song_key(&title));
+                    ids.push(id);
+                }
+            }
+            if there.len() >= POPULAR || (!ids.is_empty() && tokio::time::Instant::now() >= late) {
+                break;
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let hits = self.hits_of(ids).await?.into_iter();
+        let theirs = |h: &Hit| {
+            let mut by = h.song.artists.iter();
+            h.loadable && by.any(|a| a.mbid.as_deref() == Some(artist))
+        };
+        Ok(hits.filter(theirs).map(|h| (h.song, h.listens)).collect())
+    }
+
+    /// The titles of the singles that are heard most, then those of the albums and EPs.
+    async fn heard_titles(&self, groups: &Value) -> Got<Vec<String>> {
+        let plain = |g: &&Value| {
+            g["secondary_types"].as_array().is_none_or(Vec::is_empty)
+                && g["name"].as_str().is_some_and(|t| version_of(t).is_none())
+        };
+        let groups: Vec<&Value> = groups
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(plain)
+            .collect();
+        let ids: Vec<String> = groups.iter().filter_map(|g| uuid(&g["mbid"])).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut req = HttpRequest::new(
+            Method::Post,
+            address(LB_HOST, "/1/popularity/release-group")?,
+        );
+        req.set_header("Content-Type", "application/json");
+        req.body = Some(
+            json!({ "release_group_mbids": ids })
+                .to_string()
+                .into_bytes(),
+        );
+        let counts = self.ask(req).await?.unwrap_or_default();
+        let counts: HashMap<&str, u64> = counts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                Some((
+                    c["release_group_mbid"].as_str()?,
+                    c["total_listen_count"].as_u64()?,
+                ))
+            })
+            .collect();
+        // A single with two sides is called after both.
+        fn sides(title: &str) -> impl Iterator<Item = &str> {
+            title.split(" / ").take(2)
+        }
+        fn sorted<'a>(all: impl Iterator<Item = (Option<u64>, &'a str)>) -> Vec<&'a str> {
+            let mut all: Vec<_> = all.collect();
+            all.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+            all.into_iter().map(|(_, t)| t).collect()
+        }
+        // The album of the same name says more about a song than its single, which hardly anybody hears.
+        let mut heard: HashMap<String, u64> = HashMap::new();
+        for g in &groups {
+            let n = g["mbid"].as_str().and_then(|m| counts.get(m));
+            for t in sides(g["name"].as_str().unwrap_or_default()) {
+                *heard.entry(song_key(t)).or_default() += n.copied().unwrap_or(0);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut titles = Vec::new();
+        for (single, most) in [(true, SINGLES), (false, ALBUMS)] {
+            let some = || {
+                let of = groups.iter().filter(|g| (g["type"] == "Single") == single);
+                of.map(|g| {
+                    let own = g["mbid"].as_str().and_then(|m| counts.get(m)).copied();
+                    (own, g["name"].as_str().unwrap_or_default())
+                })
+            };
+            let by_name = sorted(
+                some().flat_map(|(_, n)| sides(n).map(|t| (heard.get(&song_key(t)).copied(), t))),
+            );
+            let by_own = sorted(some().flat_map(|(own, n)| sides(n).map(move |t| (own, t))));
+            // In turns: an album may also be known for other songs than the one it is called after.
+            let both = by_name.into_iter().zip(by_own).flat_map(|(a, b)| [a, b]);
+            let new = both.filter(|t| seen.insert(song_key(t)));
+            titles.extend(new.take(most).map(str::to_owned));
+        }
+        Ok(titles)
+    }
+
+    /// Shows the first songs to whoever waits for them while the others are read.
+    async fn tell_early(&self, artist: &str, songs: &[OutSong], versions: &HashSet<String>) {
+        // Somebody asked for it, also when they come back for it later.
+        if !lock(&self.early)
+            .get(artist)
+            .is_some_and(|t| t.borrow().is_none())
+        {
+            return;
+        }
+        let ids: Vec<String> = songs.iter().map(|s| s.mbid.clone()).collect();
+        let Ok(counts) = self.counts(&ids).await else {
+            return;
+        };
+        self.show_early(
+            artist,
+            in_order(counted(songs.to_vec(), &counts), &[], versions),
+        );
+    }
+
+    fn show_early(&self, artist: &str, mut first: Vec<OutSong>) {
+        first.truncate(POPULAR);
+        if let Some(t) = lock(&self.early).get(artist).filter(|_| !first.is_empty()) {
+            t.send_replace(Some(first));
+        }
+    }
+
     /// Fills in what the statistics do not know: who is on a song and what brings it. One call; what
     /// stays open is looked up when somebody opens the song. `false`: MusicBrainz did not answer.
-    async fn look_up(&self, songs: &mut [OutSong]) -> bool {
+    async fn look_up(&self, songs: &mut [OutSong], rank: &Rank) -> bool {
         let open: Vec<&str> = songs
             .iter()
             .filter(|s| s.on.is_none())
@@ -946,8 +1237,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
         if open.is_empty() {
             return true;
         }
-        let Ok((facts, _)) = self
-            .recordings(&format!("rid:({})", open.join(" OR ")), 0, false)
+        let Ok(Recordings { songs: facts, .. }) = self
+            .recordings(&format!("rid:({})", open.join(" OR ")), 0, false, rank)
             .await
         else {
             return false;
@@ -1001,12 +1292,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
     fn fresh<V: Clone>(m: &Memory<V>, key: &str) -> Option<V> {
         lock(m)
             .get(key)
-            .filter(|(at, _)| at.elapsed() < FIND_TTL)
+            .filter(|(at, _)| at.elapsed() < WAYS_TTL)
             .map(|(_, v)| v.clone())
     }
 
     /// Everybody MusicBrainz knows by exactly this name, and whether that is all of them.
-    async fn namesakes(&self, name: &str) -> Got<(Vec<String>, bool)> {
+    async fn namesakes(&self, name: &str, rank: &Rank) -> Got<(Vec<String>, bool)> {
         let want = norm(name);
         let mut url = address(MB_HOST, "/ws/2/artist")?;
         url.query_pairs_mut()
@@ -1016,7 +1307,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             )
             .append_pair("fmt", "json")
             .append_pair("limit", "50");
-        let v = self.mb.get_json_patient(url, MAX_BYTES).await?;
+        let v = self.mb.get_json_patient(url, MAX_BYTES, rank).await?;
         let mut ids: Vec<String> = Vec::new();
         for x in v["artists"].as_array().into_iter().flatten() {
             let named = std::iter::once(&x["name"])
@@ -1038,7 +1329,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
     }
 
     /// What an artist made: their songs with the length, and the names of the releases those are on.
-    async fn made_by(&self, artist: &str) -> Got<Made> {
+    async fn made_by(&self, artist: &str, rank: &Rank) -> Got<Made> {
         let mut made = Made::default();
         let mut offset = 0;
         // Two pages: enough to know somebody again, never the whole life of a star.
@@ -1049,7 +1340,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .append_pair("fmt", "json")
                 .append_pair("limit", "100")
                 .append_pair("offset", &offset.to_string());
-            let v = self.mb.get_json_patient(url, MAX_BYTES).await?;
+            let v = self.mb.get_json_patient(url, MAX_BYTES, rank).await?;
             for x in v["recordings"].as_array().into_iter().flatten() {
                 if let Some(t) = name(&x["title"]) {
                     made.songs
@@ -1074,7 +1365,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             .append_pair("artist", artist)
             .append_pair("fmt", "json")
             .append_pair("limit", "100");
-        let v = self.mb.get_json_patient(url, MAX_BYTES).await?;
+        let v = self.mb.get_json_patient(url, MAX_BYTES, rank).await?;
         for g in v["release-groups"].as_array().into_iter().flatten() {
             if let Some(t) = name(&g["title"]) {
                 made.releases.insert(song_key(&t));
@@ -1086,11 +1377,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
     /// Who of one name made what the library has of them. Two things have to fit and nobody else may
     /// come close; one song is enough only for the one person of that name, with a telling title and
     /// the same length.
-    async fn person_now(&self, name: &str, by: &KnownBy) -> Got<Option<String>> {
-        let (ids, all) = self.namesakes(name).await?;
+    async fn person_now(&self, name: &str, by: &KnownBy, rank: &Rank) -> Got<Option<String>> {
+        let (ids, all) = self.namesakes(name, rank).await?;
         let mut fits: Vec<(usize, bool, String)> = Vec::new();
         for id in ids {
-            let (n, sure) = self.made_by(&id).await?.fits(by);
+            let (n, sure) = self.made_by(&id, rank).await?.fits(by);
             fits.push((n, sure, id));
         }
         fits.sort_by_key(|f| std::cmp::Reverse(f.0));
@@ -1131,48 +1422,67 @@ impl<T: HttpTransport + 'static> Inner<T> {
             .collect())
     }
 
-    async fn song_now(&self, id: &str) -> Got<Option<OutSong>> {
+    async fn song_now(&self, id: &str, rank: &Rank) -> Got<Option<OutSong>> {
         let mut url = address(MB_HOST, &format!("/ws/2/recording/{id}"))?;
         url.query_pairs_mut()
             .append_pair("inc", "artist-credits+releases+release-groups")
             .append_pair("fmt", "json");
-        match self.mb.get_json(url, MAX_BYTES).await {
+        match self.mb.get_json_patient(url, MAX_BYTES, rank).await {
             Ok(v) => Ok(parse_song(&v)),
             Err(MbError::NotFound) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
-    async fn find_now(&self, text: &str) -> Got<Vec<OutSong>> {
-        let (songs, _) = self.recordings(&plain_words(text), 0, true).await?;
-        let ids: Vec<String> = songs.iter().map(|s| s.mbid.clone()).collect();
-        // Without the counts the order of the search itself has to do.
-        let counts = self.counts(&ids).await.unwrap_or_default();
-        let mut by: HashMap<(String, String), usize> = HashMap::new();
-        let mut out: Vec<(u64, OutSong)> = Vec::new();
-        for s in songs {
-            let n = counts.get(&s.mbid).copied().unwrap_or(0);
-            let who = s.artists.first().map(|a| norm(&a.name)).unwrap_or_default();
-            match by.get(&(who.clone(), song_key(&s.title))) {
-                Some(&i) => {
-                    let old = &mut out[i];
-                    old.0 += n;
-                    joined(&mut old.1, &s);
-                }
-                None => {
-                    by.insert((who, song_key(&s.title)), out.len());
-                    out.push((n, s));
-                }
-            }
-        }
-        // Stable: what nobody counted keeps its place behind the rest.
-        out.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-        let mut out: Vec<OutSong> = out.into_iter().map(|(_, s)| s).take(FOUND).collect();
-        for s in &mut out {
-            self.agree(s).await;
-        }
-        Ok(out)
+    /// The fetching of `key`, as urgent as the one who waits for it most.
+    fn run(&self, key: &str, urgency: Urgency) -> Rank {
+        let mut all = lock(&self.running);
+        let rank = all.entry(key.to_owned()).or_insert_with(|| urgency.into());
+        self.mb.raise(rank, urgency);
+        rank.clone()
     }
+}
+
+/// A page of a search for recordings.
+struct Recordings {
+    songs: Vec<OutSong>,
+    /// One for each of them.
+    facts: Vec<Facts>,
+    /// How many there are in all.
+    all: usize,
+    /// Which of them are a live take, a remix and the like, as MusicBrainz notes beside the title.
+    versions: HashSet<String>,
+}
+
+/// What the releases of a recording say about it.
+struct Facts {
+    releases: usize,
+    /// One of them is official and not a sampler of many artists: Lidarr can load it.
+    loadable: bool,
+}
+
+impl Facts {
+    fn of(rec: &Value) -> Self {
+        let all = rec["releases"].as_array().map_or(&[][..], Vec::as_slice);
+        let fine = |r: &Value| {
+            r["status"].as_str().is_none_or(|s| s == "Official")
+                && r["artist-credit"][0]["name"] != "Various Artists"
+                && uuid(&r["release-group"]["id"]).is_some()
+        };
+        Facts {
+            releases: all.len(),
+            loadable: all.iter().any(fine),
+        }
+    }
+}
+
+fn counted(songs: Vec<OutSong>, counts: &HashMap<String, u64>) -> Vec<(OutSong, u64)> {
+    let n = |s: &OutSong| counts.get(&s.mbid).copied().unwrap_or(0);
+    songs
+        .into_iter()
+        .map(|s| (n(&s), s))
+        .map(|(n, s)| (s, n))
+        .collect()
 }
 
 /// What somebody made, by [`song_key`].
@@ -1183,7 +1493,7 @@ struct Made {
 }
 
 /// Names that half the world gave to a song or an album.
-const COMMON: [&str; 14] = [
+pub(crate) const COMMON: [&str; 14] = [
     "intro",
     "outro",
     "interlude",
@@ -1247,96 +1557,30 @@ fn mark(parts: &[&str]) -> String {
     format!("{h:016x}")
 }
 
-/// Words for a search that takes them as they are: signs of the query language would change it.
-fn plain_words(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || "'’.-&".contains(c) {
-                c
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .map(|w| w.trim_start_matches('-'))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn address(host: &str, path: &str) -> Got<Url> {
     Url::parse(&format!("https://{host}{path}")).map_err(|_| Miss(None))
 }
 
-/// Writes one answer and keeps the folder small, the oldest first.
-pub(crate) fn store(dir: &Path, key: &str, bytes: &[u8]) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let tmp = dir.join(format!("{key}.tmp"));
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(format!("{key}.json")));
-    }
-    let _ = std::fs::remove_file(&tmp);
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, PathBuf)> = rd
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let at = e.metadata().ok()?.modified().ok()?;
-            Some((at, e.path())).filter(|f| f.1.extension().is_some_and(|x| x == "json"))
-        })
-        .collect();
-    if files.len() > FILES_MAX {
-        files.sort();
-        for (_, p) in &files[..files.len() - FILES_MAX * 9 / 10] {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
 impl<T: HttpTransport + 'static> Songs<T> {
     /// The answer kept for `key`, or the one `make` brings. `make` also says whether it is whole.
-    async fn kept<V, F, Fut>(&self, key: String, ttl: u64, make: F) -> Result<V>
+    /// An old answer stands, and the new one is fetched when nobody needs the line.
+    async fn kept<V, F, Fut>(&self, key: String, ttl: u64, urgency: Urgency, make: F) -> Result<V>
     where
         V: Serialize + DeserializeOwned + Send + Sync + 'static,
-        F: FnOnce(Arc<Inner<T>>) -> Fut + Send + 'static,
+        F: FnOnce(Arc<Inner<T>>, Rank) -> Fut + Send + 'static,
         Fut: Future<Output = Got<(V, bool)>> + Send,
     {
         let old = self.0.read::<V>(&key).await;
-        let fresh = |k: &Kept<V>| k.until > now();
-        if old.as_ref().is_some_and(fresh) || self.0.cooling(&key) {
-            return old.map(|k| k.data).ok_or_else(external);
-        }
-        let me = Arc::clone(&self.0);
-        // On its own: it is finished and kept also when nobody waits any more.
-        let job = tokio::spawn(async move {
-            let lane = me.lane(&key);
-            let _one = lane.lock().await;
-            if let Some(k) = me.read::<V>(&key).await
-                && k.until > now()
-            {
-                return Ok(k.data);
-            }
-            if me.cooling(&key) {
-                return Err(external());
-            }
-            match make(Arc::clone(&me)).await {
-                Ok((v, whole)) => {
-                    let good = if whole { ttl } else { ttl.min(HALF_TTL) };
-                    me.write(&key, now() + good, &v).await;
-                    Ok(v)
-                }
-                Err(Miss(after)) => {
-                    me.leave_alone(&key, after.unwrap_or(COOL));
-                    Err(external())
-                }
-            }
-        });
         if let Some(k) = old {
+            if k.until <= now() && self.0.resting(&key).is_none() {
+                drop(self.fetch(key, ttl, Urgency::Background, make));
+            }
             return Ok(k.data);
         }
+        if let Some(left) = self.0.resting(&key) {
+            return Err(soon(Miss(Some(left))));
+        }
+        let job = self.fetch(key, ttl, urgency, make);
         match tokio::time::timeout(PATIENCE, job).await {
             Ok(r) => r.unwrap_or_else(|_| Err(external())),
             Err(_) => Err(EngineError::Busy {
@@ -1345,7 +1589,77 @@ impl<T: HttpTransport + 'static> Songs<T> {
         }
     }
 
-    async fn stats(&self, range: ChartRange) -> Result<Vec<Heard>> {
+    /// Fetches on its own: it is finished and kept also when nobody waits any more.
+    fn fetch<V, F, Fut>(
+        &self,
+        key: String,
+        ttl: u64,
+        urgency: Urgency,
+        make: F,
+    ) -> tokio::task::JoinHandle<Result<V>>
+    where
+        V: Serialize + DeserializeOwned + Send + Sync + 'static,
+        F: FnOnce(Arc<Inner<T>>, Rank) -> Fut + Send + 'static,
+        Fut: Future<Output = Got<(V, bool)>> + Send,
+    {
+        let me = Arc::clone(&self.0);
+        let rank = me.run(&key, urgency);
+        tokio::spawn(async move {
+            let lane = me.lane(&key);
+            let _one = lane.lock().await;
+            if let Some(k) = me.read::<V>(&key).await
+                && k.until > now()
+            {
+                return Ok(k.data);
+            }
+            if let Some(left) = me.resting(&key) {
+                return Err(soon(Miss(Some(left))));
+            }
+            let made = make(Arc::clone(&me), rank).await;
+            lock(&me.running).remove(&key);
+            match made {
+                Ok((v, whole)) => {
+                    let good = if whole { ttl } else { ttl.min(HALF_TTL) };
+                    me.write(&key, now() + good, &v).await;
+                    Ok(v)
+                }
+                Err(m) => {
+                    me.leave_alone(&key, m.0.unwrap_or(COOL));
+                    Err(soon(m))
+                }
+            }
+        })
+    }
+
+    fn popular_key(artist: &str) -> String {
+        format!("popular2-{artist}")
+    }
+
+    async fn popular_of(&self, id: String, urgency: Urgency) -> Result<Vec<OutSong>> {
+        let key = Self::popular_key(&id);
+        self.kept(key, POPULAR_TTL, urgency, move |me, rank| {
+            me.popular_now(id, rank)
+        })
+        .await
+    }
+
+    /// Fetches the songs of an artist when there are none or old ones, while nobody else needs the
+    /// line. `false`: there was nothing to do.
+    pub async fn warm(&self, artist: &str) -> Result<bool> {
+        let id = artist.to_ascii_lowercase();
+        let key = Self::popular_key(&id);
+        let kept = self.0.read::<Vec<OutSong>>(&key).await;
+        if !is_uuid(&id) || kept.is_some_and(|k| k.until > now()) || self.0.resting(&key).is_some()
+        {
+            return Ok(false);
+        }
+        let make = move |me: Arc<Inner<T>>, rank| me.popular_now(id, rank);
+        let job = self.fetch(key, POPULAR_TTL, Urgency::Background, make);
+        job.await.unwrap_or_else(|_| Err(external()))?;
+        Ok(true)
+    }
+
+    async fn stats(&self, range: ChartRange, urgency: Urgency) -> Result<Vec<Heard>> {
         let ttl = match range {
             ChartRange::Week | ChartRange::Month => CHART_TTL,
             _ => LONG_CHART_TTL,
@@ -1353,7 +1667,8 @@ impl<T: HttpTransport + 'static> Songs<T> {
         self.kept(
             format!("heard2-{}", range.as_str()),
             ttl,
-            move |me| async move {
+            urgency,
+            move |me, _| async move {
                 let list = me.sitewide(range).await?;
                 let some = !list.is_empty();
                 Ok((list, some))
@@ -1367,18 +1682,27 @@ impl<T: HttpTransport + 'static> Songs<T> {
             ChartRange::Week | ChartRange::Month => CHART_TTL,
             _ => LONG_CHART_TTL,
         };
-        self.kept(format!("chart2-{}", range.as_str()), ttl, move |me| {
-            me.chart_now(range)
+        let key = format!("chart2-{}", range.as_str());
+        self.kept(key, ttl, Urgency::Search, move |me, rank| {
+            me.chart_now(range, rank)
         })
         .await
     }
 }
 
+/// When to ask again; nobody waits for more than a moment, longer means away.
 fn soon(m: Miss) -> EngineError {
     match m.0 {
-        Some(retry_after) => EngineError::Busy { retry_after },
-        None => external(),
+        Some(retry_after) if retry_after <= A_MOMENT => EngineError::Busy { retry_after },
+        _ => external(),
     }
+}
+
+fn missed(e: EngineError) -> Miss {
+    Miss(match e {
+        EngineError::Busy { retry_after } => Some(retry_after),
+        _ => None,
+    })
 }
 
 impl<T: HttpTransport + 'static> SongCatalog for Songs<T> {
@@ -1392,27 +1716,51 @@ impl<T: HttpTransport + 'static> SongCatalog for Songs<T> {
             if !is_uuid(&id) {
                 return Ok(Vec::new());
             }
-            self.kept(format!("popular-{id}"), POPULAR_TTL, move |me| {
-                me.popular_now(id)
-            })
-            .await
+            self.popular_of(id, Urgency::Page).await
+        })
+    }
+
+    fn popular_so_far(&self, artist: &str) -> CatalogAnswer<'_, SongsSoFar> {
+        let id = artist.to_ascii_lowercase();
+        Box::pin(async move {
+            if !is_uuid(&id) {
+                return Ok(SongsSoFar {
+                    whole: true,
+                    ..SongsSoFar::default()
+                });
+            }
+            let early = || watch::Sender::new(None);
+            let mut first = {
+                let running = lock(&self.0.running);
+                let mut all = lock(&self.0.early);
+                all.retain(|a, t| {
+                    t.receiver_count() > 0 || running.contains_key(&Self::popular_key(a))
+                });
+                all.entry(id.clone()).or_insert_with(early).subscribe()
+            };
+            let all = self.popular_of(id.clone(), Urgency::Page);
+            tokio::select! {
+                biased;
+                r = all => Ok(SongsSoFar { songs: r?, whole: true }),
+                Ok(songs) = first.wait_for(Option::is_some) => Ok(SongsSoFar {
+                    songs: songs.clone().unwrap_or_default(),
+                    whole: false,
+                }),
+            }
         })
     }
 
     fn find(&self, text: &str) -> CatalogAnswer<'_, Vec<OutSong>> {
-        let q = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = text.to_owned();
         Box::pin(async move {
-            if !(2..=100).contains(&q.chars().count()) || plain_words(&q).is_empty() {
-                return Err(EngineError::invalid("q", "2 to 100 characters"));
-            }
-            let key = q.to_lowercase();
-            if let Some(hit) = Inner::<T>::fresh(&self.0.found, &key) {
-                return Ok(hit);
-            }
-            let found = self.0.find_now(&q).await.map_err(soon)?;
-            keep(&self.0.found, key, found.clone());
-            Ok(found)
+            let all = Arc::clone(&self.0).find_until(&text, |_| false);
+            Ok(all.await?.songs)
         })
+    }
+
+    fn find_so_far(&self, text: &str) -> CatalogAnswer<'_, SongsSoFar> {
+        let text = text.to_owned();
+        Box::pin(Arc::clone(&self.0).find_until_any(text))
     }
 
     fn song(&self, recording: &str) -> CatalogAnswer<'_, Option<OutSong>> {
@@ -1421,8 +1769,9 @@ impl<T: HttpTransport + 'static> SongCatalog for Songs<T> {
             if !is_uuid(&id) {
                 return Ok(None);
             }
-            self.kept(format!("song-{id}"), SONG_TTL, move |me| async move {
-                let mut s = me.song_now(&id).await?;
+            let key = format!("song-{id}");
+            self.kept(key, SONG_TTL, Urgency::Page, move |me, rank| async move {
+                let mut s = me.song_now(&id, &rank).await?;
                 // A list may have said more about it: other recordings of the song were on a single.
                 let old = me.read::<Option<OutSong>>(&format!("song-{id}")).await;
                 let said = Inner::<T>::fresh(&me.ways, &id).or(old.and_then(|k| k.data));
@@ -1442,7 +1791,8 @@ impl<T: HttpTransport + 'static> SongCatalog for Songs<T> {
             if !is_uuid(&id) {
                 return Ok(Vec::new());
             }
-            self.kept(format!("similar-{id}"), SIMILAR_TTL, move |me| async move {
+            let key = format!("similar-{id}");
+            self.kept(key, SIMILAR_TTL, Urgency::Search, move |me, _| async move {
                 Ok((me.similar_now(&id).await?, true))
             })
             .await
@@ -1467,15 +1817,22 @@ impl<T: HttpTransport + 'static> SongCatalog for Songs<T> {
                 .chain(by.albums.iter().map(|a| &**a))
                 .collect();
             let key = format!("person-{}", mark(&parts));
-            self.kept(key, PERSON_TTL, move |me| async move {
-                let who = me.person_now(&name, &by).await?;
-                let some = who.is_some();
-                Ok((who, some))
-            })
+            self.kept(
+                key,
+                PERSON_TTL,
+                Urgency::Search,
+                move |me, rank| async move {
+                    let who = me.person_now(&name, &by, &rank).await?;
+                    let some = who.is_some();
+                    Ok((who, some))
+                },
+            )
             .await
         })
     }
 }
 
+mod search;
+use search::Hit;
 #[cfg(test)]
 mod tests;

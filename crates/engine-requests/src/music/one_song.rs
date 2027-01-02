@@ -220,7 +220,7 @@ impl MusicRequests {
         Ok(true)
     }
 
-    fn sort_due(w: &LidarrWiring, download: &str, now: i64) -> bool {
+    pub(super) fn sort_due(w: &LidarrWiring, download: &str, now: i64) -> bool {
         let mut all = w.sorted.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|_, t| now - *t < LOOK_MS);
         if all.contains_key(download) {
@@ -352,7 +352,7 @@ impl MusicRequests {
     }
 
     /// Songs of the library whose title begins like this one.
-    fn songs_like(w: &LidarrWiring, title: &str) -> Vec<SongThere> {
+    pub(super) fn songs_like(w: &LidarrWiring, title: &str) -> Vec<SongThere> {
         let rest = title.trim_start_matches(|c: char| !c.is_alphanumeric());
         let run = |f: fn(char) -> bool| rest.chars().take_while(|c| f(*c)).collect::<String>();
         let plain = run(|c| c.is_ascii_alphanumeric());

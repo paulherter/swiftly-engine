@@ -792,6 +792,8 @@ pub struct Rules {
     pub switch: bool,
     /// The person may convert.
     pub right: bool,
+    /// Dolby Vision profile 5 comes out in its real colours here ([`Core::converts_dv5`]).
+    pub dv5: bool,
 }
 
 /// The answer for one source of `PlaybackInfo` and why it is this one.
@@ -848,6 +850,33 @@ fn decide_by_profile(
         .or_else(|| decide(&of(p.audio_index), p, right))
 }
 
+/// Is this track usual AAC (the kind an encoder here makes, not HE) within `most` bits a second?
+fn plain_aac(
+    info: Option<&engine_domain::Tier1Info>,
+    index: Option<i32>,
+    pos: u32,
+    most: u32,
+) -> bool {
+    let track = info.and_then(|i| {
+        let mut sound = i
+            .streams
+            .iter()
+            .filter(|s| s.kind == Some(StreamKind::Audio) && !s.is_external);
+        match index.and_then(|n| u32::try_from(n).ok()) {
+            Some(n) => sound.find(|s| s.idx == n),
+            None => sound.nth(pos as usize),
+        }
+    });
+    track.is_some_and(|s| {
+        s.codec.as_deref() == Some("aac")
+            && s.profile.as_deref() == Some("LC")
+            && s.bit_rate.unwrap_or(
+                audio_out::full_bitrate(audio_out::channels(s.channels.map(i64::from), None))
+                    .into(),
+            ) <= i64::from(most)
+    })
+}
+
 /// The method for one source of `PlaybackInfo`. Without a device profile (or without a transcoder)
 /// the answer is Direct Play.
 fn decide_source(
@@ -890,7 +919,7 @@ fn decide_source(
             // gets NoCompatibleStream), and neither is one that would only come out in wrong
             // colors. Remux and audio-only AAC stay, and so does a music file, which has no picture
             // to encode.
-            let picture = rules.switch && !is_dv5(src);
+            let picture = rules.switch && (rules.dv5 || !is_dv5(src));
             let best = |guess| {
                 decide_by_profile(src, p, rules.right, guess)
                     .filter(|d| picture || d.video == Vid::Copy || src.file.kind == FileKind::Audio)
@@ -984,7 +1013,7 @@ pub(crate) fn judge(
         if picture && !rules.switch {
             add("transcoding_off");
         }
-        if picture && is_dv5(src) {
+        if picture && is_dv5(src) && !rules.dv5 {
             add("dolby_vision_unconvertible");
         }
     }
@@ -1055,6 +1084,14 @@ impl Core {
             .map(|t| t.ffmpeg().to_path_buf())
     }
 
+    /// Can this server convert Dolby Vision profile 5 in its real colours? The ffmpeg of the image can.
+    pub fn converts_dv5(&self) -> bool {
+        self.inner
+            .transcoder
+            .as_ref()
+            .is_some_and(|t| t.converts_dv5())
+    }
+
     pub fn transcoding_available(&self) -> bool {
         self.inner.transcoder.is_some()
     }
@@ -1073,6 +1110,7 @@ impl Core {
             transcoder: self.transcoding_available(),
             switch: self.transcoding_enabled(),
             right: s.user.policy.enable_transcoding,
+            dv5: sources.iter().any(is_dv5) && self.converts_dv5(),
         };
         sources
             .iter()
@@ -1195,7 +1233,8 @@ impl Core {
         // A stream is starting: background jobs yield from now on.
         self.note_stream_activity();
         let t = self.transcoder()?;
-        if !s.user.policy.enable_transcoding {
+        // A file that plays as a level keeps its picture: that is no conversion the right is about.
+        if !s.user.policy.enable_transcoding && !r.level.is_some_and(crate::levels::is_file_level) {
             return Err(EngineError::Forbidden);
         }
         let (file, library) = self.resolve_file(s, item, r.media_source)?;
@@ -1296,9 +1335,9 @@ impl Core {
                 },
             ));
         }
-        if !audio_only && matches!(video, Vid::H264 | Vid::Hevc) && src_dv5 {
-            // Profile 5 has no HDR10 base layer: any tone-mapping filter paints it purple and
-            // green. Say so instead (a player that supports Dolby Vision plays the file as is).
+        if !audio_only && matches!(video, Vid::H264 | Vid::Hevc) && src_dv5 && !t.converts_dv5() {
+            // Profile 5 has no HDR10 base layer: a tone map that does not know it paints it purple
+            // and green. Say so instead (a player that supports Dolby Vision plays the file as is).
             return Err(EngineError::invalid("videoRange", DV5_TEXT));
         }
         let src_channels = f.audio_info.as_ref().and_then(|a| a.channels);
@@ -1309,14 +1348,25 @@ impl Core {
         let too_fast = src_rate
             .zip(r.max_sample_rate)
             .is_some_and(|(have, most)| have > i64::from(most));
-        let audio = r.audio.unwrap_or(
+        let max_bitrate = r.max_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE as u32);
+        // Our own players ask for AAC: a track that is AAC already stays as it is, unless it is too heavy for the line.
+        let is_aac = r.level.is_some()
+            && !too_many
+            && !too_fast
+            && vstream.is_some()
+            && plain_aac(
+                src.info.as_ref(),
+                r.audio_index,
+                f.audio_pos,
+                audio_out::share_of(r.max_bitrate.map_or(i64::MAX, i64::from)),
+            );
+        let audio = r.audio.filter(|_| !is_aac).unwrap_or(
             if f.audio.as_deref() == Some("aac") && !too_many && !too_fast {
                 Aud::Copy
             } else {
                 Aud::Aac
             },
         );
-        let max_bitrate = r.max_bitrate.unwrap_or(DEFAULT_VIDEO_BITRATE as u32);
         // As large as the bit rate is good for, never larger than the file.
         let max_height = match vstream.map(StreamRow::upright) {
             Some((w, Some(h))) => crate::fit::height_for(max_bitrate, w, Some(h), r.max_height),
@@ -1409,6 +1459,10 @@ impl Core {
         };
         let req = OpenRequest {
             level: r.level,
+            form: match s.device.app == "Swiftly Web" {
+                true => engine_ffmpeg::fmp4::Form::Shown,
+                false => engine_ffmpeg::fmp4::Form::Plain,
+            },
             disc: disc_input,
             session_id: r.play_session.clone(),
             user: s.user.id.to_string(),
@@ -1416,6 +1470,10 @@ impl Core {
             input: opened.path.clone(),
             size: opened.size,
             mtime_ns: i64::try_from(opened.mtime_ns).unwrap_or(i64::MAX),
+            duration: (file.size == opened.size)
+                .then(|| src.info.as_ref().and_then(|i| i.duration_ms))
+                .flatten()
+                .map(|ms| ms as f64 / 1000.0),
             video: video_mode,
             audio: audio_mode,
             audio_pos: f.audio_pos,
@@ -1424,6 +1482,7 @@ impl Core {
             src_codec: f.video.clone(),
             src_ten_bit,
             src_hdr,
+            src_dv5,
             deinterlace: vstream.is_some_and(StreamRow::is_interlaced),
             ass: match (ass_pos, src.info.as_ref()) {
                 (Some(sub_pos), Some(info)) => Some(engine_ffmpeg::manager::AssSource {
@@ -1487,6 +1546,13 @@ impl Core {
     pub(crate) fn transcode_ping(&self, s: &Session, play_session: &str) {
         if let Some(t) = self.inner.transcoder.as_ref() {
             t.ping(play_session, &s.user.id.to_string());
+        }
+    }
+
+    /// The player says whether the film stands: then its conversion rests too.
+    pub(crate) fn transcode_paused(&self, s: &Session, play_session: &str, paused: bool) {
+        if let Some(t) = self.inner.transcoder.as_ref() {
+            t.set_paused(play_session, &s.user.id.to_string(), paused);
         }
     }
 
@@ -1567,6 +1633,24 @@ mod tests {
             streams: vec![v, a, aac],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn usual_aac_is_kept_when_only_the_picture_is_converted() {
+        let mut info = hevc_pq_file();
+        info.streams[2].profile = Some("LC".into());
+        info.streams[2].channels = Some(2);
+        info.streams[2].bit_rate = Some(160_000);
+        let keeps = |i: &engine_domain::Tier1Info, index, pos, most| {
+            plain_aac(Some(i), index, pos, audio_out::share_of(most))
+        };
+        assert!(keeps(&info, Some(2), 0, 8_000_000) && keeps(&info, None, 1, 8_000_000));
+        // The other track, and a line this sound is too heavy for.
+        assert!(!keeps(&info, Some(1), 0, 8_000_000) && !keeps(&info, None, 0, 8_000_000));
+        assert!(!keeps(&info, Some(2), 0, 600_000) && !keeps(&info, Some(9), 0, 8_000_000));
+        // HE-AAC says another name in the playlist than what the server writes.
+        info.streams[2].profile = Some("HE-AAC".into());
+        assert!(!keeps(&info, Some(2), 0, 8_000_000));
     }
 
     #[test]

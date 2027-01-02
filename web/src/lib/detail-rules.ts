@@ -12,6 +12,8 @@ export function ageText(raw: string | undefined): string {
 }
 
 /** The rating as the Player writes it: one decimal, comma in German (DetailView.swift:588, field `ratingText`). */
+/** Somebody's own: whole numbers stay whole, a half one may have come from the old server. */
+export const ownRating = (r: number): string => (Number.isInteger(r) ? `${r}` : ratingText(r));
 export const ratingText = (r: number): string => r.toFixed(1).replace('.', lang === 'de' ? ',' : '.');
 
 /**

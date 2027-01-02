@@ -13,7 +13,8 @@ use crate::sync::Tx;
 macro_rules! cols {
     () => {
         "p.id, p.user_id, p.name, p.media_type, p.created_at, p.updated_at, \
-         (SELECT COUNT(*) FROM playlist_entry e WHERE e.playlist_id = p.id)"
+         (SELECT COUNT(*) FROM playlist_entry e WHERE e.playlist_id = p.id), \
+         (SELECT x.rule FROM playlist_rule x WHERE x.playlist_id = p.id)"
     };
 }
 
@@ -27,6 +28,7 @@ fn map(r: &rusqlite::Row<'_>) -> rusqlite::Result<Playlist> {
         created_at: r.get(4)?,
         updated_at: r.get(5)?,
         entry_count: r.get(6)?,
+        rule: r.get(7)?,
     })
 }
 
@@ -69,6 +71,14 @@ pub fn create(tx: &mut Tx<'_>, p: &Playlist, entries: &[NewEntry]) -> Result<()>
             ],
         )
         .db()?;
+    if let Some(rule) = &p.rule {
+        tx.conn()
+            .execute(
+                "INSERT INTO playlist_rule(playlist_id, rule) VALUES (?1, ?2)",
+                params![idb(&p.id), rule],
+            )
+            .db()?;
+    }
     insert_entries(tx, p.id, entries, 0, p.created_at)?;
     Ok(())
 }
@@ -105,7 +115,13 @@ fn count(c: &Connection, id: Id) -> Result<i64> {
     .db()
 }
 
-fn insert_entries(tx: &Tx<'_>, id: Id, entries: &[NewEntry], at: i64, now: i64) -> Result<Vec<Id>> {
+pub(super) fn insert_entries(
+    tx: &Tx<'_>,
+    id: Id,
+    entries: &[NewEntry],
+    at: i64,
+    now: i64,
+) -> Result<Vec<Id>> {
     let mut st = tx
         .conn()
         .prepare_cached(
@@ -147,12 +163,13 @@ pub fn add(
             )
             .db()?;
     }
+    super::playlist_import::entries_added(tx, id, at, entries.len() as i64)?;
     let ids = insert_entries(tx, id, entries, at, now)?;
     touch(tx, id, now)?;
     Ok(ids)
 }
 
-fn touch(tx: &Tx<'_>, id: Id, now: i64) -> Result<()> {
+pub(super) fn touch(tx: &Tx<'_>, id: Id, now: i64) -> Result<()> {
     tx.conn()
         .execute(
             "UPDATE playlist SET updated_at = ?2 WHERE id = ?1",
@@ -216,6 +233,7 @@ pub fn move_entry(tx: &mut Tx<'_>, id: Id, entry: Id, new_pos: i64, now: i64) ->
             )
         };
         tx.conn().execute(sql, params![idb(&id), lo, hi]).db()?;
+        super::playlist_import::entry_moved(tx, id, old, to)?;
         tx.conn()
             .execute(
                 "UPDATE playlist_entry SET pos = ?2 WHERE id = ?1",
@@ -229,6 +247,7 @@ pub fn move_entry(tx: &mut Tx<'_>, id: Id, entry: Id, new_pos: i64, now: i64) ->
 
 pub fn remove(tx: &mut Tx<'_>, id: Id, entries: &[Id], now: i64) -> Result<u32> {
     let mut gone = 0u32;
+    super::playlist_import::entries_going(tx, id, entries)?;
     {
         let mut st = tx
             .conn()

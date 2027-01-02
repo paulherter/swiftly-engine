@@ -396,6 +396,7 @@ fn build_over<T: HttpTransport + 'static>(
         discover,
     })
     .with_issues(Arc::new(store.clone()))
+    .with_delete_asks(Arc::new(store.clone()))
     .with_blocklist(Arc::new(store.clone()))
     .with_watchlist(Arc::new(store.clone()))
     .with_ratings(Arc::new(store.clone()))
@@ -451,6 +452,67 @@ pub fn build_music(
     }
 }
 
+/// Puts the songs of imported playlists in their place once they are in the library, and asks for those somebody wants, one
+/// after the other. Both stand still while nobody imported anything.
+pub fn spawn_playlist_loop(
+    lists: engine_requests::playlist_import::PlaylistImports,
+    core: engine_core::Core,
+) {
+    use engine_requests::playlist_import::Step;
+    /// A scan reports many changes: they are looked at together.
+    const LOOK: Duration = Duration::from_secs(15);
+    crate::isolate::forever("playlist songs", move || {
+        let (lists, core, mut rx) = (lists.clone(), core.clone(), core.hub().subscribe());
+        async move {
+            // After a start: something may have come while nobody looked.
+            let mut look = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+            let mut ask = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let see = {
+                    let core = core.clone();
+                    move |user, ids: &[engine_domain::Id]| core.tracks_seen_by(user, ids)
+                };
+                tokio::select! {
+                    ev = rx.recv() => match ev {
+                        Ok(Event::LibraryChanged { .. })
+                        | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            look.get_or_insert(tokio::time::Instant::now() + LOOK);
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    },
+                    () = tokio::time::sleep_until(look.unwrap_or(ask)), if look.is_some() => {
+                        look = None;
+                        let l = lists.clone();
+                        match tokio::task::spawn_blocking(move || l.take_in(&see)).await {
+                            Ok(Ok(n)) if n > 0 => tracing::info!(songs = n, "songs took their place in imported playlists"),
+                            Ok(Err(e)) => tracing::warn!(error = %e, "imported playlists could not be looked through"),
+                            _ => {}
+                        }
+                        if let Err(e) = lists.let_go().await {
+                            tracing::warn!(error = %e, "requests of a playlist could not be taken back");
+                        }
+                    }
+                    () = lists.woken() => ask = tokio::time::Instant::now(),
+                    () = tokio::time::sleep_until(ask) => {
+                        let rest = match lists.step(&see).await {
+                            // MusicBrainz sets the pace; this only keeps a stock of known numbers from running through at once.
+                            Ok(Step::Did) => Duration::from_secs(1),
+                            Ok(Step::Wait(d)) => d,
+                            Ok(Step::Idle) => Duration::from_secs(600),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "the songs of a playlist could not be asked for");
+                                Duration::from_secs(60)
+                            }
+                        };
+                        ask = tokio::time::Instant::now() + rest;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Every 30 s approved music requests are sent to Lidarr and sent ones are checked against the
 /// library; a library change checks them at once (at most once per 10 s). A new or changed music
 /// request that waits for a search starts a round within a moment (rounds at least 5 s apart,
@@ -496,6 +558,28 @@ pub fn spawn_music_loop(
                 }
                 if let Err(e) = music.backends_run().await {
                     tracing::warn!(error = %e, "music requests: sending or syncing failed");
+                }
+            }
+        }
+    });
+}
+
+/// Asks once a day for what is missing of the chart an administrator picked.
+pub fn spawn_chart_loop(
+    music: engine_requests::MusicRequests,
+    source: Arc<dyn engine_domain::music_requests::SongCatalog>,
+) {
+    crate::isolate::forever("music charts", move || {
+        let (music, source) = (music.clone(), Arc::clone(&source));
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                match music.charts_run(&*source).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(songs = n, "music charts: asked for what is missing"),
+                    Err(e) => tracing::warn!(error = %e, "music charts: could not ask"),
                 }
             }
         }

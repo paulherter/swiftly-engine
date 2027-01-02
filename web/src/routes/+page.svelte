@@ -7,6 +7,7 @@
   import Rail from '#lib/ui/Rail.svelte';
   import Glow from '#lib/ui/Glow.svelte';
   import Tile from '#lib/ui/Tile.svelte';
+  import AppCard from '#lib/ui/AppCard.svelte';
   import HomeWish from '#lib/ui/HomeWish.svelte';
   import StateView from '#lib/ui/StateView.svelte';
   import { v1 } from '#lib/api/client';
@@ -16,7 +17,7 @@
   import { seriesOf } from '#lib/api/series';
   import { continueRow, episodeCode, hasPicture, type SeriesRef } from '#lib/home-rules';
   import { meApi, type HomeLayoutRow } from '#lib/api/me';
-  import { arrangeHome, latestId, ARRIVED, CONTINUE, MINE, NEXT_UP, type Row, latestKind, latestName } from '#lib/home-layout';
+  import { arrangeHome, latestId, ARRIVED, BECAUSE, CONTINUE, MINE, NEXT_UP, type Row, latestKind, latestName } from '#lib/home-layout';
   import { session } from '#lib/state/session.svelte';
   import { homeWithoutShelves, withoutShelves } from '#lib/state/shelves';
   import { homeWish } from '#lib/state/home-wish.svelte';
@@ -37,7 +38,7 @@
   const canAddFolder = $derived(session.user?.isAdmin === true);
 
   const homeOrder = (h: Home, layout: HomeLayoutRow[]): Row[] =>
-    arrangeHome([ARRIVED, CONTINUE, NEXT_UP, MINE].map((id) => ({ id, label: '' })).concat(h.latest.map((r) => ({ id: latestId(r.libraryId), label: r.name }))), layout);
+    arrangeHome([ARRIVED, CONTINUE, NEXT_UP, MINE].map((id) => ({ id, label: '' })).concat(h.latest.map((r) => ({ id: latestId(r.libraryId), label: r.name })), { id: BECAUSE, label: '' }), layout);
   const isEmpty = (d: Data) => !d.home.continueWatching.length && !d.home.nextUp.length && d.home.latest.every((r) => !r.items.length);
 
   async function fetchData(): Promise<Data> {
@@ -79,7 +80,7 @@
     heard = news.rev;
     void load();
   });
-  const there = (h: Home): Home => ({ ...h, continueWatching: news.still(h.continueWatching), nextUp: news.still(h.nextUp), latest: h.latest.map((r) => ({ ...r, items: news.still(r.items) })) });
+  const there = (h: Home): Home => ({ ...h, continueWatching: news.still(h.continueWatching), nextUp: news.still(h.nextUp), latest: h.latest.map((r) => ({ ...r, items: news.still(r.items) })), because: h.because && { ...h.because, items: news.still(h.because.items) } });
   const pct = $derived(scan.total > 0 ? Math.min(1, scan.done / scan.total) : 0);
   // The set-up was left half way in this browser (the bare address opened again): it goes on where it was.
   async function resumeSetup() {
@@ -117,12 +118,16 @@
             </Rail>
           {:else if r.id === NEXT_UP && h.nextUp.length}
             <Rail title={t('Nächste Folge')}>
-              {#each h.nextUp as i (i.id)}<Tile item={i} sub={episodeCode(i)} series={sr[i.id]} />{/each}
+              {#each h.nextUp as i (i.id)}<Tile item={i} sub={episodeCode(i)} series={sr[i.id]} from="next" />{/each}
             </Rail>
           {:else if r.id === ARRIVED}
             <HomeWish part="arrived" />
           {:else if r.id === MINE}
             <HomeWish part="mine" />
+          {:else if r.id === BECAUSE && h.because?.items.length}
+            <Rail title={t('Weil du {title} gesehen hast', { title: h.because.title })}>
+              {#each h.because.items as i (i.id)}<Tile item={i} />{/each}
+            </Rail>
           {:else if r.id.startsWith('latest:')}
             {@const row = h.latest.find((x) => latestId(x.libraryId) === r.id)}
             {#if row?.items.length}
@@ -138,6 +143,7 @@
           {/if}
         {/if}
       {/each}
+      <AppCard music={false} row />
     </div>
   {/snippet}
   {@render rails()}

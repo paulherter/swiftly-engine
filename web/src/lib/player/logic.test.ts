@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Item, PlanStream } from '../api/types';
-import { audioRoute, clock, endsAt, isHls, isTextSub, placeFile, placeRunMs, resumeMs, sigOf, subtitlePath, trackTech, parsePartial, shouldRefetch, subFormat, subtitleFile, fontPath, unsupportedReason } from './logic';
+import { audioRoute, clock, endsAt, isHls, isTextSub, nextWay, placeFile, placeRunMs, resumeMs, sigOf, subtitlePath, trackTech, parsePartial, shouldRefetch, subFormat, subtitleFile, fontPath, unsupportedReason } from './logic';
 
 describe('player logic', () => {
   it('formats the clock', () => {
@@ -11,6 +11,13 @@ describe('player logic', () => {
     // Like the app: a begun second is not counted, so 4:22.6 of ten minutes leaves 5:37.
     expect(clock(262_600)).toBe('4:22');
     expect(clock(600_000 - 262_600, true)).toBe('−5:37');
+  });
+  it('gives up a way that did not play, one after the other', () => {
+    const p = (method: string, optimized = false) => ({ method, optimized, url: '' }) as Parameters<typeof nextWay>[0];
+    expect(nextWay(p('direct_play'), [], false, false)).toEqual(['direct_play']);
+    expect(nextWay(p('direct_stream'), ['direct_play'], false, false)).toEqual(['direct_play', 'direct_stream']);
+    // A converted picture is the last way; a film that already played, a channel and a ready copy are no case for another one.
+    expect([nextWay(p('transcode'), [], false, false), nextWay(p('direct_play'), [], true, false), nextWay(p('direct_play'), [], false, true), nextWay(p('direct_play', true), [], false, false), nextWay(p('direct_play'), ['direct_play'], false, false)]).toEqual([null, null, null, null, null]);
   });
   it('computes the end time', () => {
     expect(endsAt(60 * 60_000, new Date(2026, 0, 1, 20, 14))).toBe('21:14');

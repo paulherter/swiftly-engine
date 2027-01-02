@@ -59,6 +59,14 @@ async fn last(
     a: Authed,
 ) -> Result<Json<BandwidthLast>, crate::error::ApiError> {
     let user = a.session.user.id;
+    // From this network first; what was measured elsewhere is better than nothing for who asks.
+    let here = crate::blocking(&st.core, move |c| Ok(c.line_of(user, &a.from))).await?;
+    if here.is_some() {
+        return Ok(Json(BandwidthLast {
+            kbps: here,
+            here: true,
+        }));
+    }
     let kbps = crate::blocking(&st.core, move |c| Ok(c.bandwidth_of(user))).await?;
-    Ok(Json(BandwidthLast { kbps }))
+    Ok(Json(BandwidthLast { kbps, here: false }))
 }

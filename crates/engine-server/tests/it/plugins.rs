@@ -33,6 +33,7 @@ async fn lab() -> Lab {
     let mut cfg = config(tmp.path());
     cfg.plugins_dev_dir = Some(tmp.path().join("work"));
     let app = boot_with_key(&cfg, no_watch_scanner(), None);
+    app.store().unwrap().nothing_unread();
     app.start_background();
     let (_, admin) = login(&app.router).await;
     ok(

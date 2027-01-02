@@ -13,11 +13,12 @@ use engine_domain::music_requests::{
 use engine_domain::requests::RequestState;
 use engine_domain::{EngineError, Id};
 use engine_requests::{
-    Actor, LidarrInput, LidarrProbeInput, MusicRequests, NewMusicRequest, SlskdInput,
-    SlskdProbeInput, UsenetInput, UsenetProbeInput,
+    Actor, ChartsInput, LidarrInput, LidarrProbeInput, MusicRequests, NewMusicRequest, SearchNow,
+    SlskdInput, SlskdProbeInput, UsenetInput, UsenetProbeInput,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::error::ApiError;
@@ -73,6 +74,11 @@ pub(crate) fn routes() -> Vec<Entry> {
             "/admin/music-lidarr/test",
             &["POST"],
             post(lidarr_test).layer(small),
+        ),
+        (
+            "/admin/music-charts",
+            &["GET", "PUT"],
+            get(charts_get).put(charts_save),
         ),
         ("/admin/music-lidarr/run", &["POST"], post(lidarr_run)),
         (
@@ -189,6 +195,15 @@ pub fn requests_json(s: &MusicRequests, who: &Actor, rows: &[MusicRequest]) -> V
     let percent = s.percent(rows);
     let codes = s.error_codes(rows);
     let types = s.release_types(rows);
+    let songs = s.songs_from(rows);
+    let searched = s.searched_at(rows);
+    let days = s.release_days(rows);
+    let has_songs = rows.iter().any(|r| r.kind == MusicRequestKind::Track);
+    let covers = if has_songs {
+        s.song_covers()
+    } else {
+        HashMap::new()
+    };
     rows.iter()
         .map(|r| {
             let mut v = plain_json(r);
@@ -201,8 +216,24 @@ pub fn requests_json(s: &MusicRequests, who: &Actor, rows: &[MusicRequest]) -> V
             if let Some(t) = types.get(&r.id) {
                 v["primaryType"] = json!(t);
             }
+            if let Some(at) = searched.get(&r.id).filter(|_| !percent.contains_key(&r.id)) {
+                v["searchedAt"] = json!(at);
+            }
+            if let Some(day) = days.get(&r.id) {
+                v["notOut"] = json!({"on": day});
+            }
             if let Some(c) = codes.get(&r.id) {
                 v["errorCode"] = json!(c);
+            }
+            if let Some(c) = covers.get(&r.id.to_string()) {
+                v["coverUrl"] = json!(c);
+            }
+            if let Some(from) = songs.get(&r.id) {
+                v["songFrom"] = json!(from);
+                v["songFrom"]["coverUrl"] = json!(format!(
+                    "/swiftly/v1/music/cover/release-group/{}",
+                    from.release_group
+                ));
             }
             v
         })
@@ -237,6 +268,8 @@ pub struct ListQuery {
     mine: Option<bool>,
     limit: Option<u32>,
     offset: Option<u32>,
+    /// With the single songs of whole playlists; else those stand in `/music/request-groups` only.
+    grouped: Option<bool>,
 }
 
 async fn list(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<ListQuery>) -> Out {
@@ -253,6 +286,7 @@ async fn list(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<ListQuery>) -> 
         state,
         limit: q.limit.unwrap_or(50),
         offset: q.offset.unwrap_or(0),
+        no_groups: !q.grouped.unwrap_or(false),
     };
     let (rows, open) = blk(&s, move |s| {
         let rows = s.list(&who, f)?;
@@ -282,6 +316,8 @@ struct CreateBody {
     mbid: String,
     title: String,
     artist: Option<String>,
+    /// Of a song: the `coverUrl` it stood there with.
+    cover_url: Option<String>,
 }
 
 async fn create(a: Authed, s: Svc, V1Json(b): V1Json<CreateBody>) -> Out {
@@ -296,7 +332,12 @@ async fn create(a: Authed, s: Svc, V1Json(b): V1Json<CreateBody>) -> Out {
         if !s.may_ask(&who)? {
             return Err(EngineError::Forbidden);
         }
-        Ok(request_json(s, &who, &s.create(&who, n)?))
+        let song = n.kind == MusicRequestKind::Track;
+        let r = s.create(&who, n)?;
+        if let Some(c) = b.cover_url.filter(|_| song) {
+            s.note_cover(r.id, &c);
+        }
+        Ok(request_json(s, &who, &r))
     })
     .await?;
     Ok(Json(r))
@@ -304,11 +345,17 @@ async fn create(a: Authed, s: Svc, V1Json(b): V1Json<CreateBody>) -> Out {
 
 async fn rights(a: Authed, s: Svc) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
-    let (rights, may_ask) = blk(&s, move |s| Ok((s.rights(&who)?, s.may_ask(&who)?))).await?;
+    let (rights, may_ask, left) = blk(&s, move |s| {
+        Ok((s.rights(&who)?, s.may_ask(&who)?, s.quota_left(&who)?))
+    })
+    .await?;
     let mut v =
         serde_json::to_value(rights).map_err(|e| ApiError(EngineError::Io(e.to_string())))?;
     // `perm` stays what the person was given; `request` says whether asking works now.
     v["request"] = json!(may_ask);
+    if let Some(n) = left {
+        v["left"] = json!({"albums": n});
+    }
     Ok(Json(v))
 }
 
@@ -413,6 +460,8 @@ async fn set_quota(a: Authed, s: Svc, V1Json(b): V1Json<MusicQuotaDefaults>) -> 
 struct SearchQuery {
     q: String,
     kinds: Option<String>,
+    #[serde(default)]
+    parts: bool,
 }
 
 /// The kinds a search asks for: `artist`, `album`, `track`, comma separated. Without `kinds` it
@@ -446,39 +495,56 @@ fn search_kinds(raw: Option<&str>) -> Result<(bool, bool, bool), ApiError> {
 
 /// `GET /music-requests/search?q=&kinds=`: artists and albums from Lidarr's catalogue or
 /// MusicBrainz and, when asked, tracks from MusicBrainz. Every hit says `inLibrary` and names a request the caller
-/// can see. Needs the right to request; the answers are cached and paced by the catalog.
+/// can see. Needs the right to request; the answers are cached and paced by the catalog. With `parts=true`
+/// it does not wait for the slower source: `partial` and `retryAfterSecs` say that there is more to come.
 async fn search(a: Authed, s: Svc, c: Catalog, V1Query(q): V1Query<SearchQuery>) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
     let (artist, album, track) = search_kinds(q.kinds.as_deref())?;
     blk(&s, move |s| s.may_search(&who)).await?;
     let cat = c.map(|Extension(c)| c);
-    let mut found = if artist || album {
-        s.search_outside(cat.as_deref(), &q.q)
-            .await
-            .map_err(ApiError)?
-    } else {
-        Default::default()
+    let things = async {
+        if !artist && !album {
+            return Ok(SearchNow::default());
+        }
+        if q.parts {
+            return s.search_now(cat.as_deref(), &q.q).await;
+        }
+        let found = s.search_outside(cat.as_deref(), &q.q).await?;
+        Ok(SearchNow {
+            found,
+            ..SearchNow::default()
+        })
     };
+    // Songs nobody here can bring are not offered.
+    let songs = track && !blk(&s, |s| Ok(s.only_albums())).await?;
+    let tracks = async {
+        if !songs {
+            return Ok(track.then(Vec::new));
+        }
+        match cat.as_deref() {
+            Some(cat) => cat.search_tracks(&q.q).await.map(Some),
+            None => Err(EngineError::External {
+                provider: "musicbrainz".into(),
+            }),
+        }
+    };
+    let (things, tracks) = tokio::join!(things, tracks);
+    let (now, tracks) = (things.map_err(ApiError)?, tracks.map_err(ApiError)?);
+    let mut found = now.found;
     if !artist {
         found.artists.clear();
     }
     if !album {
         found.albums.clear();
     }
-    // Songs nobody here can bring are not offered.
-    let songs = track && !blk(&s, |s| Ok(s.only_albums())).await?;
-    let tracks = if songs {
-        let Some(cat) = cat else {
-            return Err(ApiError(EngineError::External {
-                provider: "musicbrainz".into(),
-            }));
-        };
-        Some(cat.search_tracks(&q.q).await.map_err(ApiError)?)
-    } else {
-        track.then(Vec::new)
-    };
-    let who = actor(&a);
-    ok(&blk(&s, move |s| Ok(s.flag_search(&who, found, tracks))).await?)
+    let (who, text) = (actor(&a), q.q);
+    let mut all = blk(&s, move |s| {
+        Ok(s.flag_search(&who, found, tracks).library_first(&text))
+    })
+    .await?;
+    all.partial = now.partial;
+    all.retry_after_secs = now.again.map(|a| a.as_secs());
+    ok(&all)
 }
 
 pub(crate) fn mbid_of(raw: &str) -> Result<String, ApiError> {
@@ -586,6 +652,17 @@ async fn lidarr_delete(a: Authed, s: Svc) -> Out {
 async fn lidarr_test(a: Authed, s: Svc, V1Json(b): V1Json<LidarrProbeInput>) -> Out {
     let (s, who) = (svc(s)?, actor(&a));
     ok(&s.lidarr_probe(&who, b).await.map_err(ApiError)?)
+}
+
+/// Which chart the library keeps by itself, and how that goes.
+async fn charts_get(a: Authed, s: Svc) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.charts_get(&who)).await?)
+}
+
+async fn charts_save(a: Authed, s: Svc, V1Json(b): V1Json<ChartsInput>) -> Out {
+    let (s, who) = (svc(s)?, actor(&a));
+    ok(&blk(&s, move |s| s.charts_save(&who, b)).await?)
 }
 
 async fn lidarr_run(a: Authed, s: Svc) -> Out {

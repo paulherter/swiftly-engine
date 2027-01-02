@@ -82,6 +82,14 @@ pub async fn items_counts(State(st): State<AppState>, mut a: Authed) -> ApiResul
     Ok(Json(v))
 }
 
+/// `GET /JellyTwiggy/LibraryResolutions`: a plugin's route that Swiftly Player asks for the numbers of its server page.
+pub async fn library_resolutions(State(st): State<AppState>, a: Authed) -> ApiResult<Json<Value>> {
+    let s = a.session;
+    let [films, episodes] = blocking(&st.core, move |c| c.size_counts(&s)).await?;
+    let one = |n: engine_domain::SizeCounts| json!({"4K": n.uhd, "1080p": n.p1080, "720p": n.p720, "SD": n.sd});
+    Ok(Json(json!({"Movie": one(films), "Episode": one(episodes)})))
+}
+
 // ---- Items/Filters, Items/Filters2 ----
 
 /// The years of everything the query selects, oldest first. No kinds given means every kind, like
@@ -145,7 +153,7 @@ pub async fn items_filters2(State(st): State<AppState>, mut a: Authed) -> ApiRes
     let genres: Vec<Value> = f
         .genres
         .iter()
-        .filter_map(|g| dto::genre_dto(st.core.config().server_id, g))
+        .filter_map(|g| dto::genre_dto(st.core.server_id(), g))
         .map(|d| json!({"Name": d.name, "Id": d.id}))
         .collect();
     Ok(Json(json!({"Genres": genres, "Tags": tags})))
@@ -171,7 +179,7 @@ pub async fn years(
         ys.reverse();
     }
     let total = ys.len() as u64;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items = ys
         .into_iter()
         .skip(start as usize)
@@ -193,7 +201,7 @@ pub async fn year(
     if !ys.contains(&year) {
         return Err(EngineError::NotFound.into());
     }
-    dto::year_dto(st.core.config().server_id, year)
+    dto::year_dto(st.core.server_id(), year)
         .map(Json)
         .ok_or_else(|| EngineError::NotFound.into())
 }
@@ -224,7 +232,7 @@ pub async fn studios(
         names.reverse();
     }
     let total = names.len() as u64;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items = names
         .iter()
         .skip(start as usize)
@@ -247,7 +255,7 @@ pub async fn studio(
         .iter()
         .find(|n| n.eq_ignore_ascii_case(&name))
         .ok_or(EngineError::NotFound)?;
-    dto::studio_dto(st.core.config().server_id, found)
+    dto::studio_dto(st.core.server_id(), found)
         .map(Json)
         .ok_or_else(|| EngineError::NotFound.into())
 }
@@ -273,7 +281,7 @@ pub async fn persons(
     let term = a.query.get("searchterm").unwrap_or("").to_owned();
     let s = a.session;
     let page = blocking(&st.core, move |c| c.persons(&s, &term, start, limit)).await?;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items = page
         .items
         .iter()
@@ -290,7 +298,7 @@ pub async fn person(
     a.check_user(a.query.id("userid")?).await?;
     let s = a.session;
     let p = blocking(&st.core, move |c| c.person_by_name(&s, &name)).await?;
-    dto::person_dto(st.core.config().server_id, &p)
+    dto::person_dto(st.core.server_id(), &p)
         .map(Json)
         .ok_or_else(|| EngineError::NotFound.into())
 }
@@ -357,7 +365,7 @@ pub async fn search_hints(State(st): State<AppState>, mut a: Authed) -> ApiResul
         Ok((page, people))
     })
     .await?;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let mut hints: Vec<Value> = Vec::new();
     for v in &items.items {
         let Some(d) = dto::item_dto(server, v, &dto::Fields::default(), false) else {
@@ -435,7 +443,7 @@ pub async fn users(State(st): State<AppState>, a: Authed) -> ApiResult<Json<Valu
 // ---- Library ----
 
 fn folder_list(st: &AppState, libs: &[engine_domain::Library]) -> Json<QueryResult<BaseItemDto>> {
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items: Vec<BaseItemDto> = libs
         .iter()
         .filter_map(|l| dto::view_dto(server, l))
@@ -459,7 +467,7 @@ pub async fn virtual_folders(State(st): State<AppState>, a: Authed) -> ApiResult
     let out: Vec<Value> = libs
         .iter()
         .map(|l| {
-            let ct = dto::view_dto(st.core.config().server_id, l).and_then(|d| d.collection_type);
+            let ct = dto::view_dto(st.core.server_id(), l).and_then(|d| d.collection_type);
             json!({
                 "Name": l.name,
                 "Locations": l.roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),

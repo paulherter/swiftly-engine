@@ -105,6 +105,8 @@ pub struct ClientAddr {
 #[derive(Debug, Clone, Default)]
 pub struct TrustedProxies {
     nets: Vec<Cidr>,
+    /// Single addresses an administrator confirmed in the settings, never a range.
+    confirmed: Vec<IpAddr>,
 }
 
 impl TrustedProxies {
@@ -119,19 +121,36 @@ impl TrustedProxies {
             .iter()
             .map(|s| s.as_ref().parse::<Cidr>())
             .collect::<Result<_, _>>()?;
-        Ok(TrustedProxies { nets })
+        Ok(TrustedProxies {
+            nets,
+            confirmed: Vec::new(),
+        })
+    }
+
+    /// The same list with these confirmed addresses instead of the ones it had.
+    pub fn with_confirmed(&self, list: &[IpAddr]) -> Self {
+        TrustedProxies {
+            nets: self.nets.clone(),
+            confirmed: list.iter().map(IpAddr::to_canonical).collect(),
+        }
     }
 
     pub fn is_trusted(&self, ip: IpAddr) -> bool {
-        ip.to_canonical().is_loopback() || self.nets.iter().any(|n| n.contains(ip))
+        let ip = ip.to_canonical();
+        ip.is_loopback() || self.is_confirmed(ip) || self.nets.iter().any(|n| n.contains(ip))
+    }
+
+    fn is_confirmed(&self, ip: IpAddr) -> bool {
+        self.confirmed.contains(&ip.to_canonical())
     }
 
     /// Whether the list names exactly this address: a proxy. A range may hold viewers too.
     fn names(&self, ip: IpAddr) -> bool {
-        self.nets.iter().any(|n| {
-            let full = if n.addr.is_ipv4() { 32 } else { 128 };
-            n.prefix == full && !n.addr.is_loopback() && n.contains(ip)
-        })
+        self.is_confirmed(ip)
+            || self.nets.iter().any(|n| {
+                let full = if n.addr.is_ipv4() { 32 } else { 128 };
+                n.prefix == full && !n.addr.is_loopback() && n.contains(ip)
+            })
     }
 
     /// `resolve`, and two kinds of private clients are REMOTE as well, because neither is a viewer: another
@@ -156,7 +175,9 @@ impl TrustedProxies {
         } else if forwarded.is_some() || x_forwarded_for.is_some() {
             let many = near.stands_for_many(c.ip);
             c.in_range = c.unsure && !many && !c.ip.is_loopback();
-            c.unsure |= many;
+            // A confirmed address that is a gateway brings others besides the proxy, and each of them can
+            // write the header: it may say that somebody comes from outside, never that they are at home.
+            c.unsure |= many || (self.is_confirmed(peer) && near.is_door(peer));
         } else {
             c.unsure = !c.ip.is_loopback() && near.is_in_doubt(c.ip);
         }
@@ -436,6 +457,35 @@ mod tests {
         assert!(!r.local);
         // Without a forward header a private peer is still LOCAL.
         assert!(p.resolve(ip("192.168.1.10"), None, None).local);
+    }
+
+    #[test]
+    fn a_confirmed_address_counts_alone_and_a_gateway_never_proves_home() {
+        let p = TrustedProxies::loopback_only().with_confirmed(&[ip("172.18.0.1")]);
+        assert!(p.is_trusted(ip("::ffff:172.18.0.1")) && !p.is_trusted(ip("172.18.0.2")));
+        let r = p.resolve(ip("172.18.0.1"), None, Some("203.0.113.7"));
+        assert_eq!((r.ip, r.local), (ip("203.0.113.7"), false));
+        assert!(
+            p.resolve(ip("172.18.0.2"), None, Some("203.0.113.7"))
+                .untrusted_forward
+        );
+        let near = Neighbours::judge(&crate::Seen {
+            links: Some(vec![crate::Link {
+                name: "eth0".into(),
+                kind: "veth".into(),
+                addrs: vec![(ip("172.18.0.6"), 16)],
+            }]),
+            gateways: vec![ip("172.18.0.1")],
+            arp: "head\n172.18.0.1 0x1 0x2 02:42:ac:12:00:01 * eth0\n".into(),
+            hosts: "172.18.0.6 0123456789ab\n".into(),
+            ..crate::Seen::default()
+        });
+        let c = p.resolve_among(&near, ip("172.18.0.1"), None, Some("192.168.1.20"));
+        assert!(c.unsure, "anybody behind the gateway can write that");
+        let c = p.resolve_among(&near, ip("172.18.0.1"), None, Some("203.0.113.7"));
+        assert!(!c.local);
+        let gone = p.with_confirmed(&[]);
+        assert!(!gone.is_trusted(ip("172.18.0.1")));
     }
 
     #[test]

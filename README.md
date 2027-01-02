@@ -30,7 +30,7 @@ One Docker container, for a computer or NAS with Intel, AMD or ARM. In beta.
   seconds, even on large libraries.
 - **Moves over from Jellyfin, Emby and Plex.** People, history, favourites and playlists, with a preview first.
 - **Plays almost anything.** Direct Play, HLS remux and transcoding with Intel Quick Sync, AMD VAAPI or NVIDIA (only Intel
-  is tested on real hardware; video conversion is off until you turn it on), HDR tone mapping, subtitles as WebVTT, skip intro and scrub previews.
+  is tested on real hardware; video conversion turns itself on only on a new server whose graphics chip passed the test), HDR tone mapping, subtitles as WebVTT, skip intro and scrub previews.
 - **Player and Music in the browser.** The web interface plays films, series and Live TV, and with a music library a switch at the top leads to Music:
   albums, artists, playlists, search, lyrics and what plays next. [Jellyfin and OpenSubsonic apps](docs/FAQ.md#which-music-apps-work-and-how-do-i-sign-in) play the same library.
 - **Built-in requests.** Search and request movies and series, send them to Radarr or Sonarr; Seerr works too. With
@@ -42,7 +42,7 @@ One Docker container, for a computer or NAS with Intel, AMD or ARM. In beta.
 
 ## Status
 
-Beta (0.1.0-beta.6). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
+Beta (0.1.0-beta.7). The server works day to day, but the database layout and some settings can still change between betas (an update takes the database along).
 Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md) before you move a library over. The [roadmap](ROADMAP.md) lists what is
 planned, being built and in a beta, and the [changelog](CHANGELOG.md) lists what each release changed.
 
@@ -180,8 +180,8 @@ To watch, use [Swiftly Player](https://github.com/paulherter/swiftly-player) 1.2
 work too. For music there are [Swiftly Music](https://github.com/paulherter/swiftly-music), Finamp and Feishin, and Kodi with JellyCon plays films. The official Jellyfin app for Android does not work: it
 loads Jellyfin's own web interface, which Swiftly does not serve. The Jellyfin app on Samsung and LG TVs does not work yet.
 
-Every app takes the same address, name and password: [Connect Swiftly Player](docs/CONNECT-SWIFTLY-PLAYER.md), and [the table](docs/SWITCH-FROM-JELLYFIN.md#5-apps) for the others. You can also watch in the browser. Away from home you need a VPN or a reverse proxy with HTTPS:
-[how](docs/FAQ.md#can-i-use-it-outside-my-home).
+Every app takes the same address, name and password: [Connect Swiftly Player](docs/CONNECT-SWIFTLY-PLAYER.md), and [the table](docs/SWITCH-FROM-JELLYFIN.md#5-apps) for the others. You can also watch in the browser. Away from home you need a domain with HTTPS or a VPN:
+[how](docs/OWN-DOMAIN.md).
 
 <br>
 
@@ -199,7 +199,7 @@ With `docker run`, pull the new image, then remove and start the container again
 everything.
 
 The server looks once a day whether there is a newer version and tells the administrators in the bell; Settings > System
-shows it too. It downloads and installs nothing by itself. A button for updating inside the container comes in a later beta.
+shows it too. Installing it stays with you, as above.
 
 ### Going back
 
@@ -327,7 +327,7 @@ First look at `docker compose ps` and `docker compose logs --tail 50 swiftly-eng
 | No folders are found | The path before `:/media:ro` is wrong, or the user in `PUID` may not read it. Look: `docker compose exec --user <PUID>:<PGID> swiftly-engine ls /media` |
 | Titles are gone, or "Media folder" under Settings > System | A disk or a network drive is away. Nothing is deleted: [what happens to the titles](docs/FAQ.md#what-happens-to-titles-whose-files-are-gone) |
 | Titles have no pictures | The server must reach `api.themoviedb.org` and `image.tmdb.org`; some ad blockers in the router stop them |
-| A film does not play | Video conversion is off on a new server: Settings > Transcoding ([why](docs/FAQ.md#why-is-video-conversion-off)) |
+| A film does not play | Video conversion is off: Settings > Transcoding ([more](docs/FAQ.md#does-the-server-convert-video)) |
 | "the database was made by a newer version" | The image is older than the database. Take the newer one again, or: [Going back](#going-back) |
 | The password is forgotten | [The command](#backups-recovery-and-support) `admin reset-password` |
 
@@ -342,19 +342,23 @@ The server makes no outside connection except the ones below, and each is off un
 | Connection | When | What is sent |
 |---|---|---|
 | TMDB (`api.themoviedb.org`, pictures from `image.tmdb.org`) | Release builds ship a TMDB key of their own, so titles and pictures work from the first start; your own key (the settings page, or `SWIFTLY_TMDB_KEY` / the key file at the first start, which is copied into the settings once) replaces it, and `SWIFTLY_TMDB_BUILTIN=off` stops the built-in one. A build without a built-in key stays off until you give one | Title names, years and ids to look up; the key (built-in or yours) |
-| GitHub (`api.github.com`) | Once a day, for the newest version number of Swiftly Engine; administrators get a notice. `SWIFTLY_UPDATE_CHECK=false` switches it off. A build from source never asks | A plain request, nothing about your server or its people |
+| GitHub (`api.github.com`) | Once a day, for the newest version number of Swiftly Engine; administrators get a notice. The version itself only when an administrator installs it or switched on automatic updates. `SWIFTLY_UPDATE_CHECK=false` switches it off. A build from source never asks | A plain request, nothing about your server or its people |
+| Let's Encrypt (`acme-v02.api.letsencrypt.org`) | Off until an administrator chooses it for the own domain and accepts its terms; then for the certificate and its renewal | The name of the domain, which is then listed publicly; no e-mail address |
+| Your own domain | Only when you entered one: when it changes, when you press "Check again" and every six hours, to see whether the server is reachable | A random number |
 | MusicBrainz, Wikidata, Wikimedia Commons and Wikipedia | For music artists that have no picture or text of their own | The artist's name or MusicBrainz id |
 | OpenSubtitles (`api.opensubtitles.com`) | Off until you enter a key and somebody searches subtitles | The title and the file's checksum; the key |
 | Push relay (`swiftlyplayer.com`) | Only when a Swiftly Player app asks for notices on the phone. No released app does that yet, and the relay is not running | A notice encrypted for that one phone, the server's address, a device token |
 | TVmaze (`api.tvmaze.com`) | Together with TMDB, when TMDB does not know a series by its folder name | The series name |
 | Your Seerr | You enter it in the settings (or set `SWIFTLY_SEERR_URL` and `SWIFTLY_SEERR_KEY_FILE` for the first start, which copies them into the settings once) | Requests from apps, with its key |
 | Radarr, Sonarr and Lidarr | You add them in Settings > Requests | Requests you approve; their addresses and keys |
-| MusicBrainz, Cover Art Archive and ListenBrainz | Only while a Lidarr is connected and somebody opens the music requests | The words searched for, ids of artists and albums; nothing about the person |
+| MusicBrainz, Cover Art Archive and ListenBrainz | Only while a Lidarr is connected and somebody opens the music requests | The words searched for, ids of artists, albums and songs; nothing about the person |
+| MusicBrainz | Only after somebody asks for the missing songs of an imported playlist, one after the other | Title, artist and ISRC of each of these songs; nothing about the person or the playlist |
 | ListenBrainz (also its Labs address) and MusicBrainz | Only while a Lidarr is connected and somebody who may request opens Music: charts, songs heard most, similar artists | Ids of artists and songs, and the name of an artist whose files carry no id; never titles from your library. The Labs address only with `SWIFTLY_SIMILAR_ARTISTS=on`: for the suggestions ids of artists somebody here hears most, never who asks |
 | Webhooks | You add them in Settings > Connections > Webhooks | The events you chose, with names of titles, people and devices |
 | Sources of plugins (ours is on GitHub: `raw.githubusercontent.com`) | An administrator opens Settings > Connections > Plugins > Add plugin, or Plugins when one is installed. Every source can be removed | A plain request for the list and the plugin you pick |
 | Plugins | You install one and switch it on | What the plugin sends, only to the addresses shown before the install |
-| ListenBrainz and Last.fm | Only when an administrator brings scrobbling back (see the FAQ) and a person links an account | What that person listens to |
+| ListenBrainz and Last.fm | Only when a person links an account (Last.fm: after an administrator entered a key) | What that person listens to |
+| [Simkl](https://simkl.com) (`api.simkl.com`) | Only after an administrator entered a client ID and a person links an account | Which films and episodes that person watched, and when |
 | M3U and XMLTV sources | You add them for Live TV | A plain request for the list and the guide, then the channel streams |
 | Your old server | You run an import | Read-only requests to Jellyfin, Emby or Plex; plex.tv only when you allow it for home users |
 

@@ -7,7 +7,7 @@
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { Pager } from '#lib/state/pager.svelte';
-  import { fetchAndPlay } from '#lib/ui/music/actions';
+  import { fetchAndPlay, likedTracks } from '#lib/ui/music/actions';
   import Detail from '#lib/ui/music/Detail.svelte';
   import Page from '#lib/ui/music/Page.svelte';
   import PagedSongs from '#lib/ui/music/PagedSongs.svelte';
@@ -18,7 +18,6 @@
   stands(() => ({ kind: 'heart' }));
   frame.title = t('Lieblingssongs');
   const view = $derived(list.view.kind === 'empty' ? { kind: 'ready' as const, data: null } : list.view);
-  const all = () => v1.musicTracks({ favorite: true, limit: 200 }).then((p) => p.items);
 </script>
 
 <svelte:head><title>{t('Lieblingssongs')} · Swiftly</title></svelte:head>
@@ -26,7 +25,7 @@
 <Page {view} retry={() => void list.load()}>
   {#snippet ready()}
     {@const some = list.items.length > 0}
-    <Detail title={t('Lieblingssongs')} heart facts={songCount(some ? list.total : 0)} play={some ? () => void fetchAndPlay(all(), 'liked') : undefined} shuffle={() => void fetchAndPlay(all(), 'liked', true)}>
+    <Detail title={t('Lieblingssongs')} heart source="liked" facts={songCount(some ? list.total : 0)} play={some ? () => void fetchAndPlay(likedTracks(), 'liked') : undefined} shuffle={() => void fetchAndPlay(likedTracks(true), 'liked', true)}>
       {#if some}<PagedSongs {list} source="liked" />
       {:else}<State n="heart" title={t('Noch keine Lieblingssongs')} text={t('Das Plus neben einem Song bringt ihn hierher.')} />{/if}
     </Detail>

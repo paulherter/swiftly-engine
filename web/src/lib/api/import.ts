@@ -32,7 +32,7 @@ export interface AccessNote {
 export interface Renamed { from: string; to: string }
 export interface ImportReport {
   dry_run: boolean;
-  users: { in_jellyfin: number; created: number; existing: number; admins: number; password_kept: number; reset_required: number; /** who they are */ reset_names?: string[]; /** who has another name here: theirs is taken */ renamed?: Renamed[]; folder_limited: number; folder_limited_unresolved: number; library_access?: AccessNote[]; avatars_copied: number; avatars_missing: number };
+  users: { in_jellyfin: number; created: number; existing: number; admins: number; password_kept: number; reset_required: number; /** they go on with the password of the old server, which confirms it at their first sign-in */ old_password?: boolean; /** who they are */ reset_names?: string[]; /** who has another name here: theirs is taken */ renamed?: Renamed[]; folder_limited: number; folder_limited_unresolved: number; library_access?: AccessNote[]; avatars_copied: number; avatars_missing: number };
   items: Record<string, KindMatch>;
   data: { rows_read: number; played: number; resume: number; favourites: number; created: number; updated: number; unchanged: number; parked: number; dropped: number };
   /** Jellyfin's video conversion setting; absent when it could not be read. */

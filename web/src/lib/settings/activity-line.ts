@@ -15,6 +15,7 @@ const AREAS: Record<string, () => string> = {
   'notice-relay': () => t('Mitteilungen aufs Handy'),
   'tmdb key': () => t('TMDB'),
   'music-loudness': () => t('Musik'),
+  'music-sound': () => t('Musik'),
   'music apps with the normal password': () => t('Musik')
 };
 

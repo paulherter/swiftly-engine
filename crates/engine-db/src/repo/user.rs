@@ -1,4 +1,4 @@
-use engine_domain::{EngineError, Id, NewUser, Policy, Result, User};
+use engine_domain::{EngineError, Id, NewUser, Policy, Result, User, start_config};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ids::new_id;
@@ -72,8 +72,8 @@ pub fn create(tx: &mut Tx<'_>, new: NewUser) -> Result<Id> {
     let id = new_id();
     tx.conn()
         .execute(
-            "INSERT INTO user(id, name, password_hash, policy, config, created_at) VALUES (?1, ?2, ?3, ?4, '{}', ?5)",
-            params![idb(&id), new.name, new.password_hash, to_json(&new.policy)?, new.now],
+            "INSERT INTO user(id, name, password_hash, policy, config, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![idb(&id), new.name, new.password_hash, to_json(&new.policy)?, to_json(&start_config())?, new.now],
         )
         .db()?;
     Ok(id)

@@ -181,8 +181,6 @@ A page is content inside a frame. The frame owns the bars, the way back, the lig
 | Album, artist, music playlist | `Page` with `Detail`, both in `web/src/lib/ui/music/` | `web/src/routes/music/album/[id]/+page.svelte` |
 | Settings | listed in `web/src/lib/settings/pages.ts`; the frame comes by itself. Content is `Wait` with `Cells` and `Cell` | `web/src/routes/settings/playback/+page.svelte` |
 
-The pages below `web/src/routes/settings/music` and the class names in `web/src/lib/settings/admin.css` are an older look. Do not copy them.
-
 **Every page has five states** (`web/src/lib/state/load.ts`): loading (quiet placeholders in the shape of the content, never a spinner in the middle of a page), content, empty, error, offline. `StateView` draws all but the content. Content that is there stays while it refreshes.
 
 **Order on a page:** what the person came for is at the top. Rows of tiles go from personal (continue watching) to general (recently added).

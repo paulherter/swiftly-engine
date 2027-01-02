@@ -8,6 +8,7 @@ use engine_domain::music_requests::{
     AlbumTrackLine, MusicAlbumDetail, MusicAlbumHit, MusicArtistHit, MusicRequestFilter,
     MusicRequestKind, MusicSearchResult, MusicTrackHit,
 };
+use engine_domain::outside_match::closeness;
 use engine_domain::requests::RequestState;
 use serde::Serialize;
 
@@ -47,6 +48,32 @@ pub struct FlaggedSearch {
     /// Only when the caller asked for tracks (`kinds=...track`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracks: Option<Vec<Flagged<MusicTrackHit>>>,
+    /// One of the sources has not answered yet; only for who asks with `parts=true`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// When to ask again for the rest.
+    #[serde(rename = "retryAfterSecs", skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+}
+
+impl FlaggedSearch {
+    /// Of equally close hits the ones in the library come first.
+    #[must_use]
+    pub fn library_first(mut self, q: &str) -> Self {
+        fn sort<T>(q: &str, all: &mut [Flagged<T>], name: impl Fn(&T) -> (&str, Option<&str>)) {
+            all.sort_by_cached_key(|f| {
+                let (title, by) = name(&f.hit);
+                let near = closeness(q, title, by.as_slice());
+                (std::cmp::Reverse(near), !f.in_library)
+            });
+        }
+        sort(q, &mut self.artists, |a| (&a.name, None));
+        sort(q, &mut self.albums, |a| (&a.title, a.artist.as_deref()));
+        if let Some(t) = &mut self.tracks {
+            sort(q, t, |t| (&t.title, t.artist.as_deref()));
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,6 +85,8 @@ pub struct AlbumPage {
     /// `Some` only while the album is in the library: every file is lossless.
     pub lossless: Option<bool>,
     pub request: Option<RequestRef>,
+    /// One of its songs can be asked for alone.
+    pub single_songs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -74,7 +103,21 @@ pub struct ArtistPage {
 }
 
 /// What was asked for, by anybody, and still counts (not declined, not failed).
-pub(super) struct Seen(HashMap<(MusicRequestKind, String), (RequestRef, String)>);
+pub(super) struct Seen {
+    by_id: HashMap<(MusicRequestKind, String), (RequestRef, String)>,
+    /// Songs by title and artist: one song has many recordings, and a chart rarely names the one that was asked for.
+    songs: HashMap<(String, String), RequestRef>,
+}
+
+/// Title and artist of a song as they are compared: "Song (Live)" is another one than "Song".
+fn song_name(title: &str, artist: Option<&str>) -> Option<(String, String)> {
+    let plain = |t: &str| -> String {
+        let t = t.to_lowercase();
+        t.chars().filter(|c| c.is_alphanumeric()).collect()
+    };
+    let (title, artist) = (plain(title), plain(artist?));
+    (!title.is_empty() && !artist.is_empty()).then_some((title, artist))
+}
 
 impl Seen {
     pub(super) fn of(&self, kind: MusicRequestKind, mbid: &str) -> Option<RequestRef> {
@@ -86,7 +129,13 @@ impl Seen {
         kind: MusicRequestKind,
         mbid: &str,
     ) -> Option<(RequestRef, String)> {
-        self.0.get(&(kind, mbid.to_ascii_lowercase())).cloned()
+        let key = (kind, mbid.to_ascii_lowercase());
+        self.by_id.get(&key).cloned()
+    }
+    /// The song by its recording, or else by its name.
+    pub(super) fn song(&self, mbid: &str, title: &str, artist: Option<&str>) -> Option<RequestRef> {
+        self.of(MusicRequestKind::Track, mbid)
+            .or_else(|| self.songs.get(&song_name(title, artist)?).cloned())
     }
 }
 
@@ -98,6 +147,7 @@ impl MusicRequests {
     pub(super) fn seen(&self, a: &Actor) -> Seen {
         let all = self.rights_unchecked(a).is_ok_and(|r| r.view_all());
         let mut m = HashMap::new();
+        let mut songs = HashMap::new();
         // Newest first: the first one per key wins.
         for offset in (0..SEEN_MAX).step_by(SEEN_PAGE as usize) {
             let list = self
@@ -118,13 +168,18 @@ impl MusicRequests {
                     id: (all || r.user_id == a.id).then(|| r.id.to_string()),
                     state: r.state.as_str(),
                 };
+                if r.kind == MusicRequestKind::Track
+                    && let Some(name) = song_name(&r.title, r.artist.as_deref())
+                {
+                    songs.entry(name).or_insert_with(|| one.clone());
+                }
                 m.entry((r.kind, r.mbid)).or_insert((one, r.title));
             }
             if last {
                 break;
             }
         }
-        Seen(m)
+        Seen { by_id: m, songs }
     }
 
     fn have_artist(&self, mbid: &str) -> bool {
@@ -136,7 +191,7 @@ impl MusicRequests {
     pub(super) fn have_album(&self, mbid: &str) -> bool {
         self.shelf_now(mbid) == Shelf::Whole
     }
-    pub(super) fn have_track(&self, mbid: &str) -> bool {
+    pub(crate) fn have_track(&self, mbid: &str) -> bool {
         self.avail
             .as_ref()
             .is_some_and(|v| v.track_in_library(mbid).unwrap_or(false))
@@ -212,6 +267,8 @@ impl MusicRequests {
                     })
                     .collect()
             }),
+            partial: false,
+            retry_after_secs: None,
         }
     }
 
@@ -230,10 +287,12 @@ impl MusicRequests {
                 .unwrap_or_default();
             !files.is_empty() && files.iter().all(|f| super::slskd::lossless(f))
         });
+        let by = album.hit.artist.clone();
         AlbumPage {
             in_library: album.in_library,
             lossless,
             request: album.requested.clone(),
+            single_songs: self.slskd_is_live() || self.lidarr_songs(),
             tracks: d
                 .tracks
                 .into_iter()
@@ -242,7 +301,7 @@ impl MusicRequests {
                     requested: t
                         .mbid
                         .as_deref()
-                        .and_then(|m| s.of(MusicRequestKind::Track, m)),
+                        .and_then(|m| s.song(m, &t.title, by.as_deref())),
                     library_album_id: None,
                     library_artist_id: None,
                     hit: t,

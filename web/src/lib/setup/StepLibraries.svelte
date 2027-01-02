@@ -15,7 +15,7 @@
   import { kindName, takeFolder } from './folder';
   import { canSave, chosen, foldersOf, fromDetected, remove, setKind, toggle, unticked, type Folder, type Libraries } from './wizard';
 
-  let { done }: { done: () => void } = $props();
+  let { done }: { /** `named`: with folders, or passed over */ done: (named: boolean) => void } = $props();
   let s = $state<Libraries>({ kind: 'detecting' });
   let adding = $state(false);
   // Books: only in a build that shows them (`shelvesInBrowser`), and there only when the server lists them or found this very folder as one.
@@ -58,7 +58,7 @@
     s = { kind: 'saving', folders };
     try {
       await v1.saveLibraries(specs, leave);
-      done();
+      done(specs.length > 0);
     } catch (e) {
       s = { kind: 'saveFailed', folders, message: e instanceof ApiError && e.kind === 'offline' ? t('Keine Verbindung. Versuch es gleich noch mal.') : t('Das Speichern hat nicht geklappt. Versuch es gleich noch mal.') };
     }
@@ -89,7 +89,7 @@
     {#if s.kind === 'empty'}<p class="gate-say">{t('Unter /media liegt noch nichts. Hast du den Ordner in deine Docker-Datei eingebunden?')}</p>{/if}
     {#if s.kind === 'saveFailed'}<p class="s-err" role="alert">{s.message}</p>{/if}
     <Btn class="s-send" {busy} disabled={!canSave(s)} onclick={save}>{t('Weiter')}</Btn>
-    <Btn kind="word" quiet disabled={busy} onclick={done}>{t('Überspringen')}</Btn>
+    <Btn kind="word" quiet disabled={busy} onclick={() => done(false)}>{t('Überspringen')}</Btn>
   </div>
 {/if}
 

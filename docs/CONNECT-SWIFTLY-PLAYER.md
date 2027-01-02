@@ -48,8 +48,8 @@ The app remembers the server. Your libraries, what you were watching and your re
   firewall on the server, or the wrong port.
 - **It works at home but not outside.** The server opens no port to the internet by itself. Use a VPN or a reverse proxy with HTTPS, see the
   [FAQ](FAQ.md#can-i-use-it-outside-my-home).
-- **A video does not play.** Video conversion is off on a new server, on purpose: see
-  [Why is video conversion off?](FAQ.md#why-is-video-conversion-off)
+- **A video does not play.** Look whether video conversion is off: see
+  [Does the server convert video?](FAQ.md#does-the-server-convert-video)
 - **A title is missing for one person.** Look at their libraries and age limit in Settings > People.
 
 Other apps: which Jellyfin apps were run against the server is in [SWITCH-FROM-JELLYFIN.md](SWITCH-FROM-JELLYFIN.md#5-apps). What else does not work

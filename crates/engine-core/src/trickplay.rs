@@ -70,11 +70,6 @@ impl Core {
         })
     }
 
-    /// Marks the set as recently used (LRU eviction order).
-    pub fn trickplay_touch(&self, set: &TrickplaySet) {
-        trickplay::touch(&set.dir);
-    }
-
     /// Sets of an item for the item DTO: `(file id, info)` of every source that has the default
     /// width. Empty when trickplay is off.
     pub fn trickplay_infos(&self, files: &[Id]) -> Vec<(Id, Info)> {

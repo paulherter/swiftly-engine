@@ -42,6 +42,26 @@ impl SrcKind {
     }
 }
 
+/// Somebody signed in on a device. Only the hash of the token is ever kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcSignIn {
+    pub user: Id,
+    pub hash: String,
+    pub app: String,
+    pub version: String,
+    pub name: String,
+    pub device: String,
+    pub created_ms: i64,
+    pub seen_ms: i64,
+}
+
+/// A key another program uses. Only its hash is ever kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcKey {
+    pub name: String,
+    pub hash: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct SrcUser {
     pub id: Id,
@@ -90,6 +110,8 @@ pub struct SrcRights {
     pub enabled_devices: Vec<String>,
     pub max_active_sessions: Option<i64>,
     pub login_attempts_before_lockout: Option<i64>,
+    /// Watching together; only Jellyfin knows it.
+    pub sync_play_access: Option<engine_domain::SyncPlayAccess>,
     pub enable_content_deletion: Option<bool>,
     pub deletion_folders: Vec<Id>,
     /// The second half of an age limit (Jellyfin `MaxParentalRatingSubScore`): only counts for a
@@ -152,6 +174,16 @@ impl SrcMark {
 }
 
 impl SrcUser {
+    /// An administrator of the old server (`PermissionKind` 0).
+    pub fn is_admin(&self) -> bool {
+        self.perms.get(&0) == Some(&true)
+    }
+
+    /// Shut out on the old server (`PermissionKind` 2).
+    pub fn is_disabled(&self) -> bool {
+        self.perms.get(&2) == Some(&true)
+    }
+
     /// Something keeps this person from a part of the old server.
     pub fn is_limited(&self) -> bool {
         self.rights.unknown
@@ -398,8 +430,18 @@ pub struct SrcDb {
     pub country: Option<String>,
     /// Which server this is, in its own words; ids alone are not unique between servers.
     pub server_id: Option<String>,
+    /// This server may go on under that id: its data folder was read, so its sign-ins come along.
+    pub carries_id: bool,
+    /// What is written by hand on films and series.
+    pub own: Vec<(Id, engine_domain::MetaPatch)>,
+    /// How each person watches, as their settings here (`habits.rs`).
+    pub habits: std::collections::HashMap<Id, serde_json::Map<String, serde_json::Value>>,
+    pub sign_ins: Vec<SrcSignIn>,
+    pub keys: Vec<SrcKey>,
     /// People's ids are unique in the world (Jellyfin and Emby), not a number of this server (Plex).
     pub unique_ids: bool,
+    /// It runs and can say whether a password is right, so people go on with the one they have.
+    pub answers_sign_in: bool,
     /// Why libraries or languages are not fully known, for the library preview only.
     pub library_note: Option<String>,
     /// The old server's video conversion settings, when the reader could read them.

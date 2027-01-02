@@ -15,7 +15,9 @@
   import { inMusic, musicPlace, onTitle } from '#lib/nav.svelte';
   import Ground from '#lib/ui/Ground.svelte';
   import { writes } from '#lib/api/core';
-  import { calm, motion, onceDrawn } from '#lib/parts/motion';
+  import { calm, motion } from '#lib/parts/motion';
+  import { drawsSoft } from '#lib/parts/soft';
+  import { glideSide, sideEdge } from '#lib/parts/side-glide';
   import { here, inSettings, loadPage } from '#lib/settings/here.svelte';
   import Over from '#lib/settings/Over.svelte';
   import { appStands } from '#lib/state/visit.svelte';
@@ -37,13 +39,14 @@
     if (root.dataset.half === now) return;
     const side = document.querySelector('aside.side');
     if (root.dataset.half && side) {
-      beside = side.getBoundingClientRect().width;
+      beside = sideEdge(side);
       root.dataset.glide = '';
       clearTimeout(glides);
-      glides = setTimeout(() => delete root.dataset.glide, 1800);
+      glides = setTimeout(() => delete root.dataset.glide, 600);
     }
     root.dataset.half = now;
   });
+  if (drawsSoft(navigator.userAgent)) document.documentElement.dataset.soft = '';
   const allowed = $derived(onLogin || session.signedIn);
 
   if (session.signedIn) void session.checkRole();
@@ -194,8 +197,8 @@
       const way = old === undefined ? 0 : old - go.getBoundingClientRect().left;
       const small = `scale(${getComputedStyle(go).getPropertyValue('--scale-enter')})`;
       settling = go.animate([{ transform: Math.abs(way) < 1 ? small : `translateX(${way}px) ${small}` }, { transform: 'none' }], motion('page'));
-      const bars = () => document.getAnimations().filter((a) => a instanceof CSSTransition && a.transitionProperty === '--side-w');
-      if (old !== undefined) onceDrawn([settling, ...bars()]);
+      const side = old === undefined ? null : document.querySelector('aside.side');
+      if (side) glideSide(side, old!);
     });
   });
   // The search goes from half to half on its own page: nothing settles there, and the next page has nothing to do with it.

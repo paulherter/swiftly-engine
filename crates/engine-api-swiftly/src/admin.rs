@@ -228,6 +228,7 @@ pub async fn users(State(st): State<V1State>, a: Authed) -> Result<Json<Value>, 
                     "enableContentDownloading": u.policy.enable_content_downloading,
                     "maxActiveSessions": u.policy.max_active_sessions,
                     "loginAttemptsBeforeLockout": u.policy.login_attempts_before_lockout,
+                    "syncPlayAccess": u.policy.sync_play_access.name(),
                     "blockedTags": u.policy.blocked_tags,
                     "allowedTags": u.policy.allowed_tags,
                     "accessSchedules": u.policy.access_schedules.iter().map(|a| json!({
@@ -248,12 +249,15 @@ pub async fn users(State(st): State<V1State>, a: Authed) -> Result<Json<Value>, 
                 })
             })
             .collect::<Vec<_>>();
-        Ok((rows, c.schedule_zone()))
+        Ok((rows, c.schedule_zone(), c.schedule_zone_chosen()))
     })
     .await?;
-    let (out, zone) = out;
-    // `timeZone`: the server's clock zone, in which every person's schedule runs.
-    Ok(Json(json!({ "users": out, "timeZone": zone })))
+    let (out, zone, chosen) = out;
+    // `timeZone`: the server's clock zone, in which every person's schedule runs. While nobody chose
+    // it (`timeZoneChosen`), an app sends its own with the first hours.
+    Ok(Json(
+        json!({ "users": out, "timeZone": zone, "timeZoneChosen": chosen }),
+    ))
 }
 
 /// `GET /admin/tags`: the tags in the library (lower case, sorted), as suggestions for the tag
@@ -320,12 +324,17 @@ pub struct PolicyPatch {
     max_active_sessions: Option<u32>,
     /// Wrong passwords before a 15 minute lock; -1 = never lock by count, 0 = the default (3).
     login_attempts_before_lockout: Option<i32>,
+    /// Watching together: `CreateAndJoinGroups`, `JoinGroups` or `None`.
+    sync_play_access: Option<String>,
     /// Items with one of these tags are hidden.
     blocked_tags: Option<Vec<String>>,
     /// With entries: only items with one of these tags show.
     allowed_tags: Option<Vec<String>>,
     /// The hours the person may use the server; an empty list means always.
     access_schedules: Option<Vec<ScheduleBody>>,
+    /// The zone the hours of everybody run in from now on, for instance `America/New_York`. A name
+    /// the server does not know changes nothing.
+    time_zone: Option<String>,
     enable_all_devices: Option<bool>,
     /// Device ids allowed while `enable_all_devices` is false.
     enabled_devices: Option<Vec<String>>,
@@ -355,6 +364,7 @@ pub async fn patch_user(
         return Err(invalid("parentalRating is too long"));
     }
     let s = a.session;
+    let zone = b.time_zone.clone();
     let edit = move |p: &mut engine_domain::Policy| -> engine_domain::Result<()> {
         if let Some(v) = b.is_disabled {
             p.is_disabled = v;
@@ -417,6 +427,11 @@ pub async fn patch_user(
         if let Some(v) = b.max_active_sessions {
             p.max_active_sessions = v;
         }
+        if let Some(v) = b.sync_play_access {
+            p.sync_play_access = engine_domain::SyncPlayAccess::from_name(&v).ok_or_else(|| {
+                engine_domain::EngineError::invalid("syncPlayAccess", "unknown value")
+            })?;
+        }
         if let Some(n) = b.login_attempts_before_lockout {
             p.login_attempts_before_lockout = match n {
                 ..=-1 => -1,
@@ -458,7 +473,16 @@ pub async fn patch_user(
         }
         Ok(())
     };
-    blocking(&st.core, move |c| c.edit_policy(&s, id, edit)).await?;
+    blocking(&st.core, move |c| {
+        c.edit_policy(&s, id, edit)?;
+        if let Some(z) = zone
+            && let Err(e) = c.set_schedule_zone(&s, &z)
+        {
+            tracing::warn!(error = %e, "the time zone stays as it is");
+        }
+        Ok(())
+    })
+    .await?;
     Ok(Json(json!({"saved": true})))
 }
 
@@ -673,7 +697,7 @@ pub struct ServerIdBody {
 
 /// `PUT /admin/server-id {serverId}`: takes over the id of the old Jellyfin (32 hex digits, dashes
 /// allowed) so the apps keep their saved server. 409 `server_id_locked` once another device has
-/// signed in. The new id is used after the next restart.
+/// signed in. The new id counts at once.
 pub async fn put_server_id(
     State(st): State<V1State>,
     a: Authed,
@@ -685,7 +709,7 @@ pub async fn put_server_id(
     blocking(&st.core, move |c| c.set_server_id(&s, id)).await?;
     Ok(Json(json!({
         "serverId": id.to_string(),
-        "restartRequired": true,
+        "restartRequired": false,
     })))
 }
 
@@ -716,6 +740,7 @@ pub async fn server(
     let forwarded_proto = header_text(headers, "x-forwarded-proto");
     Ok(Json(json!({
         "name": st.core.server_name(),
+        "suggestedName": st.core.suggested_server_name(),
         "version": st.info.version,
         "startedAt": st.info.started_at,
         "port": port,

@@ -32,9 +32,11 @@ const REPO_NAME: &str = "swiftly-engine";
 const KEY_CHECK: &str = "update.check";
 const KEY_AUTO: &str = "update.auto";
 const KEY_STATE: &str = "update.state";
+/// The update waits for the last person to finish, then it goes on by itself.
+const KEY_WHEN_FREE: &str = "update.when_free";
 
-/// The answer of the releases API is a list of at most 20 releases; 512 KB is far more than that.
-const BODY_MAX: usize = 512 * 1024;
+/// The answer of the releases API is a list of at most 20 releases with their texts and files.
+const BODY_MAX: usize = 4 * 1024 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// A manual check within this time returns the last result instead of asking GitHub again.
 const MANUAL_GAP_MS: i64 = 60_000;
@@ -57,7 +59,7 @@ pub struct Saved {
     /// The newest version the administrators were told about.
     pub notified: Option<String>,
     /// Why the newest release was refused: `bad_signature`, `bad_hash`, `no_file`,
-    /// `needs_image`, `download_failed`, `backup_failed`, `no_space`. The next daily look clears it, but not a
+    /// `needs_image`, `download_failed`, `backup_failed`, `no_space`, `can_not_run`. The next daily look clears it, but not a
     /// wrong signature (only another version does) and not `needs_image` (the image does).
     #[serde(default)]
     pub problem: Option<String>,
@@ -143,9 +145,11 @@ pub struct Updates {
     /// The engine was started by the launcher (`SWIFTLY_LAUNCHER=1`); only then a download can run.
     launcher: bool,
     playing: Arc<dyn Fn() -> bool + Send + Sync>,
+    playing_now: Arc<dyn Fn() -> bool + Send + Sync>,
     scanning: Arc<dyn Fn() -> bool + Send + Sync>,
     offset: Offset,
-    window: Window,
+    window: Arc<dyn Fn() -> Window + Send + Sync>,
+    probe: Probe,
     /// The update that runs now.
     progress: Arc<Mutex<Option<UpdateProgress>>>,
     /// The version folder and the snapshot of an update that waits for the restart.
@@ -158,37 +162,111 @@ pub struct Updates {
 /// that is pulled again quickly never reaches everybody.
 pub const AUTO_MIN_AGE_SECS: i64 = 3 * 24 * 3600;
 
-/// The default window for automatic updates.
-pub const DEFAULT_UPDATE_WINDOW: &str = "03:00-05:00";
-
-/// The window from `SWIFTLY_UPDATE_WINDOW` (`HH:MM-HH:MM`); a wrong value falls back with a warning.
+/// A window only for updates from `SWIFTLY_UPDATE_WINDOW` (`HH:MM-HH:MM`). Without one, or with a
+/// wrong value, updates keep to the quiet hours of the settings.
 #[must_use]
-pub fn window_from_env() -> Window {
-    let fallback = Window::parse(DEFAULT_UPDATE_WINDOW).unwrap_or(Window::DEFAULT);
-    match std::env::var("SWIFTLY_UPDATE_WINDOW") {
-        Err(_) => fallback,
-        Ok(v) => Window::parse(&v).unwrap_or_else(|| {
-            tracing::warn!(value = %v, "SWIFTLY_UPDATE_WINDOW is not HH:MM-HH:MM, using {DEFAULT_UPDATE_WINDOW}");
-            fallback
-        }),
+pub fn window_from_env() -> Option<Window> {
+    let v = std::env::var("SWIFTLY_UPDATE_WINDOW").ok()?;
+    let w = Window::parse(&v);
+    if w.is_none() {
+        tracing::warn!(value = %v, "SWIFTLY_UPDATE_WINDOW is not HH:MM-HH:MM, using the quiet hours of the settings");
     }
+    w
+}
+
+/// Does this downloaded program run on this computer, and is it this version?
+pub type Probe = Arc<dyn Fn(&std::path::Path, &str) -> bool + Send + Sync>;
+
+/// How long a program may take to say its version: a slow disk reads it for the first time.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Asks the verified program for its version, before anybody is interrupted for it. A settings
+/// folder from which nothing may be started, or a system that is too old for the program, shows here
+/// and not after the restart.
+#[must_use]
+pub fn says_version(binary: &std::path::Path, version: &str) -> bool {
+    let child = std::process::Command::new(binary)
+        .arg("version")
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("the downloaded version can not be started here: {e}");
+            return false;
+        }
+    };
+    let started = std::time::Instant::now();
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let mut said = String::new();
+    if let Some(out) = child.stdout.take() {
+        use std::io::Read;
+        let _ = out.take(256).read_to_string(&mut said);
+    }
+    let same = engine_update::version::parse(said.trim())
+        .is_some_and(|v| Some(v) == engine_update::version::parse(version));
+    if !ended || !same {
+        tracing::error!("the downloaded version does not say that it is {version}");
+    }
+    ended && same
 }
 
 /// The settings of the service that are not the store, the clock or the config.
 pub struct Wiring {
     /// Somebody plays (or just did).
     pub playing: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Somebody plays at this moment.
+    pub playing_now: Arc<dyn Fn() -> bool + Send + Sync>,
     /// A scan or a backup runs.
     pub scanning: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Local time zone offset in seconds for a Unix time.
     pub offset: Offset,
-    /// When automatic updates may run (`SWIFTLY_UPDATE_WINDOW`, default 03:00-05:00).
-    pub window: Window,
+    /// When automatic updates may run: the quiet hours of the settings, or `SWIFTLY_UPDATE_WINDOW`.
+    pub window: Arc<dyn Fn() -> Window + Send + Sync>,
+    pub probe: Probe,
     pub announce: Announce,
     pub restart: Arc<dyn Fn() + Send + Sync>,
     pub key: Option<[u8; 32]>,
     pub image: String,
     pub launcher: bool,
+}
+
+/// Who asked for the update, and so what it waits for before the restart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// The button, with nobody playing: whoever begins meanwhile is not cut off.
+    Now,
+    /// The button while somebody played: two quiet minutes.
+    WhenFree,
+    /// The switch: everything [`Updates::auto_wait`] looks at.
+    Night,
+}
+
+/// Somebody else filled the disk during the download: that is said as what it is.
+fn not_written(e: &std::io::Error) -> &'static str {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        "no_space"
+    } else {
+        "download_failed"
+    }
 }
 
 /// May a redirect go there? GitHub's own hosts over https, or the same host as the first request
@@ -245,9 +323,11 @@ impl Updates {
             restart: wiring.restart,
             launcher: wiring.launcher,
             playing: wiring.playing,
+            playing_now: wiring.playing_now,
             scanning: wiring.scanning,
             offset: wiring.offset,
             window: wiring.window,
+            probe: wiring.probe,
             progress: Arc::default(),
             armed: Mutex::default(),
             trouble: Mutex::default(),
@@ -274,13 +354,25 @@ impl Updates {
             .unwrap_or(default)
     }
 
-    fn set_flag(&self, key: &str, on: bool) {
-        let _ = SettingRepo::set(
+    /// False when the database did not take it (a full disk).
+    fn set_flag(&self, key: &str, on: bool) -> bool {
+        SettingRepo::set(
             &self.store,
             key,
             serde_json::Value::Bool(on),
             self.clock.now_ms(),
-        );
+        )
+        .is_ok()
+    }
+
+    /// An update waits for the last person to finish.
+    fn when_free(&self) -> bool {
+        self.flag(KEY_WHEN_FREE, false)
+    }
+
+    /// This server can install updates itself.
+    fn supported(&self) -> bool {
+        self.launcher && self.key.is_some() && self.source().is_some()
     }
 
     /// The daily look is on: neither the variable nor the admin switched it off.
@@ -387,6 +479,7 @@ impl Updates {
                 "bad_hash" => ("failed", Some("bad_hash")),
                 "no_file" => ("failed", Some("no_file")),
                 "backup_failed" => ("failed", Some("backup_failed")),
+                "can_not_run" => ("failed", Some("can_not_run")),
                 _ => ("failed", Some("download_failed")),
             }
         } else if newer
@@ -409,7 +502,28 @@ impl Updates {
         } else {
             ("current", None)
         };
+        let when_free = newer && self.when_free();
+        let signed = saved.latest.as_ref().is_some_and(Release::is_signed);
         UpdateView {
+            supported: self.supported(),
+            installable: newer
+                && self.supported()
+                && signed
+                && state != "needs_image"
+                && !(state == "failed" && matches!(reason, Some("start_failed" | "bad_signature"))),
+            when_free,
+            playing: if when_free {
+                (self.playing)()
+            } else {
+                (self.playing_now)()
+            },
+            notes: saved
+                .latest
+                .as_ref()
+                .filter(|_| newer)
+                .map(|r| r.notes.clone())
+                .unwrap_or_default(),
+            window: (self.window)().text(),
             current: self.version.clone(),
             latest,
             state,
@@ -575,7 +689,7 @@ impl Updates {
         }
         let mut f = tokio::fs::File::create(dest)
             .await
-            .map_err(|_| "download_failed")?;
+            .map_err(|e| not_written(&e))?;
         let mut total = 0u64;
         while let Some(chunk) = tokio::time::timeout(DOWNLOAD_IDLE, resp.chunk())
             .await
@@ -586,12 +700,12 @@ impl Updates {
             if total > max {
                 return Err("download_failed");
             }
-            f.write_all(&chunk).await.map_err(|_| "download_failed")?;
+            f.write_all(&chunk).await.map_err(|e| not_written(&e))?;
             if let Some(c) = claim {
                 c.set("downloading", total, max);
             }
         }
-        f.sync_all().await.map_err(|_| "download_failed")?;
+        f.sync_all().await.map_err(|e| not_written(&e))?;
         Ok(())
     }
 
@@ -625,6 +739,8 @@ impl Updates {
     }
 
     fn refuse(&self, code: &'static str, min_image: Option<String>) -> UpdateError {
+        // Whoever waited for it reads why, and decides again.
+        self.set_flag(KEY_WHEN_FREE, false);
         let mut saved = self.saved();
         saved.problem = Some(code.to_owned());
         saved.needs_image.clone_from(&min_image);
@@ -646,6 +762,9 @@ impl Updates {
                 }
                 "backup_failed" => {
                     "Die Sicherung vor dem Update hat nicht geklappt. Prüfe den freien Speicherplatz."
+                }
+                "can_not_run" => {
+                    "Diese Version läuft auf diesem Rechner nicht. Hole das neue Image."
                 }
                 "no_file" => "Zu dieser Version gibt es keine Datei für diesen Rechner.",
                 _ => "Das Herunterladen hat nicht geklappt. Versuche es später noch einmal.",
@@ -682,7 +801,7 @@ impl Updates {
         claim.phase("downloading");
         tokio::fs::create_dir_all(&partial).await.map_err(|e| {
             tracing::error!("the folder for the update can not be made: {e}");
-            self.refuse("download_failed", None)
+            self.refuse(not_written(&e), None)
         })?;
         let file_url = |name: &str| {
             rel.files
@@ -823,9 +942,17 @@ impl Updates {
             return Err(e);
         }
         if let Some(claim) = self.claim() {
-            self.update(false, claim).await?;
+            self.update(self.asked_now(), claim).await?;
         }
         Ok(self.current_view())
+    }
+
+    /// Somebody pressed the button. While people play it is fetched and checked, and the restart
+    /// waits for them.
+    fn asked_now(&self) -> Asked {
+        let busy = (self.playing_now)();
+        self.set_flag(KEY_WHEN_FREE, busy);
+        if busy { Asked::WhenFree } else { Asked::Now }
     }
 
     /// The button: [`Updates::run`] in the background, because it can take longer than a request
@@ -835,25 +962,35 @@ impl Updates {
             return Err(e);
         }
         if let Some(claim) = self.claim() {
-            let me = Arc::clone(self);
+            let (me, asked) = (Arc::clone(self), self.asked_now());
             tokio::spawn(async move {
-                let _ = me.update(false, claim).await;
+                let _ = me.update(asked, claim).await;
             });
         }
         Ok(self.current_view())
     }
 
-    async fn update(&self, auto: bool, claim: Claim) -> Result<(), UpdateError> {
-        let done = self.steps(auto, claim).await;
+    async fn update(&self, asked: Asked, claim: Claim) -> Result<(), UpdateError> {
+        let done = self.steps(asked, claim).await;
         if let Err(UpdateError::Refused(why) | UpdateError::Failed(why)) = &done {
             tracing::error!("the update did not happen: {why}");
         }
         done
     }
 
-    /// `auto`: looks again after the download and after the snapshot (both can take long) whether
-    /// the restart still suits; if not, the download stays and the next look goes on from there.
-    async fn steps(&self, auto: bool, mut claim: Claim) -> Result<(), UpdateError> {
+    /// Does the restart have to wait?
+    fn waits(&self, asked: Asked) -> bool {
+        match asked {
+            Asked::Night => self.auto_wait().is_some(),
+            // Taken back meanwhile: no restart either.
+            Asked::WhenFree => !self.when_free() || (self.playing)(),
+            Asked::Now => (self.playing_now)() && self.set_flag(KEY_WHEN_FREE, true),
+        }
+    }
+
+    /// Looks again after the download and after the snapshot (both can take long) whether the
+    /// restart still suits; if not, the download stays and the next look goes on from there.
+    async fn steps(&self, asked: Asked, mut claim: Claim) -> Result<(), UpdateError> {
         let _one = self.busy.lock().await;
         let mut saved = self.saved();
         *lock(&self.trouble) = None;
@@ -882,14 +1019,24 @@ impl Updates {
             None => self.fetch_release(&saved, &claim).await?,
         };
         let waits = || {
-            let w = auto && self.auto_wait().is_some();
+            let w = self.waits(asked);
             if w {
-                tracing::info!(version = %version, "automatic update: downloaded, waiting for a quiet moment");
+                tracing::info!(version = %version, "update: downloaded, waiting for a quiet moment");
             }
             w
         };
         if waits() {
             return Ok(());
+        }
+        claim.phase("checking");
+        let bin = self
+            .layout
+            .version_dir(&version)
+            .map(|d| d.join(store::BINARY));
+        let (probe, v) = (Arc::clone(&self.probe), version.clone());
+        let runs = tokio::task::spawn_blocking(move || bin.is_some_and(|b| probe(&b, &v))).await;
+        if !runs.unwrap_or(false) {
+            return Err(self.refuse("can_not_run", None));
         }
         // The snapshot the launcher puts back when this version does not start. This one shows
         // that a copy works while the server still runs; `hand_over` replaces it with the last one.
@@ -914,6 +1061,10 @@ impl Updates {
             .ok_or_else(|| self.no_copy("snapshot name"))?;
         if waits() {
             return Ok(());
+        }
+        // The wait is over. Left standing it would start the same update again after every rollback.
+        if self.when_free() && !self.set_flag(KEY_WHEN_FREE, false) {
+            return Err(self.no_copy("the database takes no change"));
         }
         let mut saved = self.saved();
         saved.tried = Some(Tried {
@@ -1017,6 +1168,10 @@ impl Updates {
         if !self.check_enabled() || self.source().is_none() {
             return Some("off");
         }
+        // The owner has not signed it yet.
+        if !latest.is_signed() {
+            return Some("unavailable");
+        }
         // The server restarted for it and is still the old one.
         if saved.tried.as_ref().is_some_and(|t| {
             t.version == latest.version && self.clock.now_ms() - t.at < AUTO_AGAIN_MS
@@ -1037,7 +1192,7 @@ impl Updates {
         }
         let local = now + i64::from((self.offset)(now));
         let minute = u32::try_from(local.rem_euclid(86_400) / 60).unwrap_or(0);
-        if !self.window.contains(minute) {
+        if !(self.window)().contains(minute) {
             return Some("waiting_for_night");
         }
         if (self.playing)() {
@@ -1059,7 +1214,32 @@ impl Updates {
             return false;
         };
         tracing::info!("automatic update: the conditions hold, updating now");
-        self.update(true, claim).await.is_ok() && self.layout.restart_file().is_file()
+        self.update(Asked::Night, claim).await.is_ok() && self.layout.restart_file().is_file()
+    }
+
+    /// One look at an update that waits for people to finish. Returns true when it was started.
+    pub async fn free_tick(&self) -> bool {
+        if !self.when_free() {
+            return false;
+        }
+        // Nothing to install any more, or nothing that can be installed: a newer image came.
+        if self.refusal().is_some() {
+            self.set_flag(KEY_WHEN_FREE, false);
+            return false;
+        }
+        if (self.playing)() {
+            return false;
+        }
+        let Some(claim) = self.claim() else {
+            return false;
+        };
+        tracing::info!("nobody plays any more, updating now");
+        self.update(Asked::WhenFree, claim).await.is_ok() && self.layout.restart_file().is_file()
+    }
+
+    /// Takes back an update that waits.
+    fn cancel(&self) {
+        self.set_flag(KEY_WHEN_FREE, false);
     }
 
     /// `auto_wait` for a newer version only (nothing to wait for otherwise: the answer is `Some`).
@@ -1078,6 +1258,17 @@ impl Updates {
     /// The loop: the first look ten minutes after start (or when a day has passed since the last
     /// one), then every 24 hours, spread by up to an hour.
     pub fn spawn(self: &Arc<Self>) {
+        let free = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(15));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if free.free_tick().await {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            }
+        });
         let auto = Arc::clone(self);
         tokio::spawn(async move {
             // Every five minutes: is it night, quiet, and a settled release waiting?
@@ -1147,6 +1338,11 @@ impl UpdateHost for Handle {
         if let Some(a) = auto {
             self.0.set_flag(KEY_AUTO, a);
         }
+        self.0.current_view()
+    }
+
+    fn cancel(&self) -> UpdateView {
+        self.0.cancel();
         self.0.current_view()
     }
 
@@ -1281,6 +1477,7 @@ mod tests {
         let restarts = Arc::new(AtomicUsize::new(0));
         let r2 = Arc::clone(&restarts);
         let (p2, b2) = (Arc::clone(&playing), Arc::clone(&busy));
+        let p4 = Arc::clone(&playing);
         let (_, pk) = signing();
         let updates = Updates::new(
             store.clone(),
@@ -1288,9 +1485,11 @@ mod tests {
             clock,
             Wiring {
                 playing: Arc::new(move || p2.load(Ordering::SeqCst)),
+                playing_now: Arc::new(move || p4.load(Ordering::SeqCst)),
                 scanning: Arc::new(move || b2.load(Ordering::SeqCst)),
                 offset: Box::new(|_| 0),
-                window: Window::parse("03:00-05:00").unwrap(),
+                window: Arc::new(|| Window::parse("03:00-05:00").unwrap()),
+                probe: Arc::new(|_, _| true),
                 announce: Arc::new(|_| {}),
                 restart: Arc::new(move || {
                     r2.fetch_add(1, Ordering::SeqCst);
@@ -1339,6 +1538,7 @@ mod tests {
                 page: String::new(),
                 published_at,
                 files,
+                notes: vec![],
             }),
             ok: true,
             checked_at: 1,
@@ -1703,9 +1903,11 @@ mod tests {
             Arc::clone(&r.updates.clock),
             Wiring {
                 playing: Arc::new(|| false),
+                playing_now: Arc::new(|| false),
                 scanning: Arc::new(|| false),
                 offset: Box::new(|_| 0),
-                window: Window::parse("03:00-05:00").unwrap(),
+                window: Arc::new(|| Window::parse("03:00-05:00").unwrap()),
+                probe: Arc::new(|_, _| true),
                 announce: Arc::new(|_| {}),
                 restart: Arc::new(|| {}),
                 key: Some(pk),
@@ -1871,5 +2073,151 @@ mod tests {
             assert!(r.updates.run().await.is_err());
             assert!(versions(&r).is_empty());
         }
+    }
+
+    async fn offered(r: &Rig) {
+        let (sk, _) = signing();
+        publish(
+            &r.files,
+            &sk,
+            "0.2.0",
+            "0.1.0",
+            b"new engine",
+            b"new engine",
+        );
+        seed_latest(r, "0.2.0");
+    }
+
+    /// Lets the started update come to its end.
+    async fn settled(r: &Rig) {
+        for _ in 0..200 {
+            let p = r.updates.current_view().progress;
+            if p.is_none_or(|p| p.phase == "restarting") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the update does not end");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn while_somebody_watches_it_is_fetched_and_installed_afterwards() {
+        let r = rig("0.1.0", true).await;
+        offered(&r).await;
+        r.playing.store(true, Ordering::SeqCst);
+        let v = r.updates.start().expect("accepted");
+        assert!(v.when_free && v.playing);
+        settled(&r).await;
+        assert_eq!(versions(&r), ["0.2.0"], "fetched ahead");
+        assert!(!r.updates.free_tick().await, "still watched");
+        assert!(r.updates.current_view().when_free);
+        assert_eq!(snapshots(&r), 0);
+        r.playing.store(false, Ordering::SeqCst);
+        assert!(r.updates.free_tick().await);
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        assert_eq!(r.restarts.load(Ordering::SeqCst), 1);
+        // The server that comes back, whichever it is, does not begin again by itself.
+        assert!(!r.updates.current_view().when_free);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_waiting_update_can_be_taken_back_and_ends_with_a_refusal() {
+        let r = rig("0.1.0", true).await;
+        offered(&r).await;
+        r.playing.store(true, Ordering::SeqCst);
+        r.updates.start().expect("accepted");
+        settled(&r).await;
+        r.updates.cancel();
+        r.playing.store(false, Ordering::SeqCst);
+        assert!(!r.updates.free_tick().await);
+        // A refusal: the wait ends, nobody tries again every few seconds.
+        let (_, other) = (signing(), SigningKey::from_bytes(&[12u8; 32]));
+        publish(&r.files, &other, "0.3.0", "0.1.0", b"x", b"x");
+        seed_latest(&r, "0.3.0");
+        r.playing.store(true, Ordering::SeqCst);
+        r.updates.start().expect("accepted");
+        settled(&r).await;
+        let v = r.updates.current_view();
+        assert_eq!((v.reason, v.when_free), (Some("bad_signature"), false));
+        assert!(!v.installable);
+        assert_eq!(r.restarts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn who_begins_to_watch_during_the_download_is_not_cut_off_by_the_button() {
+        let r = rig("0.1.0", true).await;
+        offered(&r).await;
+        r.play_on_download.store(true, Ordering::SeqCst);
+        r.updates.run().await.expect("accepted");
+        let v = r.updates.current_view();
+        assert!(v.when_free && v.progress.is_none());
+        assert_eq!(r.restarts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_does_not_run_here_never_ends_the_old_one() {
+        let r = rig("0.1.0", true).await;
+        offered(&r).await;
+        // The real question, asked to a file that is no program.
+        let real = Updates {
+            probe: Arc::new(says_version),
+            ..Arc::into_inner(again(&r, "0.1.0").await).unwrap()
+        };
+        assert!(real.run().await.is_err());
+        let v = real.current_view();
+        assert_eq!((v.state, v.reason), ("failed", Some("can_not_run")));
+        assert_eq!(snapshots(&r), 0);
+        assert!(!Layout::new(&r.cfg.config_dir).restart_file().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_has_to_say_the_version_it_was_fetched_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::write(&bin, "#!/bin/sh\necho 0.2.0\n").unwrap();
+        assert!(!says_version(&bin, "0.2.0"), "not executable");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(says_version(&bin, "0.2.0"));
+        assert!(!says_version(&bin, "0.3.0"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_is_fetched_from_another_address_not_even_over_a_redirect() {
+        let r = rig("0.1.0", true).await;
+        offered(&r).await;
+        let port = r.base.rsplit(':').next().unwrap().to_owned();
+        // The same server under another name: it would answer.
+        let other = format!("http://localhost:{port}/files/manifest.json");
+        let dest = r.cfg.config_dir.join("got");
+        assert_eq!(
+            r.updates.download(&other, 1024, &dest, None).await,
+            Err("download_failed")
+        );
+        let app = Router::new().fallback(move || async move {
+            (axum::http::StatusCode::FOUND, [("location", other)])
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let way = format!("http://{}/x", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+        assert!(r.updates.download(&way, 1024, &dest, None).await.is_err());
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unsigned_release_is_known_but_not_offered() {
+        let r = rig("0.1.0", true).await;
+        offered(&r).await;
+        assert!(r.updates.current_view().installable);
+        r.files.lock().unwrap().remove("manifest.json.sig");
+        seed_published(&r, "0.2.0", 1);
+        r.updates.set_flag(KEY_AUTO, true);
+        let v = r.updates.current_view();
+        assert_eq!(v.state, "outdated");
+        assert!(v.supported && !v.installable);
+        assert_eq!(v.auto_wait, Some("unavailable"));
     }
 }

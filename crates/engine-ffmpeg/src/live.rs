@@ -35,6 +35,19 @@ pub enum LiveSound {
     Aac,
 }
 
+/// The graphics card that converts the picture, and what it was proven to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveCard {
+    pub hw: crate::argv::Hw,
+    pub device: std::path::PathBuf,
+    /// It reads this channel's picture and deinterlaces it; else the CPU does both.
+    pub whole: bool,
+    pub low_power: bool,
+}
+
+/// What a converted picture may weigh at most.
+const CARD_BITRATE: u32 = 7_000_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveSpec {
     pub picture: LivePicture,
@@ -47,6 +60,8 @@ pub struct LiveSpec {
     /// Number of the first segment; `None` continues the playlist that is there, behind a
     /// discontinuity mark.
     pub first_segment: Option<u64>,
+    /// Converts on this card; `None`: on the CPU.
+    pub card: Option<LiveCard>,
 }
 
 impl LiveSpec {
@@ -80,6 +95,15 @@ pub fn build_live_argv(s: &LiveSpec) -> Vec<String> {
     if s.ts {
         push(&["-f", "mpegts"]);
     }
+    let text = |v: Vec<std::ffi::OsString>| -> Vec<String> {
+        v.iter().map(|x| x.to_string_lossy().into_owned()).collect()
+    };
+    let card = s.card.as_ref().filter(|_| s.picture == LivePicture::H264);
+    if let Some(c) = card {
+        let mut v = Vec::new();
+        crate::argv::hw_input_args(c.hw, &c.device, c.whole, &mut v);
+        push(&text(v).iter().map(String::as_str).collect::<Vec<_>>());
+    }
     push(&["-i", "pipe:0"]);
     let track = |pid: Option<u16>, first: &str| {
         pid.map_or_else(|| first.to_owned(), |p| format!("0:i:{p}"))
@@ -98,6 +122,19 @@ pub fn build_live_argv(s: &LiveSpec) -> Vec<String> {
             if hevc {
                 push(&["-tag:v", "hvc1"]);
             }
+        }
+        LivePicture::H264 if card.is_some() => {
+            let mut v = Vec::new();
+            if let Some(c) = card {
+                let e = crate::chain::Enc {
+                    decode: c.whole,
+                    deinterlace: true,
+                    low_power: c.low_power,
+                    ..crate::chain::Enc::plain(c.hw, CARD_BITRATE)
+                };
+                crate::chain::encode_args(&e, &mut v);
+            }
+            push(&text(v).iter().map(String::as_str).collect::<Vec<_>>());
         }
         LivePicture::H264 => {
             push(&[
@@ -158,6 +195,9 @@ pub fn build_live_argv(s: &LiveSpec) -> Vec<String> {
         push(&[
             "-hls_segment_type",
             "fmp4",
+            // As in `ladder.rs`: picture and sound stay together in players that read no edit list.
+            "-hls_segment_options",
+            "use_editlist=0",
             "-hls_fmp4_init_filename",
             LIVE_INIT,
             "-hls_segment_filename",
@@ -229,6 +269,7 @@ mod tests {
             audio_pid: Some(0x102),
             ts: true,
             first_segment: Some(7),
+            card: None,
         };
         let a = build_live_argv(&spec).join(" ");
         assert!(
@@ -238,5 +279,48 @@ mod tests {
         assert!(a.contains("-c:v copy -c:a aac -ac 2"), "{a}");
         assert!(a.contains("-protocol_whitelist pipe,file"));
         assert_eq!(a.matches("-i ").count(), 1);
+    }
+
+    /// An MPEG-2 channel kept a small server's processor busy the whole evening with a picture its graphics chip
+    /// converts beside everything else.
+    #[test]
+    fn a_proven_card_converts_the_picture() {
+        let mut spec = LiveSpec {
+            picture: LivePicture::H264,
+            sound: LiveSound::Aac,
+            video_pid: None,
+            audio_pid: None,
+            ts: true,
+            first_segment: Some(7),
+            card: Some(LiveCard {
+                hw: crate::argv::Hw::Qsv,
+                device: "/dev/dri/renderD128".into(),
+                whole: true,
+                low_power: true,
+            }),
+        };
+        let a = build_live_argv(&spec).join(" ");
+        assert!(
+            a.contains("-hwaccel_output_format qsv -i pipe:0")
+                && a.contains(
+                    "-vf deinterlace_qsv=mode=advanced,vpp_qsv=format=nv12 -c:v h264_qsv"
+                )
+                && a.contains("-low_power 1")
+                && !a.contains("libx264")
+                && !a.contains("bwdif"),
+            "{a}"
+        );
+        // It only writes: the CPU reads and deinterlaces.
+        if let Some(c) = &mut spec.card {
+            c.whole = false;
+        }
+        let a = build_live_argv(&spec).join(" ");
+        assert!(
+            a.contains("bwdif") && a.contains("hwupload") && a.contains("h264_qsv"),
+            "{a}"
+        );
+        assert!(!a.contains("-hwaccel "), "{a}");
+        spec.card = None;
+        assert!(build_live_argv(&spec).join(" ").contains("libx264"));
     }
 }

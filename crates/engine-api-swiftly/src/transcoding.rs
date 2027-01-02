@@ -31,7 +31,12 @@ pub(crate) fn routes() -> Vec<Entry> {
     ]
 }
 
+fn detail<T: serde::Serialize>(d: &engine_core::tcswitch::Detail<T>) -> Value {
+    json!({"own": d.own, "automatic": d.automatic})
+}
+
 fn view_json(v: &TranscodingView) -> Value {
+    let d = &v.details;
     json!({
         "enabled": v.enabled,
         "available": v.available,
@@ -45,6 +50,15 @@ fn view_json(v: &TranscodingView) -> Value {
             "effectiveMaxPerUser": v.effective_max_per_user,
             "appliesAtNextStart": true,
         },
+        // Each value somebody may set for an unusual setup: `own` (null = nobody did) and what the server takes by itself.
+        "details": {
+            "maxConcurrent": detail(&d.max_concurrent),
+            "maxPerUser": detail(&d.max_per_user),
+            "minFreeGb": detail(&d.min_free_gb),
+            "hevcOutput": detail(&d.hevc_output),
+            "cards": d.cards.iter().map(|c| json!({"id": c.id, "name": c.name, "vendor": c.vendor})).collect::<Vec<_>>(),
+        },
+        "tuning": v.tuning,
         "foreignClientSeen": v.foreign_client_seen,
         "hint": !v.enabled && v.foreign_client_seen,
         "nowTranscoding": v.now_transcoding.iter().map(|j| json!({
@@ -90,6 +104,11 @@ struct PatchBody {
     max_per_user: Option<u32>,
     min_free_gb: Option<u32>,
     hevc_output: Option<bool>,
+    /// Names out of `details` that go back to automatic.
+    #[serde(default)]
+    automatic: Vec<String>,
+    /// Replaces the whole choice; `{}` is all automatic again.
+    tuning: Option<engine_core::Tuning>,
 }
 
 /// `PATCH /admin/transcoding`: only the named fields change.
@@ -105,6 +124,8 @@ async fn patch(
         max_per_user: b.max_per_user,
         min_free_gb: b.min_free_gb,
         hevc_output: b.hevc_output,
+        automatic: b.automatic,
+        tuning: b.tuning,
     };
     let v = blocking(&st.core, move |c| c.transcoding_patch(&s, p)).await?;
     Ok(Json(view_json(&v)))

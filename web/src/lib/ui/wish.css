@@ -179,19 +179,6 @@
     padding: 0 var(--space-4);
   }
 
-  .wrow {
-    align-items: flex-start;
-  }
-
-  /* the buttons stand under the words, on their edge */
-  .wrow:has(> .wacts) {
-    flex-wrap: wrap;
-  }
-
-  .wrow > .wacts {
-    flex-basis: 100%;
-  }
-
   .wrow:has(> .wpic):has(> .wacts) {
     display: grid;
     grid-template: auto 1fr / 58px minmax(0, 1fr);

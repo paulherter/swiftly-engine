@@ -97,10 +97,11 @@ pub struct Config {
     /// always does.
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
+    /// `SWIFTLY_HTTPS_PORT` (default 8920): the port of the own HTTPS. Nothing listens there until an
+    /// administrator switches it on.
+    pub https_port: u16,
     /// Size limit of the resized-image cache in GiB.
     pub cache_images_max_gb: u64,
-    /// Size limit of the trickplay sets in GiB.
-    pub cache_trickplay_max_gb: u64,
     /// Size limit of the metadata pictures (TMDB, frame grabs) in GiB, each.
     pub cache_meta_max_gb: u64,
     /// Cached files nobody used for this many days are removed.
@@ -144,6 +145,13 @@ pub struct Config {
     /// GitHub's (the lab and the tests).
     #[serde(skip)]
     pub update_source: Option<String>,
+    /// `SWIFTLY_ACME_URL`, from the environment only: another ACME server than Let's Encrypt (one of the own
+    /// network, the tests).
+    #[serde(skip)]
+    pub acme_url: Option<String>,
+    /// `SWIFTLY_ACME_ROOT`, from the environment only: the PEM file with the root of that server.
+    #[serde(skip)]
+    pub acme_root: Option<PathBuf>,
     /// Not a setting: the launcher watches this start, the first one of an update.
     #[serde(skip)]
     pub first_start: bool,
@@ -166,7 +174,7 @@ impl Default for Config {
             media_dir: "/media".into(),
             backup_second_dir: "/backups".into(),
             port: 8096,
-            server_name: "Swiftly Engine".into(),
+            server_name: engine_core::DEFAULT_SERVER_NAME.into(),
             ffprobe: DEFAULT_FFPROBE.into(),
             ffmpeg: DEFAULT_FFMPEG.into(),
             libraries: None,
@@ -179,8 +187,8 @@ impl Default for Config {
             backup_every_hours: 24,
             max_connections: 1024,
             trusted_proxies: Vec::new(),
+            https_port: 8920,
             cache_images_max_gb: 5,
-            cache_trickplay_max_gb: 10,
             cache_meta_max_gb: 2,
             cache_max_age_days: 180,
             published_url: None,
@@ -193,6 +201,8 @@ impl Default for Config {
             plugins_dev_dir: None,
             update_check: true,
             update_source: None,
+            acme_url: None,
+            acme_root: None,
             first_start: false,
             rolled_back: None,
             gone_back: false,
@@ -242,6 +252,10 @@ impl Config {
         cfg.update_source = std::env::var("SWIFTLY_UPDATE_SOURCE")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        cfg.acme_url = std::env::var("SWIFTLY_ACME_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        cfg.acme_root = std::env::var_os("SWIFTLY_ACME_ROOT").map(PathBuf::from);
         Ok(cfg)
     }
 

@@ -106,10 +106,18 @@ pub fn request_json(r: &Request) -> Value {
 /// the async threads.
 fn named_json(svc: &Requests, who: &Actor, rows: &[Request]) -> Vec<Value> {
     let names = svc.names(who, rows);
+    let more = svc.completed(rows).into_iter().zip(svc.searched_at(rows));
     rows.iter()
         .zip(svc.ahead(rows))
-        .map(|(r, ahead)| {
+        .zip(more)
+        .map(|((r, ahead), (completed, searched))| {
             let mut v = request_json(r);
+            if completed {
+                v["completed"] = json!(true);
+            }
+            if let Some(at) = searched {
+                v["searchedAt"] = json!(at);
+            }
             if let Some(out) = ahead.whole {
                 v["notOut"] = json!(out);
             }
@@ -358,8 +366,10 @@ pub async fn create(
 
 pub async fn rights(a: Authed, svc: Svc) -> Out {
     let who = actor(&a);
-    let r = blk(&svc.0, move |s| s.rights(&who)).await?;
-    ok(&r)
+    let (r, left) = blk(&svc.0, move |s| Ok((s.rights(&who)?, s.quota_left(&who)?))).await?;
+    let mut v = serde_json::to_value(r).map_err(|e| ApiError(EngineError::Io(e.to_string())))?;
+    v["left"] = json!(left);
+    Ok(Json(v))
 }
 
 /// The Seerr link when Seerr answers the request routes (the core decides), else `None`.
@@ -643,6 +653,20 @@ pub async fn mark_unavailable(a: Authed, svc: Svc, V1Path(RawId(id)): V1Path<Raw
     let (who, id) = (actor(&a), local_id(&id)?);
     let r = blk(&svc.0, move |s| s.mark_unavailable(&who, id)).await?;
     svc.0.send_soon(&r);
+    changed(&svc.0, who, r).await
+}
+
+/// `POST /requests/{id}/complete` (administrators): nothing more has to come of it.
+pub async fn complete(a: Authed, svc: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (who, id) = (actor(&a), local_id(&id)?);
+    let r = blk(&svc.0, move |s| s.complete(&who, id)).await?;
+    changed(&svc.0, who, r).await
+}
+
+/// `DELETE /requests/{id}/complete` (administrators): it stands as it did before.
+pub async fn not_complete(a: Authed, svc: Svc, V1Path(RawId(id)): V1Path<RawId>) -> Out {
+    let (who, id) = (actor(&a), local_id(&id)?);
+    let r = blk(&svc.0, move |s| s.not_complete(&who, id)).await?;
     changed(&svc.0, who, r).await
 }
 
@@ -1158,6 +1182,32 @@ pub async fn overrides(a: Authed, svc: Svc) -> Out {
     let who = actor(&a);
     let rules = blk(&svc.0, move |s| s.overrides_view(&who)).await?;
     ok(&json!({"rules": rules}))
+}
+
+#[derive(Deserialize)]
+pub struct KeywordQuery {
+    /// words to look for
+    q: Option<String>,
+    /// numbers a rule holds, with commas between them
+    ids: Option<String>,
+}
+
+/// `GET /admin/request-overrides/keywords`: TMDB's keywords by their words (`q`), or the names of some (`ids`).
+pub async fn keywords(a: Authed, svc: Svc, V1Query(q): V1Query<KeywordQuery>) -> Out {
+    let who = actor(&a);
+    let found = match (&q.q, &q.ids) {
+        (Some(words), None) => svc.0.keywords(&who, words).await?,
+        (None, Some(ids)) => {
+            let ids = ids
+                .split(',')
+                .map(|x| x.trim().parse::<i64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ApiError(EngineError::invalid("ids", "numbers with commas")))?;
+            svc.0.keyword_names(&who, &ids).await?
+        }
+        _ => return Err(ApiError(EngineError::invalid("q", "either q or ids"))),
+    };
+    ok(&json!({"keywords": found}))
 }
 
 /// `PUT /admin/request-overrides`: replaces all rules; the answer carries the saved ones (ids filled).

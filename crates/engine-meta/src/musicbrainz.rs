@@ -4,7 +4,7 @@
 //! User-Agent that names the program and its version, a fixed host over https, answers cached
 //! (a hit for good, a miss for 30 days) so the same name is never asked twice.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use std::collections::{HashMap, HashSet};
@@ -13,15 +13,19 @@ use engine_domain::music_requests::{
     AlbumFut, AlbumTrackLine, AlbumTracks, ArtistSoFar, CatalogAnswer, CatalogFut,
     MusicAlbumDetail, MusicAlbumHit, MusicAlbumInfo, MusicArtistDetail, MusicArtistHit,
     MusicCatalog, MusicNewRelease, MusicSearchResult, MusicTrackHit, NEW_RELEASE_BATCH,
-    NewReleaseCatalog, ReleasesFut, TrackFacts,
+    NewReleaseCatalog, ReleasesFut, SearchSoFar, SongPlace, TrackFacts,
 };
+use engine_domain::namesakes::{ARTIST_LOOKUP_CONFIDENCE, ArtistFix, artist_part};
+use engine_domain::outside_match::{closeness, misses_a_word};
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, ItemRow, Provider, ProviderRef, Result};
 use serde::{Deserialize, Serialize};
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
 use tokio::sync::watch;
 
 use crate::job::MetaEnv;
-use crate::tmdb::Limiter;
+use crate::mb_line::{Line, Rank, Urgency};
+use crate::namesakes::{Called, Held};
+use crate::stock::{Stock, unix_now};
 
 /// The one host this module talks to.
 pub const MB_HOST: &str = "musicbrainz.org";
@@ -29,16 +33,20 @@ pub const MB_HOST: &str = "musicbrainz.org";
 pub const CAA_HOST: &str = "coverartarchive.org";
 const USER_AGENT: &str = concat!("Swiftly-Engine/", env!("CARGO_PKG_VERSION"));
 const MAX_BYTES: usize = 1024 * 1024;
+/// A page of a hundred recordings with their releases.
+const SONGS_MAX_BYTES: usize = 5 * 1024 * 1024;
 /// Release groups per MusicBrainz page, and the most that are read of one artist.
 const ARTIST_PAGE: usize = 100;
 const ARTIST_ALBUMS_MAX: usize = 1500;
-/// The longest "slow down" wait (seconds) that is waited out once instead of passed on.
+/// The longest "slow down" wait (seconds) that is waited out instead of passed on.
 const RETRY_WAIT_MAX: u64 = 2;
+/// So often a question somebody waits for is asked in all while MusicBrainz sheds it.
+const TRIES: u32 = 6;
 /// A page of 25 releases with every track.
 const ALBUM_MAX_BYTES: usize = 6 * 1024 * 1024;
 const MISS_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
 /// A name matches only when MusicBrainz scores it at least this high.
-const MIN_SCORE: i64 = 90;
+pub(crate) const MIN_SCORE: i64 = 90;
 /// Confidence of an id that came from a name lookup (a tag counts as sure).
 const LOOKUP_CONFIDENCE: f64 = 0.8;
 const PAUSE_KEY: &str = "mb.pause";
@@ -63,6 +71,9 @@ pub enum MbError {
 }
 
 impl MbError {
+    fn names_a_time(self) -> bool {
+        matches!(self, MbError::RateLimited(_))
+    }
     /// A failure that says "try later" rather than "no such thing".
     pub(crate) fn transient(self) -> bool {
         matches!(
@@ -74,27 +85,9 @@ impl MbError {
 
 pub struct MusicBrainzClient<T> {
     transport: T,
-    limiter: Arc<Limiter>,
-    /// Searches somebody waits for right now; see [`Self::unhurried`].
-    searches: watch::Sender<usize>,
-    /// Of the unhurried calls only one stands in the limiter's line at a time.
-    line: tokio::sync::Mutex<()>,
-}
-
-/// A search is under way until this is dropped.
-struct Ahead<'a>(&'a watch::Sender<usize>);
-
-impl Drop for Ahead<'_> {
-    fn drop(&mut self) {
-        self.0.send_modify(|n| *n -= 1);
-    }
-}
-
-/// One limiter for every production client (the id job and the request search): MusicBrainz
-/// allows one request a second per program, however many parts of it ask.
-pub(crate) fn shared_limiter() -> Arc<Limiter> {
-    static L: OnceLock<Arc<Limiter>> = OnceLock::new();
-    Arc::clone(L.get_or_init(|| Arc::new(Limiter::new(1))))
+    line: Arc<Line>,
+    /// How urgent what this client asks is when nobody says otherwise.
+    usual: Urgency,
 }
 
 /// Letters and digits only, lower case: "AC/DC" and "ac dc" meet.
@@ -120,12 +113,12 @@ pub(crate) fn is_uuid(s: &str) -> bool {
 }
 
 impl<T: HttpTransport> MusicBrainzClient<T> {
+    /// In the one line of this program; see [`Line`].
     pub fn new(transport: T) -> Self {
         MusicBrainzClient {
             transport,
-            limiter: shared_limiter(),
-            searches: watch::Sender::new(0),
-            line: tokio::sync::Mutex::default(),
+            line: Line::shared(),
+            usual: Urgency::Search,
         }
     }
 
@@ -134,24 +127,21 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
     pub fn with_rate(transport: T, per_second: u32) -> Self {
         MusicBrainzClient {
             transport,
-            limiter: Arc::new(Limiter::new(per_second)),
-            searches: watch::Sender::new(0),
-            line: tokio::sync::Mutex::default(),
+            line: Arc::new(Line::new(per_second)),
+            usual: Urgency::Search,
         }
     }
 
-    /// Held by a search over all its calls: unhurried ones stay back meanwhile.
-    fn ahead(&self) -> Ahead<'_> {
-        self.searches.send_modify(|n| *n += 1);
-        Ahead(&self.searches)
+    /// How urgent the questions of this client are.
+    #[must_use]
+    pub fn at(mut self, usual: Urgency) -> Self {
+        self.usual = usual;
+        self
     }
 
-    /// The turn of a call that is part of a longer reading: after every search, and one at a time,
-    /// so a search that comes finds at most one of them before it.
-    async fn unhurried(&self) {
-        let _one = self.line.lock().await;
-        let _ = self.searches.subscribe().wait_for(|n| *n == 0).await;
-        self.limiter.wait().await;
+    /// Somebody more important waits for `work` as well.
+    pub(crate) fn raise(&self, work: &Rank, to: Urgency) {
+        self.line.raise(work, to);
     }
 
     async fn search(
@@ -162,39 +152,79 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         self.search_n(entity, query, 5).await
     }
 
-    async fn search_n(
+    /// Recordings by a query in the words of MusicBrainz, as it orders them. Last in the line, but it waits out a short refusal:
+    /// with thousands of songs every second search would be lost else.
+    pub(crate) async fn recordings(
+        &self,
+        query: &str,
+        limit: u32,
+    ) -> std::result::Result<Vec<MusicTrackHit>, MbError> {
+        let rank = Urgency::Background.into();
+        Ok(track_hits(
+            &self.search_for(&rank, "recording", query, limit).await?,
+        ))
+    }
+
+    pub(crate) async fn search_n(
         &self,
         entity: &str,
         query: &str,
         limit: u32,
     ) -> std::result::Result<serde_json::Value, MbError> {
+        self.get_json(Self::search_url(entity, query, limit)?, MAX_BYTES)
+            .await
+    }
+
+    /// A search somebody waits for.
+    async fn search_for(
+        &self,
+        rank: &Rank,
+        entity: &str,
+        query: &str,
+        limit: u32,
+    ) -> std::result::Result<serde_json::Value, MbError> {
+        self.get_json_patient(Self::search_url(entity, query, limit)?, MAX_BYTES, rank)
+            .await
+    }
+
+    fn search_url(entity: &str, query: &str, limit: u32) -> std::result::Result<Url, MbError> {
         let mut url =
             Url::parse(&format!("https://{MB_HOST}/ws/2/{entity}")).map_err(|_| MbError::Parse)?;
         url.query_pairs_mut()
             .append_pair("query", query)
             .append_pair("fmt", "json")
             .append_pair("limit", &limit.to_string());
-        self.get_json(url, MAX_BYTES).await
+        Ok(url)
     }
 
-    /// For the albums of an artist, up to six calls in a row: searches go first. A short "slow down" (503/429 with a wait of at most
-    /// `RETRY_WAIT_MAX`) is tried once more after the wait, since MusicBrainz sends it whenever
-    /// the IP's whole traffic is a bit above one per second (another engine or tool on the same
-    /// network). Background jobs keep [`Self::get_json`] and pause instead.
+    /// For somebody who waits. MusicBrainz sheds searches for everybody when it is busy and names a
+    /// second as the pause; an address is turned away when the whole traffic of the network is a bit
+    /// above one a second. Both are waited out, in the line again, when the wait is short. Background
+    /// work keeps [`Self::get_json`] and pauses instead.
     pub(crate) async fn get_json_patient(
         &self,
         url: Url,
         max_bytes: usize,
+        rank: &Rank,
     ) -> std::result::Result<serde_json::Value, MbError> {
-        self.unhurried().await;
-        match self.fetch(url.clone(), max_bytes).await {
-            Err(MbError::RateLimited(after)) if after.unwrap_or(1) <= RETRY_WAIT_MAX => {
-                tokio::time::sleep(Duration::from_secs(after.unwrap_or(1).max(1))).await;
-                self.unhurried().await;
-                self.fetch(url, max_bytes).await
-            }
-            r => r,
-        }
+        self.line
+            .once(url.as_str(), rank, || async {
+                let mut left = TRIES;
+                loop {
+                    left -= 1;
+                    self.line.turn(rank).await;
+                    match self.fetch(url.clone(), max_bytes).await {
+                        Err(MbError::RateLimited(after))
+                            if left > 0 && after.unwrap_or(1) <= RETRY_WAIT_MAX =>
+                        {
+                            let wait = Duration::from_secs(after.unwrap_or(1).max(1));
+                            tokio::time::sleep(wait).await;
+                        }
+                        r => return r,
+                    }
+                }
+            })
+            .await
     }
 
     pub(crate) async fn get_json(
@@ -202,8 +232,13 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         url: Url,
         max_bytes: usize,
     ) -> std::result::Result<serde_json::Value, MbError> {
-        self.limiter.wait().await;
-        self.fetch(url, max_bytes).await
+        let rank = Rank::from(self.usual);
+        self.line
+            .once(url.as_str(), &rank, || async {
+                self.line.turn(&rank).await;
+                self.fetch(url.clone(), max_bytes).await
+            })
+            .await
     }
 
     /// The call itself; whoever makes it has waited for its turn.
@@ -266,38 +301,21 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         Ok(pick_edition(&v))
     }
 
-    /// The MusicBrainz id of the artist with exactly this name. When several different artists
-    /// carry the name with a sure score it is ambiguous and there is no answer.
-    pub async fn find_artist(&self, name: &str) -> std::result::Result<Option<String>, MbError> {
-        let v = self
-            .search("artist", &format!("artist:{}", phrase(name)))
-            .await?;
-        let want = norm(name);
-        let mut ids: Vec<String> = Vec::new();
-        for x in v["artists"].as_array().into_iter().flatten() {
-            let Some(id) = x["id"].as_str().filter(|i| is_uuid(i)) else {
-                continue;
-            };
-            let sure = x["score"].as_i64().unwrap_or(0) >= MIN_SCORE
-                && !want.is_empty()
-                && x["name"].as_str().is_some_and(|n| norm(n) == want);
-            if sure && !ids.iter().any(|i| i == id) {
-                ids.push(id.to_owned());
-            }
-        }
-        Ok(if ids.len() == 1 { ids.pop() } else { None })
-    }
-
     /// The release id and release group id of the album of this artist. Releases of one release
     /// group are the same album (editions); two groups with the name are ambiguous, unless the
-    /// album already carries a release group id from a tag (`hint_group`), which decides.
+    /// album already carries a release group id from a tag (`hint_group`), which decides. Of an
+    /// artist with an id only their own releases count, not those of others of that name.
     pub async fn find_album(
         &self,
         artist: &str,
+        artist_id: Option<&str>,
         album: &str,
         hint_group: Option<&str>,
     ) -> std::result::Result<Option<(String, Option<String>)>, MbError> {
-        let lucene = format!("release:{} artist:{}", phrase(album), phrase(artist));
+        let lucene = match artist_id.filter(|i| is_uuid(i)) {
+            Some(id) => format!("release:{} AND arid:{id}", phrase(album)),
+            None => format!("release:{} artist:{}", phrase(album), phrase(artist)),
+        };
         let v = self.search("release", &lucene).await?;
         let want = norm(album);
         let mut found: Vec<(String, Option<String>)> = Vec::new();
@@ -337,7 +355,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
 }
 
 /// Backslash before every character Lucene reads as syntax, so typed text is only text.
-fn lucene_escape(s: &str) -> String {
+pub(crate) fn lucene_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 4);
     for c in s.chars().filter(|c| !c.is_control()) {
         if "+-&|!(){}[]^\"~*?:\\/".contains(c) {
@@ -409,6 +427,11 @@ fn track_hit(x: &serde_json::Value) -> Option<MusicTrackHit> {
     })
 }
 
+fn track_hits(v: &serde_json::Value) -> Vec<MusicTrackHit> {
+    let all = v["recordings"].as_array().into_iter().flatten();
+    all.filter_map(track_hit).collect()
+}
+
 /// The track lines of the usual edition inside a browse answer of `/ws/2/release` (same pick as
 /// [`pick_edition`]: the track count most official releases agree on, the smaller on a tie).
 pub fn edition_lines(v: &serde_json::Value) -> Vec<AlbumTrackLine> {
@@ -473,23 +496,6 @@ pub fn edition_lines(v: &serde_json::Value) -> Vec<AlbumTrackLine> {
 }
 
 impl<T: HttpTransport> MusicBrainzClient<T> {
-    /// Recordings by free text, best score first.
-    pub async fn search_recordings(
-        &self,
-        text: &str,
-        limit: u32,
-    ) -> std::result::Result<Vec<MusicTrackHit>, MbError> {
-        let v = self
-            .search_n("recording", &lucene_escape(text), limit.clamp(1, 25))
-            .await?;
-        Ok(v["recordings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(track_hit)
-            .collect())
-    }
-
     /// One recording with its artist and first release. `None`: MusicBrainz does not know it.
     pub async fn lookup_recording(
         &self,
@@ -527,7 +533,8 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         &self,
         release_group: &str,
     ) -> std::result::Result<Option<MusicAlbumDetail>, MbError> {
-        let Some(a) = self.lookup_release_group(release_group).await? else {
+        let rank = Rank::from(Urgency::Page);
+        let Some(a) = self.release_group_at(release_group, Some(&rank)).await? else {
             return Ok(None);
         };
         let mut url =
@@ -537,7 +544,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
             .append_pair("inc", "recordings+artist-credits")
             .append_pair("fmt", "json")
             .append_pair("limit", "25");
-        let v = self.get_json(url, ALBUM_MAX_BYTES).await?;
+        let v = self.get_json_patient(url, ALBUM_MAX_BYTES, &rank).await?;
         Ok(Some(MusicAlbumDetail {
             album: MusicAlbumHit {
                 cover_url: format!("/swiftly/v1/music/cover/release-group/{}", a.mbid),
@@ -560,6 +567,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
     async fn read_artist(
         &self,
         id: &str,
+        rank: &Rank,
         so_far: impl Fn(MusicArtistDetail),
     ) -> std::result::Result<Option<(MusicArtistDetail, Extent)>, MbError> {
         if !is_uuid(id) {
@@ -582,7 +590,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
                 .append_pair("fmt", "json")
                 .append_pair("limit", &ARTIST_PAGE.to_string())
                 .append_pair("offset", &offset.to_string());
-            let v = match self.get_json_patient(url, MAX_BYTES).await {
+            let v = match self.get_json_patient(url, MAX_BYTES, rank).await {
                 Ok(v) => v,
                 // A later page that fails keeps what the first pages brought.
                 Err(e) if offset > 0 => {
@@ -614,13 +622,14 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
             if offset >= ARTIST_ALBUMS_MAX {
                 break Extent::Most;
             }
+            rank.first_part_is_there();
             if let Some(artist) = &artist {
                 so_far(discography(artist.clone(), albums.clone()));
             }
         };
         let artist = match artist {
             Some(a) => a,
-            None => match self.artist_facts(&id).await? {
+            None => match self.artist_facts(&id, rank).await? {
                 Some(a) => a,
                 None => return Ok(None),
             },
@@ -628,11 +637,15 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         Ok(Some((discography(artist, albums), extent)))
     }
 
-    async fn artist_facts(&self, id: &str) -> std::result::Result<Option<MusicArtistHit>, MbError> {
+    async fn artist_facts(
+        &self,
+        id: &str,
+        rank: &Rank,
+    ) -> std::result::Result<Option<MusicArtistHit>, MbError> {
         let mut url = Url::parse(&format!("https://{MB_HOST}/ws/2/artist/{id}"))
             .map_err(|_| MbError::Parse)?;
         url.query_pairs_mut().append_pair("fmt", "json");
-        match self.get_json_patient(url, MAX_BYTES).await {
+        match self.get_json_patient(url, MAX_BYTES, rank).await {
             Ok(v) => artist_of(&v, id).map(Some).ok_or(MbError::Parse),
             Err(MbError::NotFound) => Ok(None),
             Err(e) => Err(e),
@@ -696,6 +709,19 @@ pub struct MbArtist {
     pub name: String,
 }
 
+/// The hits of an artist search.
+fn artist_hits(v: &serde_json::Value) -> Vec<MusicArtistHit> {
+    v["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            let id = x["id"].as_str().filter(|i| is_uuid(i))?;
+            artist_of(x, &id.to_ascii_lowercase())
+        })
+        .collect()
+}
+
 /// The hits of a release-group search, each album once.
 fn album_hits(v: &serde_json::Value) -> Vec<MusicAlbumHit> {
     let mut seen = HashSet::new();
@@ -751,23 +777,7 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         let v = self
             .search_n("artist", &lucene_escape(text), limit.clamp(1, 25))
             .await?;
-        Ok(v["artists"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| {
-                let mbid = x["id"]
-                    .as_str()
-                    .filter(|i| is_uuid(i))?
-                    .to_ascii_lowercase();
-                Some(MusicArtistHit {
-                    mbid,
-                    name: non_empty(&x["name"])?,
-                    disambiguation: non_empty(&x["disambiguation"]),
-                    country: non_empty(&x["country"]),
-                })
-            })
-            .collect())
+        Ok(artist_hits(&v))
     }
 
     /// Albums (release groups) by free text, best score first, each with its Cover Art Archive
@@ -806,6 +816,15 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         &self,
         id: &str,
     ) -> std::result::Result<Option<MbAlbum>, MbError> {
+        self.release_group_at(id, None).await
+    }
+
+    /// `waited`: somebody waits for it, so a short "slow down" is waited out.
+    async fn release_group_at(
+        &self,
+        id: &str,
+        waited: Option<&Rank>,
+    ) -> std::result::Result<Option<MbAlbum>, MbError> {
         if !is_uuid(id) {
             return Ok(None);
         }
@@ -817,7 +836,11 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
         url.query_pairs_mut()
             .append_pair("inc", "artist-credits+releases")
             .append_pair("fmt", "json");
-        let v = match self.get_json(url, MAX_BYTES).await {
+        let asked = match waited {
+            Some(rank) => self.get_json_patient(url, MAX_BYTES, rank).await,
+            None => self.get_json(url, MAX_BYTES).await,
+        };
+        let v = match asked {
             Ok(v) => v,
             Err(MbError::NotFound) => return Ok(None),
             Err(e) => return Err(e),
@@ -927,19 +950,343 @@ impl<T: HttpTransport> MusicBrainzClient<T> {
 
 /// How long a search answer is reused, and how many answers are kept.
 const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
+const ALBUM_TTL: Duration = Duration::from_secs(24 * 3600);
 const SEARCH_CACHE_MAX: usize = 256;
 const SEARCH_LIMIT: u32 = 8;
 
-/// The request search: artists and albums for one text, cached so the same text is never asked
-/// twice inside [`SEARCH_TTL`], and paced by the client's one-request-a-second limiter.
+/// The request search: artists and albums for one text, songs, and the pages of both. What was found
+/// is kept, so the same text is not asked twice inside [`SEARCH_TTL`] and stands for a month while a
+/// newer answer is fetched.
 pub struct MusicSearch<T> {
     client: Arc<MusicBrainzClient<T>>,
-    cache: Mutex<HashMap<String, (Instant, MusicSearchResult)>>,
-    tracks: TtlCache<Vec<MusicTrackHit>>,
-    albums: TtlCache<MusicAlbumDetail>,
+    found: Arc<Found>,
+    tracks: Arc<Stock<Vec<MusicTrackHit>>>,
+    albums: Arc<Stock<MusicAlbumDetail>>,
     artists: Arc<Shelf>,
     /// The artists being read right now; whoever wants one of them waits for that reading.
-    reading: Arc<Mutex<HashMap<String, watch::Receiver<Reading>>>>,
+    reading: UnderWay<Reading>,
+    /// The texts being looked for right now.
+    looking: UnderWay<Look>,
+}
+
+/// What is being asked right now, how far it is and how urgent.
+type UnderWay<V> = Arc<Mutex<HashMap<String, (watch::Receiver<V>, Rank)>>>;
+
+/// What the searches found. Only in memory: the words of a search are not written down.
+struct Found {
+    artists: Stock<Vec<MusicArtistHit>>,
+    albums: Stock<Vec<MusicAlbumHit>>,
+}
+
+/// Words for a search that takes them as they are: signs of the query language would change it.
+pub(crate) fn plain_words(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "'’.-&".contains(c) {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .map(|w| w.trim_start_matches('-'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A page of the search for recordings. The songs and the artists of a search ask with the same
+/// address, so the line to MusicBrainz asks it once.
+pub(crate) fn recordings_url(
+    query: &str,
+    offset: usize,
+    words: bool,
+) -> std::result::Result<Url, MbError> {
+    let mut url =
+        Url::parse(&format!("https://{MB_HOST}/ws/2/recording")).map_err(|_| MbError::Parse)?;
+    url.query_pairs_mut()
+        .append_pair("query", query)
+        .append_pair("fmt", "json")
+        .append_pair("limit", &SONG_PAGE.to_string())
+        .append_pair("offset", &offset.to_string());
+    if words {
+        url.query_pairs_mut().append_pair("dismax", "true");
+    }
+    Ok(url)
+}
+
+/// Recordings per page of a search.
+pub(crate) const SONG_PAGE: usize = 100;
+
+/// Asks for the recordings with every word in their title or in the name of who made it that came out on
+/// a single and on an album. The search has no idea what people listen to and names a hundred covers of a famous song
+/// before the song; what is on both is nearly always what people know. `loose`: with a slip or two allowed.
+pub(crate) fn song_query(text: &str, loose: bool) -> String {
+    let words = if loose {
+        loose_words(text)
+    } else {
+        let all = text.split(|c: char| !c.is_alphanumeric());
+        let all: Vec<String> = all
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        all.join(" ")
+    };
+    let words = words.split(' ').filter(|w| !w.is_empty());
+    let mut all: Vec<String> = words
+        .map(|w| format!("(recording:{w} OR artist:{w})"))
+        .collect();
+    let on = ["status:official", "primarytype:single", "primarytype:album"];
+    all.extend(on.map(str::to_owned));
+    all.join(" AND ")
+}
+
+/// Three words and more are mostly a song, alone or with who sings it; so is "A - B".
+fn looks_like_a_song(text: &str) -> bool {
+    let words = text.split_whitespace();
+    words.filter(|w| w.contains(char::is_alphanumeric)).count() >= 3
+        || [" - ", " – "].iter().any(|dash| text.contains(dash))
+}
+
+/// The artists of found songs, the closest to the text first, then who has more of them. The flag:
+/// they are not enough, the artists have to be searched for themselves.
+fn artists_of_songs(v: &serde_json::Value, text: &str) -> (Vec<MusicArtistHit>, bool) {
+    let mut all: Vec<(MusicArtistHit, usize)> = Vec::new();
+    let mut said: Vec<&str> = Vec::new();
+    for song in v["recordings"].as_array().into_iter().flatten() {
+        said.extend(song["title"].as_str());
+        for credit in song["artist-credit"].as_array().into_iter().flatten() {
+            let a = &credit["artist"];
+            let (Some(id), Some(name)) = (a["id"].as_str(), a["name"].as_str()) else {
+                continue;
+            };
+            said.push(name);
+            if let Some((_, n)) = all.iter_mut().find(|(h, _)| h.mbid == id) {
+                *n += 1;
+            } else if is_uuid(id) {
+                let hit = MusicArtistHit {
+                    mbid: id.to_owned(),
+                    name: name.to_owned(),
+                    disambiguation: a["disambiguation"].as_str().map(str::to_owned),
+                    country: None,
+                };
+                all.push((hit, 1));
+            }
+        }
+    }
+    let wanted = norm(text);
+    let short = all.is_empty()
+        || misses_a_word(text, said.iter().copied())
+        || all.iter().any(|(h, _)| norm(&h.name) == wanted);
+    all.sort_by_cached_key(|(h, n)| std::cmp::Reverse((closeness(text, &h.name, &[]), *n)));
+    all.truncate(SINGERS);
+    (all.into_iter().map(|(h, _)| h).collect(), short)
+}
+
+/// Artists shown for a text that looks like a song: others made a song of that name too.
+const SINGERS: usize = 5;
+
+/// A search under way: each half as soon as it is there.
+#[derive(Debug, Clone, Default)]
+struct Look {
+    artists: Option<std::result::Result<Vec<MusicArtistHit>, MbError>>,
+    albums: Option<std::result::Result<Vec<MusicAlbumHit>, MbError>>,
+    /// The artists so far are those of the songs, the search for artists still runs.
+    more_artists: bool,
+}
+
+impl Look {
+    fn over(&self) -> bool {
+        self.artists.is_some() && self.albums.is_some() && !self.more_artists
+    }
+    fn found(&self) -> MusicSearchResult {
+        let artists = self.artists.iter().flatten().flatten();
+        let albums = self.albums.iter().flatten().flatten();
+        MusicSearchResult {
+            artists: artists.cloned().collect(),
+            albums: albums.cloned().collect(),
+        }
+    }
+    fn any(&self) -> bool {
+        let f = self.found();
+        !f.artists.is_empty() || !f.albums.is_empty()
+    }
+    /// The answer as it stands; an error only when neither half answered.
+    fn now(&self) -> std::result::Result<SearchSoFar, MbError> {
+        match (&self.artists, &self.albums) {
+            (Some(Err(a)), Some(Err(b))) => Err(if b.names_a_time() { *b } else { *a }),
+            // Nothing and half of it unasked is not "nobody by that name".
+            (Some(Err(e)), _) | (_, Some(Err(e))) if self.over() && !self.any() => Err(*e),
+            (a, b) => Ok(SearchSoFar {
+                found: self.found(),
+                whole: self.over() && matches!((a, b), (Some(Ok(_)), Some(Ok(_)))),
+                reading: !self.over(),
+            }),
+        }
+    }
+}
+
+/// The typed text as it is kept and asked.
+fn typed(text: &str) -> Result<(String, String)> {
+    let q = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !(2..=100).contains(&q.chars().count()) {
+        return Err(EngineError::invalid("q", "2 to 100 characters"));
+    }
+    Ok((q.to_lowercase(), q))
+}
+
+/// The same words with a slip or two allowed in the longer ones.
+pub(crate) fn loose_words(text: &str) -> String {
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    let loose = |w: &str| match w.chars().count() {
+        0..=3 => w.to_lowercase(),
+        4..=7 => format!("{}~1", w.to_lowercase()),
+        _ => format!("{}~2", w.to_lowercase()),
+    };
+    words.map(loose).collect::<Vec<_>>().join(" ")
+}
+
+/// The same for a song: each word in its title or in the name of who made it.
+pub(crate) fn misspelled_song(text: &str) -> String {
+    let loose = loose_words(text);
+    let words = loose.split(' ').filter(|w| !w.is_empty());
+    let either = words.map(|w| format!("(recording:{w} OR artist:{w})"));
+    either.collect::<Vec<_>>().join(" AND ")
+}
+
+/// Something a search finds.
+trait Hit: Sized {
+    const ENTITY: &'static str;
+    fn read(v: &serde_json::Value) -> Vec<Self>;
+    fn id(&self) -> &str;
+    fn title(&self) -> &str;
+    /// Who made it.
+    fn by(&self) -> Option<&str> {
+        None
+    }
+    fn misspelled(text: &str) -> String {
+        loose_words(text)
+    }
+}
+
+impl Hit for MusicArtistHit {
+    const ENTITY: &'static str = "artist";
+    fn read(v: &serde_json::Value) -> Vec<Self> {
+        artist_hits(v)
+    }
+    fn id(&self) -> &str {
+        &self.mbid
+    }
+    fn title(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Hit for MusicAlbumHit {
+    const ENTITY: &'static str = "release-group";
+    fn read(v: &serde_json::Value) -> Vec<Self> {
+        album_hits(v)
+    }
+    fn id(&self) -> &str {
+        &self.mbid
+    }
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn by(&self) -> Option<&str> {
+        self.artist.as_deref()
+    }
+}
+
+impl Hit for MusicTrackHit {
+    const ENTITY: &'static str = "recording";
+    fn read(v: &serde_json::Value) -> Vec<Self> {
+        track_hits(v)
+    }
+    fn id(&self) -> &str {
+        &self.mbid
+    }
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn by(&self) -> Option<&str> {
+        self.artist.as_deref()
+    }
+    fn misspelled(text: &str) -> String {
+        misspelled_song(text)
+    }
+}
+
+impl<T: HttpTransport> MusicBrainzClient<T> {
+    /// The artists for a text. One that looks like a song needs one question less: the songs, which
+    /// somebody waits for anyway, say who sings them. `first` hears those while the search for
+    /// artists itself still has to be asked.
+    async fn look_for_artists(
+        &self,
+        rank: &Rank,
+        text: &str,
+        first: impl Fn(Vec<MusicArtistHit>),
+    ) -> std::result::Result<Vec<MusicArtistHit>, MbError> {
+        if !looks_like_a_song(text) {
+            return self.look_for(rank, text).await;
+        }
+        let url = recordings_url(&song_query(text, false), 0, false)?;
+        let singers = match self.get_json_patient(url, SONGS_MAX_BYTES, rank).await {
+            Ok(v) => match artists_of_songs(&v, text) {
+                (singers, false) => return Ok(singers),
+                (singers, true) => singers,
+            },
+            Err(_) => Vec::new(),
+        };
+        if !singers.is_empty() {
+            first(singers.clone());
+        }
+        let mut all: Vec<MusicArtistHit> = self.look_for(rank, text).await?;
+        let known: HashSet<String> = all.iter().map(|a| a.mbid.clone()).collect();
+        // The text is a song: of the artists found by a word of it only those stay who are named in it.
+        if !singers.is_empty() {
+            let sings = |a: &MusicArtistHit| singers.iter().any(|s| s.mbid == a.mbid);
+            all.retain(|a| sings(a) || !misses_a_word(&a.name, [text].into_iter()));
+        }
+        all.extend(singers.into_iter().filter(|a| !known.contains(&a.mbid)));
+        all.sort_by_cached_key(|a| std::cmp::Reverse(closeness(text, &a.name, &[])));
+        Ok(all)
+    }
+
+    /// A search, the closest first, equally close ones as MusicBrainz put them. It is asked once more
+    /// with slips allowed when a typed word is in none of the hits.
+    async fn look_for<V: Hit>(
+        &self,
+        rank: &Rank,
+        text: &str,
+    ) -> std::result::Result<Vec<V>, MbError> {
+        let exact = lucene_escape(text);
+        let ask =
+            async |q: &str, rank: &Rank| self.search_for(rank, V::ENTITY, q, SEARCH_LIMIT).await;
+        let mut all = V::read(&ask(&exact, rank).await?);
+        let loose = V::misspelled(text);
+        let unknown = {
+            let said = all
+                .iter()
+                .flat_map(|v| [v.title(), v.by().unwrap_or_default()]);
+            misses_a_word(text, said)
+        };
+        if loose.contains('~')
+            && unknown
+            && let Ok(v) = ask(&loose, &rank.misspelled()).await
+        {
+            let known: HashSet<String> = all.iter().map(|v| v.id().to_owned()).collect();
+            let more = V::read(&v).into_iter();
+            all.extend(more.filter(|v| !known.contains(v.id())));
+        }
+        all.sort_by_cached_key(|v| {
+            std::cmp::Reverse(closeness(text, v.title(), v.by().as_slice()))
+        });
+        all.truncate(SEARCH_LIMIT as usize);
+        Ok(all)
+    }
 }
 
 /// A reading of an artist: the albums of the pages so far, and in the end what became of it.
@@ -951,8 +1298,12 @@ struct Reading {
 
 /// A discography that was read to the end is good for this long; the old one stands while the new one is read.
 const ARTIST_TTL: u64 = 24 * 3600;
+/// One nobody opens is read again only once a week.
+const WARM_TTL: u64 = 7 * 24 * 3600;
 /// So long an artist is left alone whose reading failed, if MusicBrainz names no time.
 const ARTIST_COOL: Duration = Duration::from_secs(20);
+/// The same when MusicBrainz was only busy for the moment.
+const A_BREATH: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct KeptArtist {
@@ -972,13 +1323,6 @@ impl KeptArtist {
                 .checked_sub(self.at)
                 .is_some_and(|a| a < ARTIST_TTL)
     }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// The discographies that were read, in memory and, with a folder, also over a restart.
@@ -1039,8 +1383,10 @@ impl Shelf {
         self.hold(id, &k);
         if let (Some(dir), Ok(bytes)) = (self.dir.clone(), serde_json::to_vec(&k)) {
             let id = id.to_owned();
-            let _ =
-                tokio::task::spawn_blocking(move || crate::songs::store(&dir, &id, &bytes)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::stock::store(&dir, &id, &bytes, crate::stock::FILES_MAX)
+            })
+            .await;
         }
     }
 
@@ -1055,31 +1401,6 @@ impl Shelf {
         let mut c = self.cool.lock().unwrap_or_else(|e| e.into_inner());
         c.retain(|_, t| *t > now);
         c.insert(id.to_owned(), now + how_long);
-    }
-}
-
-/// A small answer cache with the search's lifetime and size cap.
-struct TtlCache<V>(Mutex<HashMap<String, (Instant, V)>>);
-
-impl<V: Clone> TtlCache<V> {
-    fn new() -> Self {
-        TtlCache(Mutex::new(HashMap::new()))
-    }
-    fn get(&self, key: &str) -> Option<V> {
-        let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        c.get(key)
-            .filter(|(at, _)| at.elapsed() < SEARCH_TTL)
-            .map(|(_, v)| v.clone())
-    }
-    fn put(&self, key: String, v: &V) {
-        let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if c.len() >= SEARCH_CACHE_MAX {
-            c.retain(|_, (at, _)| at.elapsed() < SEARCH_TTL);
-            if c.len() >= SEARCH_CACHE_MAX {
-                c.clear();
-            }
-        }
-        c.insert(key, (Instant::now(), v.clone()));
     }
 }
 
@@ -1098,113 +1419,167 @@ impl<T: HttpTransport> MusicSearch<T> {
     pub fn new(client: MusicBrainzClient<T>) -> Self {
         MusicSearch {
             client: Arc::new(client),
-            cache: Mutex::new(HashMap::new()),
-            tracks: TtlCache::new(),
-            albums: TtlCache::new(),
+            found: Arc::new(Found {
+                artists: Stock::new(SEARCH_TTL),
+                albums: Stock::new(SEARCH_TTL),
+            }),
+            tracks: Arc::new(Stock::new(SEARCH_TTL)),
+            albums: Arc::new(Stock::new(ALBUM_TTL)),
             artists: Arc::default(),
             reading: Arc::default(),
+            looking: Arc::default(),
         }
     }
 
-    /// Keeps the discographies in `dir`, so a page is there at once also after a restart.
+    /// Keeps the discographies and the pages of albums in `dir`, so a page is there at once also
+    /// after a restart.
     #[must_use]
     pub fn with_shelf(mut self, dir: std::path::PathBuf) -> Self {
+        self.albums = Arc::new(Stock::within(ALBUM_TTL, dir.join("albums")));
         self.artists = Arc::new(Shelf {
             dir: Some(dir),
             ..Shelf::default()
         });
         self
     }
-
-    fn cached(&self, key: &str) -> Option<MusicSearchResult> {
-        let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        c.get(key)
-            .filter(|(at, _)| at.elapsed() < SEARCH_TTL)
-            .map(|(_, r)| r.clone())
-    }
-
-    fn remember(&self, key: String, r: &MusicSearchResult) {
-        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if c.len() >= SEARCH_CACHE_MAX {
-            c.retain(|_, (at, _)| at.elapsed() < SEARCH_TTL);
-            if c.len() >= SEARCH_CACHE_MAX {
-                c.clear();
-            }
-        }
-        c.insert(key, (Instant::now(), r.clone()));
-    }
-
-    pub async fn search_text(&self, text: &str) -> Result<MusicSearchResult> {
-        let q = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if q.chars().count() < 2 || q.chars().count() > 100 {
-            return Err(EngineError::invalid("q", "2 to 100 characters"));
-        }
-        let key = q.to_lowercase();
-        if let Some(hit) = self.cached(&key) {
-            return Ok(hit);
-        }
-        let map = |e: MbError| match e {
-            MbError::RateLimited(after) => EngineError::Busy {
-                retry_after: Duration::from_secs(after.unwrap_or(5).clamp(1, 120)),
-            },
-            _ => EngineError::External {
-                provider: "musicbrainz".into(),
-            },
-        };
-        // Two calls, one after the other: the limiter spaces them a second apart.
-        let _ahead = self.client.ahead();
-        let artists = self
-            .client
-            .search_artists(&q, SEARCH_LIMIT)
-            .await
-            .map_err(map)?;
-        let albums = self
-            .client
-            .search_albums(&q, SEARCH_LIMIT)
-            .await
-            .map_err(map)?;
-        let r = MusicSearchResult { artists, albums };
-        self.remember(key, &r);
-        Ok(r)
-    }
-
-    /// Recordings for one text, cached like the rest of the search.
-    pub async fn search_tracks_text(&self, text: &str) -> Result<Vec<MusicTrackHit>> {
-        let q = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if q.chars().count() < 2 || q.chars().count() > 100 {
-            return Err(EngineError::invalid("q", "2 to 100 characters"));
-        }
-        let key = q.to_lowercase();
-        if let Some(hit) = self.tracks.get(&key) {
-            return Ok(hit);
-        }
-        let _ahead = self.client.ahead();
-        let r = self
-            .client
-            .search_recordings(&q, SEARCH_LIMIT)
-            .await
-            .map_err(mb_err)?;
-        self.tracks.put(key, &r);
-        Ok(r)
-    }
 }
 
 impl<T: HttpTransport + 'static> MusicSearch<T> {
+    /// Looks for a text. Both halves are asked side by side, each tells as soon as it is there, and
+    /// the search is finished and kept also when whoever asked gave up. A half that is known is not
+    /// asked again.
+    fn look(&self, key: &str, text: &str, urgency: Urgency) -> watch::Receiver<Look> {
+        let mut looking = self.looking.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((l, rank)) = looking.get(key).filter(|l| l.0.has_changed().is_ok()) {
+            self.client.raise(rank, urgency);
+            return l.clone();
+        }
+        let (artists, albums) = (self.found.artists.held(key), self.found.albums.held(key));
+        let (tell, answer) = watch::channel(Look::default());
+        let rank = Rank::from(urgency);
+        looking.insert(key.to_owned(), (answer.clone(), rank.clone()));
+        let (client, found) = (Arc::clone(&self.client), Arc::clone(&self.found));
+        let (all, key, text) = (Arc::clone(&self.looking), key.to_owned(), text.to_owned());
+        tokio::spawn(async move {
+            let who = async {
+                let r = match artists {
+                    Some((a, true)) => Ok(a),
+                    _ => {
+                        let tell = |a| {
+                            tell.send_modify(|l| {
+                                l.artists = Some(Ok(a));
+                                l.more_artists = true;
+                            });
+                        };
+                        let r = client.look_for_artists(&rank, &text, tell).await;
+                        if let Ok(a) = &r {
+                            found.artists.put(&key, a).await;
+                        }
+                        r
+                    }
+                };
+                tell.send_modify(|l| {
+                    // Those of the songs stay when the search itself failed.
+                    if r.is_ok() || !l.more_artists {
+                        l.artists = Some(r);
+                    }
+                    l.more_artists = false;
+                });
+            };
+            let what = async {
+                let r = match albums {
+                    Some((a, true)) => Ok(a),
+                    _ => {
+                        let r = client.look_for::<MusicAlbumHit>(&rank, &text).await;
+                        if let Ok(a) = &r {
+                            found.albums.put(&key, a).await;
+                        }
+                        r
+                    }
+                };
+                tell.send_modify(|l| l.albums = Some(r));
+            };
+            tokio::join!(who, what);
+            all.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        });
+        answer
+    }
+
+    /// Both halves as they are kept, and whether they are young.
+    fn kept_search(&self, key: &str) -> Option<(MusicSearchResult, bool)> {
+        let (artists, a) = self.found.artists.held(key)?;
+        let (albums, b) = self.found.albums.held(key)?;
+        Some((MusicSearchResult { artists, albums }, a && b))
+    }
+
+    async fn search_until(
+        &self,
+        text: &str,
+        enough: impl Fn(&Look) -> bool,
+    ) -> Result<SearchSoFar> {
+        let (key, q) = typed(text)?;
+        if let Some((found, young)) = self.kept_search(&key) {
+            if !young && self.found.artists.may_renew(&key) {
+                drop(self.look(&key, &q, Urgency::Background));
+            }
+            return Ok(SearchSoFar {
+                found,
+                whole: true,
+                reading: false,
+            });
+        }
+        let mut look = self.look(&key, &q, Urgency::Search);
+        let now = match look.wait_for(enough).await {
+            Ok(l) => l.now(),
+            Err(_) => Err(MbError::Network),
+        };
+        now.map_err(mb_err)
+    }
+
+    pub async fn search_text(&self, text: &str) -> Result<MusicSearchResult> {
+        Ok(self.search_until(text, Look::over).await?.found)
+    }
+
+    /// Recordings for one text, kept like the rest of the search.
+    pub async fn search_tracks_text(&self, text: &str) -> Result<Vec<MusicTrackHit>> {
+        let (key, q) = typed(text)?;
+        let ask = |client: Arc<MusicBrainzClient<T>>, kept: Arc<Stock<_>>, urgency: Urgency| {
+            let key = key.clone();
+            async move {
+                let r = client
+                    .look_for::<MusicTrackHit>(&urgency.into(), &q)
+                    .await?;
+                kept.put(&key, &r).await;
+                Ok::<_, MbError>(r)
+            }
+        };
+        let (client, kept) = (Arc::clone(&self.client), Arc::clone(&self.tracks));
+        if let Some((hits, young)) = self.tracks.held(&key) {
+            if !young && self.tracks.may_renew(&key) {
+                tokio::spawn(ask(client, kept, Urgency::Background));
+            }
+            return Ok(hits);
+        }
+        ask(client, kept, Urgency::Search).await.map_err(mb_err)
+    }
+
     /// The reading of an artist. It runs on its own: it is finished and kept also when whoever asked
     /// gave up, and nobody starts a second one beside it.
-    fn read(&self, id: &str) -> watch::Receiver<Reading> {
+    fn read(&self, id: &str, urgency: Urgency) -> watch::Receiver<Reading> {
         let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
         // A reading that broke off has nobody left who tells: it is started anew.
-        if let Some(r) = reading.get(id).filter(|r| r.has_changed().is_ok()) {
+        if let Some((r, rank)) = reading.get(id).filter(|r| r.0.has_changed().is_ok()) {
+            self.client.raise(rank, urgency);
             return r.clone();
         }
         let (tell, answer) = watch::channel(Reading::default());
-        reading.insert(id.to_owned(), answer.clone());
+        let rank = Rank::from(urgency);
+        reading.insert(id.to_owned(), (answer.clone(), rank.clone()));
         let (client, artists) = (Arc::clone(&self.client), Arc::clone(&self.artists));
         let (all, id) = (Arc::clone(&self.reading), id.to_owned());
         tokio::spawn(async move {
             let r = client
-                .read_artist(&id, |d| tell.send_modify(|r| r.so_far = Some(d)))
+                .read_artist(&id, &rank, |d| tell.send_modify(|r| r.so_far = Some(d)))
                 .await;
             match &r {
                 Ok(Some((d, extent))) => {
@@ -1219,7 +1594,14 @@ impl<T: HttpTransport + 'static> MusicSearch<T> {
                         MbError::RateLimited(Some(s)) => Duration::from_secs((*s).min(120)),
                         _ => Duration::ZERO,
                     };
-                    artists.leave_alone(&id, named.max(ARTIST_COOL));
+                    // It asks for a breath only, and somebody may stand before the page.
+                    let short = named > Duration::ZERO && named.as_secs() <= RETRY_WAIT_MAX;
+                    let rest = if short {
+                        A_BREATH
+                    } else {
+                        named.max(ARTIST_COOL)
+                    };
+                    artists.leave_alone(&id, rest);
                 }
             }
             all.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -1249,7 +1631,7 @@ impl<T: HttpTransport + 'static> MusicSearch<T> {
         if let Some(left) = self.artists.cooling(&id) {
             return old(Self::resting(left));
         }
-        let mut answer = self.read(&id);
+        let mut answer = self.read(&id, Urgency::Pictures);
         let end = match answer.wait_for(|r| r.end.is_some()).await {
             Ok(r) => r.end.clone(),
             Err(_) => None,
@@ -1259,6 +1641,27 @@ impl<T: HttpTransport + 'static> MusicSearch<T> {
             Ok(r) => Ok(r.map(|(d, _)| d)),
             Err(e) => old(e),
         }
+    }
+
+    /// Reads the albums of an artist when there are none or old ones, while nobody else needs the line.
+    /// `false`: there was nothing to do.
+    pub async fn warm(&self, artist: &str) -> engine_domain::Result<bool> {
+        let id = artist.to_ascii_lowercase();
+        let good =
+            |k: KeptArtist| k.whole() && unix_now().checked_sub(k.at).is_some_and(|a| a < WARM_TTL);
+        if !is_uuid(&id)
+            || self.artists.get(&id).await.is_some_and(good)
+            || self.artists.cooling(&id).is_some()
+        {
+            return Ok(false);
+        }
+        let mut answer = self.read(&id, Urgency::Background);
+        let end = match answer.wait_for(|r| r.end.is_some()).await {
+            Ok(r) => r.end.clone(),
+            Err(_) => None,
+        };
+        end.unwrap_or(Err(MbError::Network)).map_err(mb_err)?;
+        Ok(true)
     }
 
     async fn so_far(&self, id: String) -> std::result::Result<Option<ArtistSoFar>, MbError> {
@@ -1280,7 +1683,13 @@ impl<T: HttpTransport + 'static> MusicSearch<T> {
         if let Some(left) = self.artists.cooling(&id) {
             return kept.map_or(Err(Self::resting(left)), |k| known(k, false));
         }
-        let mut answer = self.read(&id);
+        // With something to show nobody waits for the rest of it.
+        let urgency = match &kept {
+            None => Urgency::Page,
+            Some(k) if k.whole() => Urgency::Background,
+            Some(_) => Urgency::Search,
+        };
+        let mut answer = self.read(&id, urgency);
         if let Some(k) = kept {
             return known(k, true);
         }
@@ -1311,6 +1720,24 @@ impl<T: HttpTransport + 'static> MusicCatalog for MusicSearch<T> {
         let text = text.to_owned();
         Box::pin(async move { self.search_text(&text).await })
     }
+    fn search_so_far(&self, text: &str) -> CatalogAnswer<'_, SearchSoFar> {
+        let text = text.to_owned();
+        let enough = |l: &Look| l.any() || l.over();
+        Box::pin(async move { self.search_until(&text, enough).await })
+    }
+    fn search_kept(&self, text: &str) -> Option<SearchSoFar> {
+        let (key, _) = typed(text).ok()?;
+        if let Some((found, _)) = self.kept_search(&key) {
+            return Some(SearchSoFar {
+                found,
+                whole: true,
+                reading: false,
+            });
+        }
+        let looking = self.looking.lock().unwrap_or_else(|e| e.into_inner());
+        let now = looking.get(&key)?.0.borrow().clone();
+        now.now().ok()
+    }
     fn search_tracks(&self, text: &str) -> CatalogAnswer<'_, Vec<MusicTrackHit>> {
         let text = text.to_owned();
         Box::pin(async move { self.search_tracks_text(&text).await })
@@ -1318,14 +1745,27 @@ impl<T: HttpTransport + 'static> MusicCatalog for MusicSearch<T> {
     fn album_detail(&self, release_group: &str) -> CatalogAnswer<'_, Option<MusicAlbumDetail>> {
         let id = release_group.to_ascii_lowercase();
         Box::pin(async move {
-            if let Some(d) = self.albums.get(&id) {
+            if !is_uuid(&id) {
+                return Ok(None);
+            }
+            let ask = |client: Arc<MusicBrainzClient<T>>, kept: Arc<Stock<_>>| {
+                let id = id.clone();
+                async move {
+                    let d = client.album_detail(&id).await?;
+                    if let Some(d) = &d {
+                        kept.put(&id, d).await;
+                    }
+                    Ok::<_, MbError>(d)
+                }
+            };
+            let (client, albums) = (Arc::clone(&self.client), Arc::clone(&self.albums));
+            if let Some((d, young)) = self.albums.get(&id).await {
+                if !young && self.albums.may_renew(&id) {
+                    tokio::spawn(ask(client, albums));
+                }
                 return Ok(Some(d));
             }
-            let d = self.client.album_detail(&id).await.map_err(mb_err)?;
-            if let Some(d) = &d {
-                self.albums.put(id, d);
-            }
-            Ok(d)
+            ask(client, albums).await.map_err(mb_err)
         })
     }
     fn artist_detail(&self, artist: &str) -> CatalogAnswer<'_, Option<MusicArtistDetail>> {
@@ -1417,6 +1857,22 @@ impl<T: HttpTransport + 'static> MusicAlbumInfo for MusicSearch<T> {
     fn track_facts(&self, recording: &str) -> CatalogAnswer<'_, Option<TrackFacts>> {
         let id = recording.to_ascii_lowercase();
         Box::pin(async move { self.client.lookup_recording(&id).await.map_err(mb_err) })
+    }
+    fn song_places(&self, recording: &str) -> CatalogAnswer<'_, Vec<SongPlace>> {
+        let id = recording.to_owned();
+        Box::pin(async move { self.client.song_places(&id).await.map_err(mb_err) })
+    }
+    fn same_song_places(
+        &self,
+        r: &str,
+        title: &str,
+        artist: &str,
+    ) -> CatalogAnswer<'_, Vec<SongPlace>> {
+        let (id, title, artist) = (r.to_owned(), title.to_owned(), artist.to_owned());
+        Box::pin(async move {
+            let found = self.client.same_song_places(&id, &title, &artist).await;
+            found.map_err(mb_err)
+        })
     }
     fn tracks(&self, release_group: &str) -> AlbumFut<'_> {
         let rg = release_group.to_ascii_lowercase();
@@ -1745,7 +2201,10 @@ impl<T: HttpTransport> MusicBrainzJob<T> {
             item_id: item,
             provider,
             external_id: id.to_owned(),
-            confidence: Some(LOOKUP_CONFIDENCE),
+            confidence: Some(match provider {
+                Provider::MusicBrainzArtist => ARTIST_LOOKUP_CONFIDENCE,
+                _ => LOOKUP_CONFIDENCE,
+            }),
             fetched_at: (self.env.clock)(),
         });
         if let Err(e) = r {
@@ -1838,35 +2297,119 @@ impl<T: HttpTransport> MusicBrainzJob<T> {
         Ok(pass)
     }
 
+    /// The looked-up id of an artist from before namesakes were told apart: it may be that of
+    /// another one. `None` inside: no id yet. `None`: the id they have is right.
+    fn doubted(&self, row: &ItemRow) -> Option<Option<String>> {
+        if !Self::has(row, Provider::MusicBrainzArtist) {
+            return Some(None);
+        }
+        let refs = self.env.refs.list(row.id).ok()?;
+        let r = refs
+            .into_iter()
+            .find(|r| r.provider == Provider::MusicBrainzArtist)?;
+        r.confidence
+            .is_some_and(|c| c < ARTIST_LOOKUP_CONFIDENCE)
+            .then_some(Some(r.external_id))
+    }
+
+    /// Nobody can say who the artist is: an id that was only a guess goes.
+    fn stays_unknown(&self, row: &ItemRow, guessed: Option<&String>) {
+        if guessed.is_some()
+            && let Err(e) = (self.env.items).settle_artist(row.id, &ArtistFix::default())
+        {
+            tracing::warn!(error = %e, "guessed MusicBrainz id not removed");
+        }
+    }
+
     async fn artist(&self, row: &ItemRow, pass: &mut MbPass) -> std::result::Result<(), MbError> {
-        if Self::has(row, Provider::MusicBrainzArtist) {
+        let Some(guessed) = self.doubted(row) else {
             return Ok(());
-        }
-        let key = cache_key("artist", &norm(&row.title));
-        match self.cached(&key) {
-            Some(None) => return Ok(()),
-            Some(Some(v)) => {
-                if let Some(id) = v["id"].as_str() {
-                    self.set_ref(row.id, Provider::MusicBrainzArtist, id);
+        };
+        let name = cache_key("artist", &norm(&row.title));
+        let called = match self.cached(&name) {
+            Some(None) => Called::Nobody,
+            Some(Some(v)) => match (v["id"].as_str(), v["several"].as_array()) {
+                (Some(id), _) => {
                     pass.from_cache += 1;
+                    Called::One(id.to_owned())
                 }
-                return Ok(());
+                (_, ids) => {
+                    let ids = ids.into_iter().flatten();
+                    Called::Several(ids.filter_map(|i| Some(i.as_str()?.to_owned())).collect())
+                }
+            },
+            None => {
+                pass.requests += 1;
+                let called = self.client.called(&row.title).await?;
+                self.unpause();
+                let answer = match &called {
+                    Called::Nobody => self.miss(),
+                    Called::One(id) => {
+                        pass.found += 1;
+                        serde_json::json!({ "id": id })
+                    }
+                    Called::Several(ids) => serde_json::json!({ "several": ids }),
+                };
+                self.remember(&name, answer);
+                called
             }
-            None => {}
-        }
-        pass.requests += 1;
-        let found = self.client.find_artist(&row.title).await?;
-        self.unpause();
-        match found {
-            Some(id) => {
-                self.remember(&key, serde_json::json!({ "id": id }));
-                self.set_ref(row.id, Provider::MusicBrainzArtist, &id);
-                pass.found += 1;
-            }
-            // Nothing sure, or several artists of that name: a miss.
-            None => self.remember(&key, self.miss()),
+        };
+        let id = match called {
+            Called::Nobody => None,
+            // The library keeps two apart who are written so ("NOVA", "Nova"). That MusicBrainz knows
+            // one of them does not say which: the albums do.
+            Called::One(id) if self.has_namesakes(row) => self.one_of(row, &[id], pass).await?,
+            Called::One(id) => Some(id),
+            Called::Several(ids) => self.one_of(row, &ids, pass).await?,
+        };
+        match id {
+            Some(id) => self.set_ref(row.id, Provider::MusicBrainzArtist, &id),
+            None => self.stays_unknown(row, guessed.as_ref()),
         }
         Ok(())
+    }
+
+    /// Whether the library has another artist of that name.
+    fn has_namesakes(&self, row: &ItemRow) -> bool {
+        let key = row.logical_key.trim_start_matches("artist:");
+        let key = format!("artist:{}", artist_part(key).0);
+        let all = self.env.items.namesakes(row.library_id, &key);
+        all.is_ok_and(|all| (all.songs.iter()).any(|s| all.artists[s.artist].id != row.id))
+    }
+
+    /// Who of several by one name this artist is. Asked again when the library holds more of them.
+    async fn one_of(
+        &self,
+        row: &ItemRow,
+        ids: &[String],
+        pass: &mut MbPass,
+    ) -> std::result::Result<Option<String>, MbError> {
+        let Ok(held) = Held::of(&*self.env.items, row.id, &row.title) else {
+            return Ok(None);
+        };
+        let key = cache_key("artist", &format!("{}\n{}", row.id, held.key()));
+        if let Some(known) = self.cached(&key) {
+            return Ok(known.and_then(|v| Some(v["id"].as_str()?.to_owned())));
+        }
+        let found = self
+            .client
+            .made_by(&row.title, ids, &held, &mut pass.requests)
+            .await?;
+        self.unpause();
+        match &found.who {
+            Some(id) => {
+                self.remember(&key, serde_json::json!({ "id": id }));
+                pass.found += 1;
+            }
+            None => self.remember(&key, self.miss()),
+        }
+        if !found.parted.is_empty() {
+            pass.found += 1;
+            if let Err(e) = self.env.items.albums_are_by(found.parted) {
+                tracing::warn!(error = %e, "whose the albums are was not stored");
+            }
+        }
+        Ok(found.who)
     }
 
     async fn album(&self, row: &ItemRow, pass: &mut MbPass) -> std::result::Result<(), MbError> {
@@ -1886,13 +2429,19 @@ impl<T: HttpTransport> MusicBrainzJob<T> {
             .iter()
             .find(|(p, _)| *p == Provider::MusicBrainzReleaseGroup)
             .map(|(_, v)| v.clone());
+        let artist_id = artist
+            .provider_ids
+            .iter()
+            .find(|(p, _)| *p == Provider::MusicBrainzArtist)
+            .map(|(_, v)| v.as_str());
         let key = cache_key(
             "album",
             &format!(
-                "{}\n{}\n{}",
+                "{}\n{}\n{}{}",
                 norm(&artist.title),
                 norm(&row.title),
-                hint.as_deref().unwrap_or("")
+                hint.as_deref().unwrap_or(""),
+                artist_id.map(|i| format!("\n{i}")).unwrap_or_default()
             ),
         );
         let apply = |s: &Self, album: &str, rg: Option<&str>| {
@@ -1915,7 +2464,7 @@ impl<T: HttpTransport> MusicBrainzJob<T> {
         pass.requests += 1;
         let found = self
             .client
-            .find_album(&artist.title, &row.title, hint.as_deref())
+            .find_album(&artist.title, artist_id, &row.title, hint.as_deref())
             .await?;
         self.unpause();
         match found {

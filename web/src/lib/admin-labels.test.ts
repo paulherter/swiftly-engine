@@ -23,7 +23,7 @@ describe('lightLine', () => {
   it('names a proxy that is not listed or says nothing, with the way out', () => {
     const proxy = (code: string) => ({ ...base, id: 'proxy', code, args: { address: '192.168.1.10' } });
     expect(proxyTitle(proxy('proxy_unlisted'), tr)).toBe('Proxy 192.168.1.10 ist nicht eingetragen');
-    expect(lightLine(proxy('proxy_unlisted'), tr)).toMatch(/Trag 192\.168\.1\.10 unter trusted_proxies/);
+    expect(lightLine(proxy('proxy_unlisted'), tr)).toMatch(/Fernzugriff und vertrau 192\.168\.1\.10/);
     expect(proxyTitle(proxy('proxy_quiet'), tr)).toBe('Proxy 192.168.1.10 sagt nicht, wer kommt');
     expect(lightLine(proxy('proxy_quiet'), tr)).toMatch(/X-Forwarded-For/);
     expect(proxyTitle(proxy('proxy_range'), tr)).toBe('Proxy 192.168.1.10 steht in einem zu großen Bereich');

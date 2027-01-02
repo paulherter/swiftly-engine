@@ -6,9 +6,10 @@
   import { sameVersion } from '#lib/extras-rules';
   import { isShelfItem } from '#lib/state/shelves';
   import { resolve } from '$app/paths';
-  import { v1, ApiError, browserCapabilities, engineUrl, forgetLineSpeed, measureBandwidth, networkNo } from '#lib/api/client';
+  import { nextIn, startIn } from '#lib/play-order';
+  import { v1, ApiError, browserCapabilities, engineUrl, forgetLineSpeed, measureBandwidth, networkNo, noteLineSpeed } from '#lib/api/client';
   import { numberOf, type ErrorNumber } from '#lib/api/core';
-  import type { Item, MediaFile, PlanPart, PlanResponse } from '#lib/api/types';
+  import type { Item, MediaFile, PlanLevel, PlanPart, PlanResponse } from '#lib/api/types';
   import { holdLine, lineFree } from '#lib/player/live-line';
   import { enterFullscreen, enterOnRotate, exitFullscreen, fsApi, isFullscreen } from '#lib/player/fullscreen';
   import type { MenuInput } from '#lib/player/menus';
@@ -49,8 +50,10 @@
   import NextCard from '#lib/player/ui/NextCard.svelte';
   import type { QualityLevel } from '#lib/player/engine/types';
   import { askedLimit, converts, fileKbps, forRate, onlyRate, levelFor, readQuality, running, stepLevel, stepName, stepsBelow, writeQuality, type Quality } from '#lib/player/quality';
-  import { AUTO_TOP, startKbps, isLiveConversion, ladderTop, ladderUrl, limitedUrl, room, warmLadder } from '#lib/player/live-ladder';
-  import { SKIP_S, audioFile, audioRoute, awayWaitMs, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, mayRenew, needsHlsFor, placeFile, planLimit, planNeedsPlayer, ranDry, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedNumber, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
+  import { choiceOf, chosen, levelId, levelRow, readFollow, startLevel, writeFollow } from '#lib/player/levels';
+  import { levelsOn } from '#lib/player/levels-on';
+  import { AUTO_TOP, readLadder, startKbps, isLiveConversion, ladderTop, ladderUrl, limitedUrl, room, warmLadder } from '#lib/player/live-ladder';
+  import { SKIP_S, audioFile, audioRoute, awayWaitMs, busyNext, stationWaitMs, clock, endsAt, fontPath, hlsPath, isHls, mayRenew, needsHlsFor, nextWay, placeFile, planLimit, planNeedsPlayer, ranDry, resumeMs, sigOf, subFormat, subtitleFile, subtitlePath, trackName, trackTech, unsupportedCauses, unsupportedNumber, unsupportedReason, type PlayerView, type SubState } from '#lib/player/logic';
   import { NativeEngine, ownHlsPlayer } from '#lib/player/engine/native';
   import { SideAudio, type SideState } from '#lib/player/engine/sideaudio';
   import { decoderPresent, setSideAudioSetting, sideAudioSetting, sideAudioSupported } from '#lib/player/engine/sideaudio/availability';
@@ -183,7 +186,7 @@
   function lineNow() {
     if (line && lineOf === networkNo()) return line;
     lineOf = networkNo();
-    return (line = measureBandwidth());
+    return (line = measureBandwidth(levelsOn() && !follow && quality === undefined));
   }
   let levels = $state<QualityLevel[]>([]);
   let curLevel = $state(-1);
@@ -194,6 +197,12 @@
   // The film is converted while it plays and its list knows several qualities: a change needs no new start. `held` = the step that was chosen in it.
   let converting = $state(false);
   let held = $state<number | undefined>();
+  // The list of everything the film has (`levelsUrl`) runs: these are its levels. `pin` = the one it stays on.
+  let listed = $state<PlanLevel[]>([]);
+  let pin = $state<string | undefined>();
+  let follow = $state(readFollow());
+  /** How high the picture is that shows right now: Safari's own player tells no more of its level. */
+  let shownH = $state(0);
   // Another quality of the same film is on its way, and the one that runs goes on until it is there; `ranIn` is what was chosen for that one.
   let runsOn = false;
   let ranIn: Quality;
@@ -210,6 +219,8 @@
   // One quiet retry when the first picture does not come (a cold remux can miss the first segment's wait).
   let started = false;
   let retried = false;
+  // Ways of this film that did not play in this browser (the plan leaves them out).
+  let tried: string[] = [];
   // When the running film last got a new session and how much of it was played since (a jump is no playing). While it waits for
   // one, a server that is away is asked again.
   let renewedAt = 0;
@@ -248,7 +259,7 @@
       [caps, lineKbps] = await Promise.all([browserCapabilities(), lineNow()]);
       if (my !== loadToken) return;
       const part = into ? { fileId: into.fileId, atMs: Math.max(0, at - into.offsetMs) } : partAt(parts, at);
-      const p = await v1.plan({ itemId: item.id, fileId: part?.fileId ?? fileId, capabilities: caps, startMs: part?.atMs ?? at, audioIndex, subtitleIndex: undefined, maxBitrateKbps: askedLimit(quality, lineKbps) });
+      const p = await v1.plan({ itemId: item.id, fileId: part?.fileId ?? fileId, capabilities: caps, startMs: part?.atMs ?? at, audioIndex, subtitleIndex: undefined, maxBitrateKbps: askedLimit(quality, lineKbps), failed: tried.length ? tried : undefined, ...(levelsOn() && !castHere && !tried.length ? { levels: true, automatic: quality === undefined } : {}) });
       // The answer came too late: the server has already opened this session, so it is ended here.
       if (my !== loadToken) return dropSession(p.playSessionId, keep);
       opened = p;
@@ -286,11 +297,15 @@
         else if (showable.some((s) => s.index === start)) subIndex = start;
         else subIndex = defaultSubtitle(showable, prefs, audioTracks.find((a) => a.index === playing)?.language);
       }
-      const ladder = !p.ladderUrl || audioIndex !== undefined ? await liveLadder(p) : undefined;
+      const list = listOf(p);
+      const own = ownHls();
+      const ladder = !list && (!p.ladderUrl || audioIndex !== undefined) ? await liveLadder(p) : undefined;
       if (my !== loadToken) return tooLate(p, keep);
       // A slow line with a pre-made ladder: one master (original + optimized), the player's ABR switches.
       // A chosen audio track is not in the ladder (it carries the default one), so then the plan decides alone.
-      if (p.ladderUrl && audioIndex === undefined) {
+      if (list) {
+        p.hls = list.pin && own ? await levelAddress(p.levelsUrl!, list.pin) : p.levelsUrl;
+      } else if (p.ladderUrl && audioIndex === undefined) {
         p.hls = p.ladderUrl;
       } else if (ladder) {
         p.hls = ladder;
@@ -307,8 +322,10 @@
         // The first open of a file can take the engine half a minute (it reads the whole file for its cut
         // points); Safari's and hls.js' own playlist wait is shorter and ends in an error. Ask once here,
         // without a time limit, so the player gets an answer that is already there.
-        const warm = ladder
-          ? await warmLadder(engineUrl(ladder), quality === 0 ? Infinity : (quality ?? startKbps(lineKbps)), runsOn && !castHere ? p.startMs / 1000 + 1 : undefined)
+        const many = list ? !(list.pin && own) && p.levelsUrl : ladder;
+        const held = list?.pin && p.levels?.find((l) => l.id === list.pin)?.bitrateKbps;
+        const warm = many
+          ? await warmLadder(engineUrl(many), held || (quality === 0 ? Infinity : quality && quality > 0 ? quality : startKbps(lineKbps)), runsOn && !castHere ? p.startMs / 1000 + 1 : undefined)
           : await fetch(engineUrl(p.hls ?? p.url), { credentials: 'same-origin' }).catch(() => null);
         if (my !== loadToken) return tooLate(p, keep);
         if (!warm || warm.status === 429) {
@@ -327,6 +344,8 @@
       }
       session = p.playSessionId;
       converting = !!ladder;
+      listed = list ? p.levels! : [];
+      pin = list?.pin;
       held = undefined;
       planAudio = p.audioIndex;
       renewing = false;
@@ -381,6 +400,22 @@
     waiting = !castHere && !!video && !video.paused && video.readyState < 3;
     if (broke) failed();
     else engine?.hold(false);
+  }
+
+  /** Whether this plan plays the list of everything the film has, and on which level it stays. Undefined: the file or something else. */
+  function listOf(p: PlanResponse): { pin?: string } | undefined {
+    if (!p.levelsUrl || !p.levels?.length || live || castHere) return undefined;
+    if (quality === undefined) return !p.followLine ? undefined : follow ? {} : { pin: startLevel(p.levels, lineKbps)?.id };
+    const l = chosen(p.levels, quality);
+    // The file as it is needs no list, and a step nothing here keeps to is asked for by itself.
+    if (!l || l.kind === 'original' || (quality > 0 && l.bitrateKbps > quality * 1.05)) return undefined;
+    return { pin: l.id };
+  }
+  /** The address of one level: Safari's own player cannot be held on one. */
+  async function levelAddress(list: string, id: string): Promise<string> {
+    const base = new URL(engineUrl(list), location.href).href;
+    const r = await fetch(base, { credentials: 'same-origin' });
+    return (r.ok && readLadder(await r.text(), base).find((l) => levelId(l.url) === id)?.url) || list;
   }
 
   /** The list of qualities for a film that is converted while it plays; undefined = the plan is something else. */
@@ -451,6 +486,7 @@
     loaded = null;
     started = false;
     retried = false;
+    tried = [];
     renewedAt = renewedPlayed = 0;
     renewing = false;
     away = false;
@@ -574,6 +610,10 @@
     // start() reads `video` (endSession) and writes view/item; tracked, those would restart the title
     untrack(() => void start());
   });
+  $effect(() => {
+    const list = queryParam(page.url, 'list');
+    if (list && id) void startIn(list, id);
+  });
 
   // Started from a playlist (`?list=`): when the title ends, the next one of that list follows (from its start).
   async function nextInList() {
@@ -581,11 +621,9 @@
     if (!list || gone) return;
     const my = loadToken;
     try {
-      const p = await v1.playlist(list, { limit: 500 });
+      const next = await nextIn(list, id);
       if (my !== loadToken) return;
-      const at = p.items.findIndex((r) => r.item.id === id);
-      const next = at >= 0 ? p.items[at + 1] : undefined;
-      if (next) await goto(`${resolve('/play/[id]', { id: next.item.id })}?list=${list}&start=0`, { replace: true });
+      if (next) await goto(`${resolve('/play/[id]', { id: next })}?list=${list}&start=0`, { replace: true });
     } catch {
       // The list is gone or the server is: stay on the last picture.
     }
@@ -623,6 +661,13 @@
           // A ladder of prepared versions starts at the chosen limit; later the person picks from the ladder itself.
           const first = !levels.length && e.levels.length > 1;
           levels = e.levels;
+          if (listed.length) {
+            curLevel = e.current;
+            autoLevel = e.auto;
+            const n = pin ? levels.findIndex((l) => l.id === pin) : -1;
+            if (first && n >= 0) engine?.setQuality(n);
+            return;
+          }
           if (first && (quality || (converting && quality === 0))) {
             engine?.setQuality(levelFor(levels, quality || Infinity));
             // The level event for this comes with its first picture.
@@ -771,6 +816,40 @@
   async function pickQuality(kbps: Quality) {
     if (await limitTo(kbps)) writeQuality(kbps);
   }
+  /** A level of the film, picked by hand; undefined = by itself. In the running list nothing is loaded anew. */
+  async function pickLevel(l: PlanLevel | undefined) {
+    const q = l && choiceOf(l);
+    if (listed.length && !casting && !ownHls()) {
+      stay();
+      const on = l ?? (follow ? undefined : startLevel(listed, engine?.lineKbps ?? lineKbps));
+      quality = q;
+      pin = on?.id;
+      engine?.setQuality(on ? levels.findIndex((x) => x.id === on.id) : -1);
+      return writeQuality(q);
+    }
+    if (q === quality) return;
+    if (!runsOn) ranIn = quality;
+    quality = q;
+    if ((await replan(undefined, undefined, view.kind === 'ready' && (started || casting))) && view.kind === 'ready' && quality === q) writeQuality(q);
+  }
+  /** Whether the automatic may change while the film plays. Off: it stays where it is. */
+  function setFollow(on: boolean) {
+    follow = on;
+    writeFollow(on);
+    if (quality !== undefined || !listed.length || ownHls()) return;
+    const n = on ? -1 : curLevel;
+    pin = on ? undefined : levels[n]?.id;
+    engine?.setQuality(n);
+  }
+  let dry: ReturnType<typeof setTimeout> | undefined;
+  /** The file itself ran out of data though its line was measured as fast: from here on the list of the film follows the line. */
+  function leaveFile() {
+    clearTimeout(dry);
+    if (quality !== undefined || !follow || listed.length || casting || live || view.kind !== 'ready' || (view.plan.levels?.length ?? 0) < 2) return;
+    dry = setTimeout(() => {
+      if (waiting && !gone && !runsOn && !moving && video && !video.paused) void replan(undefined, undefined, true);
+    }, 600);
+  }
   /**
    * Whether a smaller step would do anything: only a plan says so (the switch of the server, the right of the person). Asked within the
    * session that runs, which stays as it is (`probe`).
@@ -779,7 +858,7 @@
     if (live || casting || view.kind !== 'ready' || !session || !caps) return;
     const p = view.plan;
     const steps = stepsBelow(sourceKbps);
-    if (!steps.length || p.fileId in smaller) return;
+    if (p.levels?.length || !steps.length || p.fileId in smaller) return;
     try {
       smaller[p.fileId] = converts(await v1.plan({ itemId: id, fileId: p.fileId, playSessionId: p.playSessionId, capabilities: caps, startMs: p.startMs, audioIndex, maxBitrateKbps: steps.at(-1), probe: true })) === true;
     } catch {
@@ -815,6 +894,7 @@
     clearTimeout(retryTimer);
     clearTimeout(idleTimer);
     clearTimeout(soon);
+    clearTimeout(dry);
     // After the end of a title its stop is already sent, its stream may still be open.
     if (session && stoppedSession === session) void v1.stopEncoding(session);
     endSession();
@@ -842,6 +922,15 @@
     if (view.kind !== 'ready' || moving) return;
     if (runsOn) return void (broke = true);
     if (renew()) return;
+    // The browser cannot play the way the server chose after all: the next one, at once, in the end a converted picture.
+    // (A stream that did not start is asked for once more first: it may have been the line.)
+    const way = view.plan.method === 'direct_play' || retried ? nextWay(view.plan, tried, started, live) : null;
+    if (way) {
+      tried = way;
+      retried = false;
+      void stepOn();
+      return;
+    }
     if (!live && !started && !retried) {
       retried = true;
       const at = base + view.plan.startMs;
@@ -858,6 +947,15 @@
       engine?.unload();
     }
     view = { kind: 'error', message: t('Das Video lässt sich in deinem Browser nicht abspielen.'), app: true };
+  }
+  /** The same place again, in the next way. */
+  async function stepOn() {
+    const at = started ? place() : base + (view.kind === 'ready' ? view.plan.startMs : 0);
+    const into = partHere();
+    endSession();
+    attached = null;
+    waiting = true;
+    await plan(at, into);
   }
   /** An HLS encode keeps running on the engine until it is told to stop (one per user at a time). */
   async function endStream() {
@@ -1121,7 +1219,9 @@
       stoppedSession = session;
     }
     const pos = kind === 'stop' ? lastPlace() : casting ? Math.round(time) : place();
-    const call = kind === 'stop' ? v1.stop(session, pos) : v1.progress(session, pos, casting ? paused : video.paused, curAudio, subtitleReport(subIndex, subsOff));
+    const line = listed.length && !casting ? engine?.lineKbps : undefined;
+    if (line) noteLineSpeed(line);
+    const call = kind === 'stop' ? v1.stop(session, pos) : v1.progress(session, pos, casting ? paused : video.paused, curAudio, subtitleReport(subIndex, subsOff), line);
     const of = session;
     call.catch((e: unknown) => {
       // Nothing that is watched from here on would be kept.
@@ -1315,6 +1415,19 @@
     const auto = steps.length > 0 && quality === undefined;
     const runs = converting && levels[curLevel] ? stepName(levels[curLevel].bitrateKbps) : now === 0 ? t('Original') : now ? stepName(now) : undefined;
     const on = (k: number) => !auto && now === k;
+    const mine = view.kind === 'ready' ? (view.plan.levels ?? []) : [];
+    const plays = listed.find((l) => l.id === levels[curLevel]?.id) ?? (listed.length ? listed.find((l) => l.height === shownH) : mine.find((l) => l.kind === 'original'));
+    const stays = quality === undefined ? undefined : listed.length ? listed.find((l) => l.id === pin) : chosen(mine, quality);
+    const ofFilm: Pick<MenuInput, 'levels' | 'autoLevel' | 'steps' | 'qualityValue' | 'follow' | 'oneQuality'> | undefined = mine.length
+      ? {
+          levels: mine.map((l) => ({ id: `level:${l.id}`, ...levelRow(l, mine), on: l.id === stays?.id })),
+          autoLevel: { id: 'level:auto', label: t('Automatisch'), detail: !stays && plays ? levelRow(plays, mine).label : undefined, on: !stays },
+          steps: [],
+          oneQuality: mine.length === 1,
+          qualityValue: stays ? levelRow(stays, mine).label : t('Automatisch'),
+          follow: stays ? undefined : follow
+        }
+      : undefined;
     return {
       tab: 'subs',
       live,
@@ -1328,7 +1441,7 @@
       chapters: chapters.map((c, n) => ({ id: `chapter:${n}`, label: c.name || t('Kapitel {n}', { n: n + 1 }), detail: clock(c.from * 1000), on: n === chapterNow })),
       sideOffer: sideOffer ? { on: sideAudioSetting() } : null,
       // The files of a film in parts are no versions: the player goes through them by itself.
-      versions: (parts.length ? [] : files).map((f) => ({ id: `f:${f.id}`, label: f.name, detail: [f.container?.toUpperCase(), size(f.size)].filter(Boolean).join(' · '), on: f.id === (fileId ?? files[0]?.id) })),
+      versions: (parts.length ? [] : files.filter((f) => !mine.some((l) => l.kind === 'file' && l.fileId === f.id))).map((f) => ({ id: `f:${f.id}`, label: f.name, detail: [f.container?.toUpperCase(), size(f.size)].filter(Boolean).join(' · '), on: f.id === (fileId ?? files[0]?.id) })),
       levels: converting ? [] : levels.map(levelPick),
       autoLevel: { id: 'q:-1', label: t('Automatisch'), detail: levelName(levels[curLevel]), on: autoLevel },
       steps: browserPicks
@@ -1339,7 +1452,8 @@
             ...steps.map((s) => ({ id: `limit:${s}`, label: stepName(s), on: on(s) }))
           ],
       qualityValue: auto ? t('Automatisch') : !converting && levels.length > 1 ? (autoLevel ? t('Automatisch') : levelName(levels[curLevel])) : browserPicks ? t('Automatisch') : now === 0 ? t('Original') : steps.includes(now ?? -1) ? stepName(now!) : way,
-      decimal: lang === 'de' ? ',' : '.'
+      decimal: lang === 'de' ? ',' : '.',
+      ...ofFilm
     };
   });
 
@@ -1357,6 +1471,8 @@
     else if (k === 'subbg') (subLook = withGround(subLook, v as SubGround), writeSubLook(subLook), void saveAccountLook({ look: { background: subLook.background } }));
     else if (k === 'subpos') (subLook = { ...subLook, position: v as SubLook['position'] }, writeSubLook(subLook), void saveAccountLook({ look: { position: subLook.position } }), engine?.setSubPosition(subLook.position));
     else if (k === 'q') engine?.setQuality(Number(v));
+    else if (k === 'level') void pickLevel(view.kind === 'ready' ? view.plan.levels?.find((l) => l.id === v) : undefined);
+    else if (k === 'follow') setFollow(!follow);
     else if (k === 'limit') void pickQuality(v === 'auto' ? undefined : Number(v));
     else if (k === 'f') void pickFile(v);
     else if (k === 'chapter') jumpToChapter(Number(v));
@@ -1637,8 +1753,9 @@
     onwaiting={() => {
       waiting = true;
       // The line is slower than it was measured: the next film asks again.
-      if (video && !live && !moving && ranDry(video, started)) forgetLineSpeed();
+      if (video && !live && !moving && ranDry(video, started)) (forgetLineSpeed(), leaveFile());
     }}
+    onresize={() => (shownH = video?.videoHeight ?? 0)}
     onplaying={() => ((waiting = away = paused = false), (started = true), (wanted = undefined), (playingSince ||= Date.now()))}
     oncanplay={() => (waiting = false)}
     ontimeupdate={() => {

@@ -10,6 +10,7 @@ pub mod lidarr;
 pub mod matcher;
 pub mod music;
 pub mod net;
+pub mod playlist_import;
 pub mod prowlarr;
 pub mod rating;
 pub mod sabnzbd;
@@ -25,10 +26,11 @@ pub use brought::{came_from_seerr, seerr_id};
 pub use discover::DiscoverSource;
 pub use lidarr::{HttpLidarrConnector, LidarrApi, LidarrClient, LidarrConnector};
 pub use music::{
-    ArtistNow, ImportTrigger, LidarrInput, LidarrProbe, LidarrProbeInput, LidarrRun, LidarrView,
-    MusicRequests, MusicRequestsConfig, NewMusicRequest, QuarantineView, SlskdInput, SlskdProbe,
-    SlskdProbeInput, SlskdRun, SlskdView, SongAsk, SongFlags, UsenetInput, UsenetProbe,
-    UsenetProbeInput, UsenetRun, UsenetView, WantedView, manages_music,
+    ArtistNow, ChartsInput, ChartsView, ImportTrigger, LidarrInput, LidarrProbe, LidarrProbeInput,
+    LidarrRun, LidarrView, MusicDeletePlan, MusicRequests, MusicRequestsConfig, NewMusicRequest,
+    QuarantineView, SearchNow, SlskdInput, SlskdProbe, SlskdProbeInput, SlskdRun, SlskdView,
+    SongAsk, SongFlags, SongFrom, UsenetInput, UsenetProbe, UsenetProbeInput, UsenetRun,
+    UsenetView, WantedView, asked_by_charts, manages_music,
 };
 pub use prowlarr::{HttpProwlarrConnector, ProwlarrApi, ProwlarrClient, ProwlarrConnector};
 pub use rating::certification_of;
@@ -37,13 +39,14 @@ pub use service::file_delete::{Doomed, Quiet};
 pub use service::{
     ASKS_PER_MINUTE, Actor, Ahead, ApproveOverrides, ArrInput, ArrOptions, ArrView, AutoOutcome,
     AutoRequestView, CALLS_PER_MINUTE, CREATES_PER_WINDOW, CleanupDue, CleanupRun, CollectionInfo,
-    CollectionPage, DeleteCode, DiscoverSettings, EditRequest, EditRequestNumbers, Found,
-    FoundPerson, Gone, IssueQuery, IssueView, ItemStatus, Left, Listed, MAX_RULES, Marked,
-    NewBlock, NewIssue, NewRequest, NotOut, OverrideRule, POSTERS_PER_MINUTE, PartView, PersonInfo,
-    PersonPage, QuotaView, RELEASED, Refusal, Released, Removed, Requests, RequestsConfig, RowItem,
-    RowKind, RowPage, Said, SeasonEpisode, Service, Services, Sight, Slider, Stay, TitleDeleted,
-    TitleFileKind, TitlePreview, TitleStatus, TmdbStats, WatchAdded, WatchView, Watching,
-    check_overrides, mask_key, not_out, status_of, title_blocked, validate_sliders,
+    CollectionPage, DeleteClaim, DeleteCode, DiscoverSettings, EditRequest, EditRequestNumbers,
+    Found, FoundPerson, Gone, IssueQuery, IssueView, ItemStatus, Left, Listed, MAX_RULES, Marked,
+    NewBlock, NewDeleteAsk, NewIssue, NewRequest, NotOut, OverrideRule, POSTERS_PER_MINUTE,
+    PartView, PersonInfo, PersonPage, QuotaView, RELEASED, Refusal, Released, Removed, Requests,
+    RequestsConfig, RowItem, RowKind, RowPage, Said, SeasonEpisode, Service, Services, Sight,
+    Slider, Stay, TitleDeleted, TitleFileKind, TitlePreview, TitleStatus, TmdbStats, WatchAdded,
+    WatchView, Watching, check_overrides, mask_key, not_out, status_of, title_blocked,
+    validate_sliders,
 };
 pub use service::{arrived_for, asked_too, told_too};
 pub use slskd::{HttpSlskdConnector, SlskdApi, SlskdClient, SlskdConnector};

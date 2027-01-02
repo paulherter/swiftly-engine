@@ -13,8 +13,7 @@
   import { goto, shut as close } from '#lib/settings/go';
   import { here } from '#lib/settings/here.svelte';
   import { mine } from '#lib/settings/mine.svelte';
-  import Hub from '#lib/settings/Hub.svelte';
-  import { findRows, href, pageOf, visiblePages, type Found } from '#lib/settings/pages';
+  import { findRows, href, nowAt, pageOf, visiblePages, type Found } from '#lib/settings/pages';
   import { loadValues } from '#lib/settings/values';
   import { place } from '#lib/settings/place.svelte';
   import { features } from '#lib/state/features.svelte';
@@ -24,11 +23,13 @@
   let { children }: { children: Snippet } = $props();
   const admin = $derived(session.user?.isAdmin === true);
   const route = $derived(here.at?.id ?? '');
+  const asked = $derived((here.at?.url.hash ?? '').replace(/^#\/settings\/?|\?.*$/g, ''));
   const depth = (id: string) => id.split('/').length - 2;
   const none = $derived(route === '/settings');
   const known = $derived(pageOf(route));
   // Without the right for a page it is not even mounted, so no call is sent that the server would refuse.
-  const allowed = $derived(none || visiblePages().some((p) => p.path === known?.path));
+  const moved = $derived(nowAt(asked));
+  const allowed = $derived(moved === undefined && (none || visiblePages().some((p) => p.path === known?.path)));
 
   const wide = $derived(here.wide);
   setContext('s-win', () => here.wide);
@@ -40,7 +41,7 @@
     void goto(href(path), { replace });
   };
   $effect(() => {
-    if (!allowed) open('', true);
+    if (!allowed) open(moved ?? '', true);
     else if (none && wide) open('account', true);
   });
 
@@ -55,15 +56,10 @@
   $effect(() => {
     if (admin) untrack(loadValues);
   });
-  $effect(() => {
-    const off = mine.data?.subtitleMode === 'None' ? t('Aus') : '';
-    untrack(() => (place.values.subtitles = off));
-  });
 
   // The side a page comes from on a phone. The first one is simply there: it comes with the settings. In the window nothing moves.
   const way = $derived(wide || !here.from ? '' : depth(route) < depth(here.from) ? 'pop' : 'push');
-  const hash = $derived(here.at?.url.hash ?? '');
-  const back = () => open(hash.replace(/^#\/settings\/?|\?.*$/g, '').split('/').slice(0, -1).join('/'));
+  const back = () => open(asked.split('/').slice(0, -1).join('/'));
   let q = $state('');
   const hits = $derived(findRows(q));
   /** A row that was searched for lights up once its page has drawn it. */
@@ -84,7 +80,6 @@
   function key(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented || here.leaving || document.querySelector('dialog[open], .s-menu')) return;
     if (q) q = '';
-    else if (here.unsaved) return;
     else if (none || wide) close();
     else back();
   }
@@ -162,9 +157,8 @@
     <div class="pg" style={`--pv: ${veil}`}>
       <div class="scroll" bind:this={scroller} onscroll={() => (veil = Math.min(1, (scroller?.scrollTop ?? 0) / 30))}>
         {#key here.at?.key}
-          <main class="site {way}" class:deep class:old={known?.old}>
+          <main class="site {way}" class:deep>
             {@render children()}
-            {#if known?.old && !deep}<Hub path={known.path} />{/if}
           </main>
         {/key}
       </div>
@@ -177,7 +171,7 @@
         <div class="s-veil" aria-hidden="true"><i></i><i></i></div>
         <div class="headrow">
           <Round n="left" label={t('Zurück')} onclick={back} />
-          <b>{known?.old ? '' : title}</b>
+          <b>{title}</b>
           <i></i>
         </div>
       {/if}
@@ -266,10 +260,6 @@
 
   .site > :global(:not(dialog)) {
     min-width: 0;
-  }
-
-  .site.old {
-    display: block;
   }
 
   .headrow {
@@ -419,16 +409,6 @@
   .s-win .site {
     gap: var(--p-22);
     padding: var(--p-6) var(--p-24) var(--p-28);
-  }
-
-  /* The page as it was (music): the window says its name. */
-  .s-win .site.old {
-    --color-surface-group: var(--color-surface-window-group);
-    --color-surface-control: var(--color-surface-pressed);
-  }
-
-  .s-win .site.old :global(.pg-head:not(:has(> :nth-child(2)))) {
-    display: none;
   }
 
   .s-win .headrow {

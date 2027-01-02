@@ -8,12 +8,15 @@ This is the order of the day. The details of each import source are in [MIGRATIO
 - **Not tested:** Jellyfin 10.7, 10.8 and 10.9 database files. 10.10 keeps its data in two files (`jellyfin.db` and
   `library.db`); the importer reads them, tested only with files from a fresh 10.10.7 test server. For older versions use
   the running-server way.
-- **Passwords** come over with the database file only. A running server does not hand them out.
+- **Passwords** come over with the database file. A running server does not hand them out, so the first sign-in of each
+  person asks the old server whether the password is right (for 90 days after the move). Let it run until everybody has signed in.
 - **Jellyfin apps are supported.** Apps that talk to the normal Jellyfin API work with Swiftly; the table below names the
   ones that were run against it. Apps that show Jellyfin's own web interface instead of their own screens (the official
   Android app, Jellyfin Media Player) do not work, because Swiftly does not serve that web interface.
 - **Music in the browser is hidden in this beta.** Music apps are not affected.
-- **Every device signs in again once.** Jellyfin keeps its sign-in tokens in a form Swiftly does not take over, on purpose.
+- **Devices stay signed in** when you import from the data folder: every device used in the last 90 days goes on without a new
+  sign-in, and Sonarr, Radarr and other programs keep their key. Swiftly stores only a fingerprint of each token. From a
+  running server the keys of the programs come over, the devices sign in again once: Jellyfin does not hand their tokens out.
 
 ## 1. Before
 
@@ -31,17 +34,13 @@ get confused.
 Use the [Compose file](compose/plain.yml). It listens on 8096, like Jellyfin. If Jellyfin must keep running for a while,
 publish `8097:8096` instead and switch back later. Then apps with the old address need a new one.
 
-Two optional settings make the apps keep their saved server:
+Two things make the apps keep their saved server:
 
-- **Same server id.** Apps remember a server by its id. Jellyfin keeps it in `data/device.txt` (one GUID). Take it over
-  before the first app signs in, in one of two ways:
-  - set `SWIFTLY_SERVER_ID=<the id>` in the Compose file for the very first start (Swiftly saves its id on the first
-    start; after that the setting is ignored and only the next way works); or
-  - when the server is running: `PUT /swiftly/v1/admin/server-id` with `{"serverId": "<the id>"}` as the administrator,
-    then restart Swiftly. When your Jellyfin data folder is mounted at `/import/jellyfin`, the server finds the id
-    and the detect answer of the import API shows it as `serverId`; the web page does not show it yet.
-  - Once another device than your own admin session has signed in, the answer is `409 server_id_locked` and the id stays.
-    An id never changes under running apps.
+- **Same server id.** Apps remember a server by its id. The import from the data folder takes it over by itself, at once and
+  without a restart, as long as no app has signed in to Swiftly before. So import first, then open the apps.
+  - By hand: `SWIFTLY_SERVER_ID=<the id>` in the Compose file for the very first start, or
+    `PUT /swiftly/v1/admin/server-id` with `{"serverId": "<the id>"}` as the administrator. Jellyfin keeps the id in `data/device.txt`.
+  - Once an app has signed in, the id stays (`409 server_id_locked`). An id never changes under running apps.
   - If you start Jellyfin again later, two servers share one id. Do not run both.
 - **Discovery.** Port 7359/udp lets apps on your network find the server. If a Jellyfin on the same host still answers
   there, set `SWIFTLY_DISCOVERY=false`.
@@ -60,8 +59,8 @@ Two optional settings make the apps keep their saved server:
 3. The first-run setup shows a preview, first of the libraries, then of the people. The settings page shows how many people there are and which
    libraries come, and the full report afterwards. Nothing is written until you confirm. In between Swiftly
    reads your titles once; the page waits for it.
-4. From the data folder, people keep their Jellyfin password (the report counts them). From a running Jellyfin, or
-   when a person had none, give them access with an invite link (Settings > People > the person > New invitation link).
+4. From the data folder, people keep their Jellyfin password (the report counts them). From a running Jellyfin too, as
+   long as it still runs at their first sign-in. When a person had none, give them access with an invite link (Settings > People > the person > New invitation link).
    Who was hidden on Jellyfin's sign-in page (often everybody but the first person) is not in the list here either: they
    choose "Someone else" and type their name, or you show them with Settings > People > the person > Show on the sign-in page.
 5. If somebody could not see everything in Jellyfin, a child for example, look through the titles the report names for them. A
@@ -87,13 +86,14 @@ in tests. Details: [LIMITATIONS.md](LIMITATIONS.md).
 | Official Android app, Jellyfin Media Player | Not supported (they load Jellyfin's web interface) | Use another app |
 | Jellyfin app on Samsung and LG TVs | Not yet | Use another device |
 
-With the same address and the same server id, most apps keep the saved server and only ask for the password again.
+With the same address and an import from the data folder, apps go on where they were. Otherwise "sign in again" holds:
+most apps keep the saved server and ask for the password once.
 Apps that find the server by itself (discovery) may need a manual address.
 
 ## 6. Seerr, Radarr, Sonarr
 
-Point each one at `http://<host>:8096`. A container name such as `http://jellyfin:8096` no longer works. Radarr and Sonarr also
-need a new key from Settings > Connections > Keys for programs. Seerr's linked people stay linked, because every imported person keeps the old
+Point each one at `http://<host>:8096`. A container name such as `http://jellyfin:8096` no longer works. Their keys
+from Jellyfin keep working after the import; a new one comes from Settings > Connections > Keys for programs. Seerr's linked people stay linked, because every imported person keeps the old
 Jellyfin user id. See [MIGRATION.md](MIGRATION.md#seerr-and-other-request-tools) for Radarr and Sonarr.
 
 ## 7. Roll back

@@ -614,6 +614,9 @@ impl Worker {
         };
         let (mut tp, mut sg, mut sb, mut kf) = (0, 0, 0, 0);
         let subs_room = self.subtitles && !self.subs_cache_full();
+        // What is worth most is made first: on a small disk the rest stays without.
+        let mut best: Option<Vec<i64>> = None;
+        let mut worth = std::collections::HashMap::new();
         for lib in libs {
             let opts = lib.options;
             let mut start = 0;
@@ -662,7 +665,16 @@ impl Worker {
                         }
                         if self.trickplay && opts.trickplay && !self.has_trickplay(f) {
                             let mut spec = JobSpec::new(JobKind::Trickplay, f.id.to_string());
-                            spec.priority = 1;
+                            let all = best.get_or_insert_with(|| {
+                                worth = preview_worth(&self.store);
+                                let mut all: Vec<i64> = worth.values().copied().collect();
+                                all.sort_unstable();
+                                all
+                            });
+                            let mine = worth.get(&f.id.to_string()).copied().unwrap_or(0);
+                            let below = all.partition_point(|w| *w < mine);
+                            spec.priority =
+                                u8::try_from(1 + 250 * below / all.len().max(1)).unwrap_or(1);
                             if JobRepo::enqueue(&self.store, spec, now_ms()).is_ok() {
                                 tp += 1;
                             }
@@ -1167,21 +1179,26 @@ impl Worker {
         };
         let root = self.cache.join("trickplay");
         let keep = dir.parent().unwrap_or(&root).to_owned();
-        if !trickplay::make_room(&root, &keep, layout.estimate_bytes()) {
-            tracing::warn!(file = %f.id, need = layout.estimate_bytes(), "trickplay skipped: the cache has no room");
-            trickplay::mark_failed_why(
-                &dir,
-                meta.len(),
-                mtime_ns,
-                now_ms() + NO_ROOM_RETRY_MS,
-                "no room in the cache",
-            );
+        let need = layout.estimate_bytes();
+        let disk = trickplay::Disk::of(&self.cache);
+        let again = now_ms() + NO_ROOM_RETRY_MS;
+        if !trickplay::make_room(
+            &root,
+            &keep,
+            need,
+            disk,
+            || preview_worth(&self.store),
+            again,
+        ) {
+            tracing::info!(file = %f.id, need, "trickplay skipped: the disk has no room");
+            let why = trickplay::NO_ROOM;
+            trickplay::mark_failed_why(&dir, meta.len(), mtime_ns, again, why);
             return Ok(());
         }
         let limit = Duration::from_secs(3600);
         let gpu = self.gpu_for(&info);
         // A failed run leaves the 24 h mark and ends the job; only a stop retries.
-        let Some(_) = trickplay::generate_or_mark(
+        trickplay::generate_or_mark(
             &self.ffmpeg,
             self.low_io,
             gpu.as_ref(),
@@ -1195,25 +1212,8 @@ impl Worker {
             &self.pause,
             now_ms(),
             NO_ROOM_RETRY_MS,
-        )?
-        else {
-            return Ok(());
-        };
-        let used = trickplay::used_bytes(&root);
-        trickplay::evict_lru(&root, trickplay::cap_bytes(&root, used), &keep);
-        if !trickplay::fits(&root) {
-            // Everything else is gone and this set alone breaks the rule.
-            tracing::warn!(file = %f.id, "trickplay dropped: the set does not fit the cache");
-            let _ = std::fs::remove_dir_all(&dir);
-            trickplay::mark_failed_why(
-                &dir,
-                meta.len(),
-                mtime_ns,
-                now_ms() + NO_ROOM_RETRY_MS,
-                "no room in the cache",
-            );
-        }
-        Ok(())
+        )
+        .map(|_| ())
     }
 
     /// The graphics chip for a file, when the hardware test proved that it decodes this video. No
@@ -1528,6 +1528,33 @@ impl Worker {
     }
 }
 
+/// What each file's previews are worth ([`engine_domain::FileRepo::preview_worth`]), by the name of
+/// its folder.
+fn preview_worth(store: &Store) -> std::collections::HashMap<String, i64> {
+    engine_domain::FileRepo::preview_worth(store)
+        .map(|w| w.into_iter().map(|(id, n)| (id.to_string(), n)).collect())
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "what the previews are worth is not known");
+            Default::default()
+        })
+}
+
+/// The hourly look at the previews ([`trickplay::tend`]): how many sets went, and the bytes kept.
+pub fn tend_previews(store: &Store, cache: &Path) -> Result<(usize, u64), EngineError> {
+    let worth = engine_domain::FileRepo::preview_worth(store)?
+        .into_iter()
+        .map(|(id, n)| (id.to_string(), n))
+        .collect();
+    let disk = || trickplay::Disk::of(cache);
+    let again = now_ms() + NO_ROOM_RETRY_MS;
+    Ok(trickplay::tend(
+        &cache.join("trickplay"),
+        &worth,
+        disk,
+        again,
+    ))
+}
+
 /// Where one file stands with its trickplay set.
 enum TpState {
     Done,
@@ -1813,6 +1840,26 @@ mod tests {
         w.enqueue_pass();
         assert!(queued(&store, JobKind::Trickplay));
         assert!(!queued(&store, JobKind::Trickplay));
+    }
+
+    /// After half a year the previews of every title nobody had opened were thrown away, and the
+    /// next night made them again.
+    #[test]
+    fn previews_stay_however_old_until_the_file_leaves_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("e.db"), DbOptions::default()).unwrap();
+        let (_, item) = library_with_movie(&store, &tmp.path().join("a"), "A");
+        let cache = tmp.path().join("cache");
+        let of_gone = engine_db::ids::new_id();
+        let dirs = [first_file(&store, item).id, of_gone]
+            .map(|id| trickplay::set_dir(&cache, &id.to_string(), trickplay::DEFAULT_WIDTH));
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).unwrap();
+            let f = std::fs::File::create(dir.join("info.json")).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH).unwrap();
+        }
+        assert_eq!(tend_previews(&store, &cache).unwrap().0, 1);
+        assert!(dirs[0].exists() && !dirs[1].exists());
     }
 
     /// A stand-in for ffmpeg or ffprobe. A process of its own writes it: a file open for writing

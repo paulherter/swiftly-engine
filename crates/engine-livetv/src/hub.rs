@@ -5,14 +5,14 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine_domain::{Id, Result};
 pub use engine_ffmpeg::live::is_live_file;
 use engine_ffmpeg::live::{LIVE_PLAYLIST, live_command};
-use engine_ffmpeg::{LivePicture, LiveSound, LiveSpec};
+use engine_ffmpeg::{LiveCard, LivePicture, LiveSound, LiveSpec};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 
@@ -49,6 +49,9 @@ pub enum Mode {
 /// Holds a place in a limit until it is dropped.
 pub type Slot = Box<dyn Any + Send>;
 
+/// The card that converts a picture in this codec, if any.
+pub type CardOf = Arc<dyn Fn(&str) -> Option<LiveCard> + Send + Sync>;
+
 /// How a viewer gets the channel, decided from its codecs.
 pub enum Way {
     /// The station's own stream.
@@ -75,6 +78,8 @@ struct Feed {
     /// The target duration told to players; it must not change.
     target: OnceLock<u32>,
     end: Notify,
+    /// The card wrote nothing for this feed: the CPU converts it from then on.
+    no_card: AtomicBool,
 }
 
 struct Inner {
@@ -86,6 +91,7 @@ struct Inner {
     /// One look at a channel at a time, so two viewers never open two connections.
     gates: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     folder: AtomicU64,
+    card: OnceLock<CardOf>,
 }
 
 #[derive(Clone)]
@@ -111,7 +117,15 @@ impl FeedHub {
             known: Mutex::default(),
             gates: Mutex::default(),
             folder: AtomicU64::new(0),
+            card: OnceLock::new(),
         }))
+    }
+
+    /// Converted pictures are made on the card `of` names.
+    #[must_use]
+    pub fn with_card(self, of: CardOf) -> Self {
+        let _ = self.0.card.set(of);
+        self
     }
 
     /// What the channel sends, when it was looked at in the last 24 hours.
@@ -207,6 +221,7 @@ impl FeedHub {
             burst: up.burst(),
             target: OnceLock::new(),
             end: Notify::new(),
+            no_card: AtomicBool::new(false),
         });
         feeds.insert((channel, mode), Arc::clone(&f));
         let (hub, feed) = (self.clone(), Arc::clone(&f));
@@ -365,6 +380,13 @@ impl FeedHub {
         if feed.dir.join(LIVE_PLAYLIST).exists() {
             spec.first_segment = None;
         }
+        if mode == Mode::Convert && !feed.no_card.load(Ordering::Relaxed) {
+            let codec = input.codecs().video.as_ref().map(|v| v.codec);
+            spec.card = codec.and_then(|c| self.0.card.get()?(c));
+        }
+        let list = feed.dir.join(LIVE_PLAYLIST);
+        let written = || std::fs::metadata(&list).and_then(|m| m.modified()).ok();
+        let before = written();
         let command =
             live_command(&self.0.ffmpeg, &feed.dir, &spec).map_err(|_| FeedError::NoAnswer)?;
         let mut child = tokio::process::Command::from(command)
@@ -373,22 +395,23 @@ impl FeedHub {
             .map_err(|_| FeedError::NoAnswer)?;
         let mut stdin = child.stdin.take().ok_or(FeedError::NoAnswer)?;
         let mut why = Err(FeedError::NoAnswer);
+        let mut gave_up = true;
         {
             let pump = async {
                 loop {
                     match input.next().await {
                         Some(Ok(b)) => {
                             if stdin.write_all(&b).await.is_err() {
-                                break Err(FeedError::NoAnswer);
+                                break (Err(FeedError::NoAnswer), true);
                             }
                         }
-                        Some(Err(_)) => break Ok(()),
-                        None => break Err(FeedError::NoAnswer),
+                        Some(Err(_)) => break (Ok(()), false),
+                        None => break (Err(FeedError::NoAnswer), false),
                     }
                 }
             };
             tokio::select! {
-                r = pump => why = r,
+                r = pump => (why, gave_up) = r,
                 () = stuck(&feed.dir) => tracing::warn!(channel = %channel, "live feed makes no segments"),
                 _ = child.wait() => {}
             }
@@ -400,6 +423,11 @@ impl FeedHub {
             .is_err()
         {
             let _ = child.kill().await;
+        }
+        // ffmpeg ended or stood still by itself, and nothing came out of it.
+        if spec.card.is_some() && why.is_err() && written() == before && gave_up {
+            tracing::warn!(channel = %channel, "the graphics card does not convert this channel, the processor does it");
+            feed.no_card.store(true, Ordering::Relaxed);
         }
         if why.is_err() {
             let log = tokio::fs::read(feed.dir.join("ffmpeg.log")).await;
@@ -455,6 +483,7 @@ fn plan(c: &Codecs, ts: bool, mode: Mode) -> Option<LiveSpec> {
             .ok()
             .map(|d| d.as_secs())
             .or(Some(0)),
+        card: None,
     })
 }
 

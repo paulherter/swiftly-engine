@@ -142,6 +142,8 @@ pub enum RequestEvent {
     MarkAvailable,
     /// A manager says by hand: it is not there. The request is fetched again.
     MarkUnavailable,
+    /// An administrator takes "complete" back: it stands as it did before.
+    NotComplete(RequestState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -175,6 +177,9 @@ pub fn transition(
             E::MarkAvailable,
         ) => S::Available,
         (S::Available | S::PartiallyAvailable, E::MarkUnavailable) => S::Approved,
+        (S::Available, E::NotComplete(before)) if before.is_active() || *before == S::Failed => {
+            *before
+        }
         (S::Failed, E::Retry) | (S::Processing, E::GivenBack) => S::Approved,
         // The library already has it: any live request can finish.
         (
@@ -501,6 +506,9 @@ pub struct RequestRights {
     pub quota_days: u32,
     /// The quota follows the server default (`QuotaDefaults`) instead of the three values above.
     pub quota_inherit: bool,
+    /// May ask an administrator to delete a title, see [`RequestRights::may_ask_delete`]. Not one of Seerr's bits. `None`: nobody
+    /// said anything about it, which is yes.
+    pub ask_delete: Option<bool>,
     /// Read from a body with the old flat flags only (no `perm`): the service merges it onto the
     /// bits the user already has, so finer bits (view requests, ...) are not wiped.
     pub from_flags: bool,
@@ -515,6 +523,7 @@ impl PartialEq for RequestRights {
             && self.quota_seasons == o.quota_seasons
             && self.quota_days == o.quota_days
             && self.quota_inherit == o.quota_inherit
+            && self.ask_delete.unwrap_or(true) == o.ask_delete.unwrap_or(true)
     }
 }
 
@@ -530,6 +539,7 @@ impl Default for RequestRights {
             quota_seasons: q.seasons,
             quota_days: q.days,
             quota_inherit: false,
+            ask_delete: None,
             from_flags: false,
         }
     }
@@ -552,6 +562,7 @@ impl RequestRights {
             quota_seasons: None,
             quota_days: 7,
             quota_inherit: false,
+            ask_delete: None,
             from_flags: false,
         }
     }
@@ -681,6 +692,11 @@ impl RequestRights {
         self.perm.has_any(RequestPerm::MANAGE_ISSUES)
     }
 
+    /// Ask an administrator to delete a title: whoever may request titles, unless it is switched off for them.
+    pub fn may_ask_delete(&self) -> bool {
+        self.can_request_any() && self.ask_delete.unwrap_or(true)
+    }
+
     /// Choose profile, folder, tags and series type.
     pub fn advanced(&self) -> bool {
         self.perm.has_any(RequestPerm::REQUEST_ADVANCED)
@@ -736,6 +752,7 @@ struct RightsOut {
     quota_seasons: Option<u32>,
     quota_days: u32,
     quota_inherit: bool,
+    ask_delete: bool,
 }
 
 impl Serialize for RequestRights {
@@ -754,6 +771,7 @@ impl Serialize for RequestRights {
             quota_seasons: self.quota_seasons,
             quota_days: self.quota_days,
             quota_inherit: self.quota_inherit,
+            ask_delete: self.ask_delete.unwrap_or(true),
         }
         .serialize(s)
     }
@@ -785,6 +803,7 @@ struct RightsIn {
     quota_seasons: Option<Option<u32>>,
     quota_days: Option<u32>,
     quota_inherit: Option<bool>,
+    ask_delete: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for RequestRights {
@@ -819,6 +838,7 @@ impl<'de> Deserialize<'de> for RequestRights {
             quota_seasons: i.quota_seasons.unwrap_or(base.quota_seasons),
             quota_days: i.quota_days.unwrap_or(base.quota_days),
             quota_inherit: i.quota_inherit.unwrap_or(!own),
+            ask_delete: i.ask_delete,
             from_flags,
         };
         // `perm` and flags together must say the same (the API's own answer carries both).
@@ -1043,6 +1063,10 @@ pub trait CleanupRepo: Send + Sync {
     /// The film or show `item` and after it every live one of the library that shares its TMDB (a show also: its TVDB) id; empty
     /// when it is neither. The first may be missing already.
     fn title(&self, item: Id) -> Result<Vec<LibraryTitle>>;
+    /// The artist, album or song `item` with every live file of it; `None` when it is none of these, or nothing of it is here.
+    fn music_title(&self, _item: Id) -> Result<Option<crate::delete_asks::MusicTitle>> {
+        Ok(None)
+    }
     /// Every file of these titles, those that are missing by now too.
     fn title_files(&self, items: &[Id]) -> Result<Vec<TitleFile>>;
     /// Every live file in or below the folders that belongs to something of the library, with what it belongs to.

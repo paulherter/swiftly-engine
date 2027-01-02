@@ -29,6 +29,14 @@ impl Core {
         self.r().users.get(id)
     }
 
+    /// Whether the person of that name was signed in from this address before. Says nothing about a password.
+    pub fn app_came_before(&self, name: &str, ip: &str) -> bool {
+        let known = |u: User| self.known_from(u.id, "", ip, self.now());
+        let user = self.app_user(name).ok().flatten();
+        user.filter(|u| !u.policy.is_disabled)
+            .is_some_and(|u| known(u).is_ok_and(|k| k.address))
+    }
+
     /// Before a credential is checked: refuses an address or (remote only) an account with too
     /// many wrong tries, and a locked account with the plain `Unauthenticated`. It counts nothing:
     /// these apps sign in with every call and send dozens at once (a page of covers), so only what
@@ -37,18 +45,31 @@ impl Core {
     pub fn app_gate(&self, user: Option<&User>, name: &str, ip: &str, local: bool) -> Result<()> {
         let now = self.steady_now();
         self.inner.login_limit.open(ip, now).map_err(busy)?;
-        if !local {
-            self.inner
-                .account_limit
-                .open(&format!("acct:{}", name.trim().to_lowercase()), now)
-                .map_err(busy)?;
-            if let Some(u) = user
-                && (self.is_locked(u.id, ip, now) || self.account_locked(u.id, now))
-            {
-                return Err(EngineError::Unauthenticated);
-            }
+        if local {
+            return Ok(());
         }
-        Ok(())
+        if user.is_some_and(|u| self.is_locked(u.id, ip, now)) {
+            return Err(EngineError::Unauthenticated);
+        }
+        let wall = self
+            .inner
+            .account_limit
+            .open(&format!("acct:{}", name.trim().to_lowercase()), now)
+            .map_err(busy)
+            .and_then(|()| match user {
+                Some(u) if self.account_locked(u.id, now) => Err(EngineError::Unauthenticated),
+                _ => Ok(()),
+            });
+        // Those walls count the tries of everybody. An address this person came from before has its own.
+        match (wall, user) {
+            (Err(_), Some(u))
+                if self.address_open(u.id, ip, now)
+                    && self.known_from(u.id, "", ip, self.now())?.address =>
+            {
+                Ok(())
+            }
+            (wall, _) => wall,
+        }
     }
 
     /// A try that was not right: counts against the address and (remote only) the account.
@@ -70,6 +91,7 @@ impl Core {
             let now = self.steady_now();
             self.note_failure(u.id, ip, now);
             self.note_account_failure(u, now);
+            self.note_address_failure(u, ip, now);
         }
     }
 
@@ -93,7 +115,12 @@ impl Core {
         let device_id = format!("opensubsonic-{client}");
         self.check_sign_in(&user, &device_id, place, now)?;
         self.clear_failures(user.id, ip);
-        self.clear_account_failures(user.id);
+        if place.is_local() || !self.account_locked(user.id, self.steady_now()) {
+            self.clear_account_failures(user.id);
+        }
+        if !place.is_local() {
+            self.r().devices.note_known(user.id, "", ip, now)?;
+        }
         let mut seed = blake3::Hasher::new();
         seed.update(user.id.as_bytes());
         seed.update(device_id.as_bytes());

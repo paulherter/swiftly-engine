@@ -177,6 +177,7 @@ fn notice_json(n: &Notice, about: Option<&NoticeAbout>, prefs: &[NoticePref], la
     let here = about.filter(|a| matches!(a.kind, "movie" | "series"));
     let here = here.filter(|_| n.event == NotifyEvent::RequestAvailable);
     let item = n.item_id.or_else(|| here?.item);
+    let deleting = n.event.is_delete_request();
     json!({
         "id": n.id,
         "event": n.event.as_str(),
@@ -185,7 +186,9 @@ fn notice_json(n: &Notice, about: Option<&NoticeAbout>, prefs: &[NoticePref], la
         "text": {"title": w.title, "sub": w.sub},
         "itemId": item.map(|i| i.to_string()),
         "about": about.map(about_json),
-        "requestId": n.request_id.map(|i| i.to_string()),
+        // Older apps open a `requestId` as a request to load something.
+        "requestId": n.request_id.filter(|_| !deleting).map(|i| i.to_string()),
+        "deleteRequestId": n.request_id.filter(|_| deleting).map(|i| i.to_string()),
         "issueId": n.issue_id.map(|i| i.to_string()),
         "createdAt": n.created_at,
         "readAt": n.read_at,

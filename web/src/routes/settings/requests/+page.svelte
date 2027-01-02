@@ -9,29 +9,31 @@
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import { toast } from '#lib/parts/toast';
-  import { AUTO_SWITCHES } from '#lib/requests';
   import { arr } from '#lib/settings/arr.svelte';
   import { lidarr } from '#lib/settings/lidarr.svelte';
-  import { bare, roleWord } from '#lib/settings/arr-rules';
+  import { bare, namesOf, roleWord } from '#lib/settings/arr-rules';
   import Choice from '#lib/settings/Choice.svelte';
+  import DetailRow from '#lib/settings/DetailRow.svelte';
   import Form from '#lib/settings/Form.svelte';
   import { href } from '#lib/settings/pages';
-  import { stuckAfter } from '#lib/settings/quota';
+  import PickSheet from '#lib/settings/PickSheet.svelte';
+  import { ownStuck } from '#lib/settings/quota';
   import { takenBy } from '#lib/settings/values';
   import Wait from '#lib/settings/Wait.svelte';
   import { changeWhole } from '#lib/settings/whole';
-  import { AUTO_BITS, failText, hasBits, missingNote, seerrProblem, sourceName, type MissingNote } from '#lib/settings/wish';
+  import { AUTO_BITS, autoWord, failText, hasBits, missingNote, seerrProblem, sourceName, type MissingNote } from '#lib/settings/wish';
   import { features } from '#lib/state/features.svelte';
+  import { musicFlag } from '#lib/state/music.svelte';
   import { loading, settle, type Load } from '#lib/state/load';
   import { requestsFlag } from '#lib/state/requests.svelte';
 
   type Kind = 'radarr' | 'sonarr' | 'lidarr';
   const NAMES: Record<Kind, string> = { radarr: 'Radarr', sonarr: 'Sonarr', lidarr: 'Lidarr' };
-  type Rules = { auto: string; seasons: boolean; specials: boolean; stuck: number; blocked: number; tmdb: string };
+  type Rules = { auto: string; seasons: boolean; specials: boolean; stuck: number; blocked: number };
   let view = $state<Load<RequestsSwitch>>(loading);
   let rules = $state<Load<Rules>>(loading);
   let seerr = $state<string | null>(null);
-  let sheet = $state<'arr' | 'seerr' | null>(null);
+  let sheet = $state<'arr' | 'seerr' | 'series' | null>(null);
   /** What the sheet for a new connection starts with. */
   let first = $state<Kind>('radarr');
   const failed = () => toast(t('Das hat nicht geklappt'), 'warn');
@@ -40,15 +42,13 @@
     rules = loading;
     void arr.load().then(() => arr.all.forEach((x) => void arr.test(x.id)));
     rules = await settle(async () => {
-      const [auto, o, stuck, block, tmdb, base] = await Promise.all([admin.wishAuto(), admin.wishOptions(), admin.wishStuck(), admin.wishBlocklist(), admin.tmdbKey().catch(() => null), admin.wishRights().catch(() => null)]);
-      const n = AUTO_SWITCHES.filter((s) => auto[s.id]).length;
+      const [auto, o, stuck, block, base] = await Promise.all([admin.wishAuto(), admin.wishOptions(), admin.wishStuck(), admin.wishBlocklist(), admin.wishRights().catch(() => null)]);
       return {
-        auto: n === AUTO_SWITCHES.length ? t('Alles') : n ? String(n) : base && hasBits(base.perm, AUTO_BITS) ? t('Neue Leute') : t('Aus'),
+        auto: autoWord(auto, !!base && hasBits(base.perm, AUTO_BITS)),
         seasons: o.partialSeasons,
         specials: o.specials,
         stuck,
-        blocked: block.length,
-        tmdb: tmdb?.set ? t('Eigener') : tmdb?.builtIn ? t('Eingebaut') : t('Keiner')
+        blocked: block.length
       };
     });
   }
@@ -139,6 +139,8 @@
       failed();
     }
   }
+  const SERIES = (): [string, string][] => [['seasons', t('Einzelne Staffeln')], ['specials', t('Specials')]];
+  const seriesOf = (r: Rules) => [...(r.seasons ? ['seasons'] : []), ...(r.specials ? ['specials'] : [])];
   const option = (part: Partial<Rules>) => put(part, () => changeWhole(admin.wishOptions, (now) => admin.wishSetOptions({ partialSeasons: part.seasons ?? now.partialSeasons, specials: part.specials ?? now.specials })));
 </script>
 
@@ -149,6 +151,9 @@
     <Cell n="music" title="Lidarr" sub={bad ? t('Nicht verbunden') : bare(x.url)} badSub={bad} value={bad ? '' : x.enabled ? t('Musik') : t('Aus')} end="go" href={href('requests/lidarr')} />
   {/if}
 {/snippet}
+{#snippet fetchers()}
+  {#if features.musicFetch && musicFlag.available}<Cells><Cell n="music" title={t('Soulseek und Usenet')} end="go" href={href('requests/music')} /></Cells>{/if}
+{/snippet}
 <Wait {view} again={() => void load()}>
   {#snippet children(by)}
     <Cells>
@@ -157,19 +162,20 @@
     {#if notes(by).length}
       <Cells>
         {#each notes(by) as x (x.title)}
-          <Cell n="warnO" title={x.title} sub={x.sub} badSub={x.off} end="go" href={x.to === 'tmdb' ? href('requests/tmdb') : undefined} verb={t('Verbinden')} onclick={() => (x.to === 'seerr' ? (sheet = 'seerr') : connect(x.kind))} />
+          <Cell n="warnO" title={x.title} sub={x.sub} badSub={x.off} end="go" href={x.to === 'tmdb' ? href('connections/tmdb') : undefined} verb={t('Verbinden')} onclick={() => (x.to === 'seerr' ? (sheet = 'seerr') : connect(x.kind))} />
         {/each}
       </Cells>
     {/if}
     {#if by.source === 'seerr'}
       <Cells title={t('Seerr')}>
-        <Cell n="link" title={t('Adresse')} value={seerr ? bare(seerr) : ''} end="go" onclick={() => (sheet = 'seerr')} />
-        <Cell n="key" title={t('API-Schlüssel')} value="••••••••••••" end="go" onclick={() => (sheet = 'seerr')} />
+        <Cell n="link" title={t('Verbindung')} sub={seerr ? bare(seerr) : undefined} end="go" verb={t('Ändern')} onclick={() => (sheet = 'seerr')} />
       </Cells>
       <Cells title={t('Musik')}>
         {@render music()}
         {#if lidarr.view.kind === 'ready' && !lidarr.one}<Cell n="plus" tone="add" title={t('Lidarr verbinden')} onclick={() => connect('lidarr')} />{/if}
+        {#if lidarr.one?.enabled}<Cell n="gauge" title={t('Limits')} end="go" href={href('requests/limits')} />{/if}
       </Cells>
+      {@render fetchers()}
     {:else if by.source === 'builtin'}
       <Cells title={t('Radarr, Sonarr und Lidarr')}>
         {#each arr.all as x (x.id)}
@@ -182,20 +188,17 @@
         {@render music()}
         <Cell n="plus" tone="add" title={t('Hinzufügen')} onclick={() => connect()} />
       </Cells>
+      {@render fetchers()}
       <Wait view={rules} again={() => void loadRules()}>
         {#snippet children(r)}
-          <Cells title={t('Regeln')}>
-            <Cell n="check" title={t('Automatisch freigeben')} value={r.auto} end="go" href={href('requests/auto')} />
-            <Cell n="gauge" title={t('Limits und Rechte')} end="go" href={href('requests/limits')} />
-            <Cell n="stack" title={t('Einzelne Staffeln anfragen')} on={r.seasons} onclick={() => void option({ seasons: !r.seasons })} />
-            <Cell n="sparkle" title={t('Specials anfragen')} on={r.specials} onclick={() => void option({ specials: !r.specials })} />
-            <Choice n="hist" title={t('Hängende Anfragen aufgeben')} list={stuckAfter(r.stuck)} value={r.stuck} change={(n) => void put({ stuck: n }, () => admin.wishSetStuck(n))} />
-            {#if features.on('wish-overrides')}<Cell n="sliders" title={t('Regeln für Anfragen')} end="go" href={href('requests/rules')} />{/if}
-          </Cells>
           <Cells>
+            <Cell n="check" title={t('Freigabe und Limits')} value={r.auto} end="go" href={href('requests/limits')} />
+            <Cell n="series" title={t('Bei Serien erlaubt')} value={namesOf(SERIES(), seriesOf(r))} end="menu" onclick={() => (sheet = 'series')} />
+            {#if features.on('wish-overrides')}<Cell n="sliders" title={t('Sonderregeln')} end="go" href={href('requests/rules')} />{/if}
             <Cell n="block" title={t('Gesperrte Titel')} value={r.blocked ? String(r.blocked) : t('Keine')} end="go" href={href('requests/blocked')} />
-            <Cell n="image" title={t('TMDB')} value={r.tmdb} end="go" href={href('requests/tmdb')} />
           </Cells>
+          <DetailRow to="requests" own={[ownStuck(r.stuck)]} />
+          {#if sheet === 'series'}<PickSheet title={t('Bei Serien erlaubt')} list={SERIES()} chosen={seriesOf(r)} done={(v) => ((sheet = null), v.length !== seriesOf(r).length || v.some((x) => !seriesOf(r).includes(x)) ? void option({ seasons: v.includes('seasons'), specials: v.includes('specials') }) : undefined)} />{/if}
         {/snippet}
       </Wait>
     {/if}

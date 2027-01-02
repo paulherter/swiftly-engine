@@ -9,18 +9,18 @@
   import Cells from '#lib/parts/Cells.svelte';
   import Face from '#lib/parts/Face.svelte';
   import type { SignName } from '#lib/parts/Sign.svelte';
+  import { NO_LOCK, lockAfter } from '#lib/person-limits';
   import { toast } from '#lib/parts/toast';
+  import Choice from '#lib/settings/Choice.svelte';
   import Form from '#lib/settings/Form.svelte';
   import InviteSheet from '#lib/settings/InviteSheet.svelte';
   import { href } from '#lib/settings/pages';
   import { personLine } from '#lib/settings/person-line';
-  import { isInvited, isLocked, librariesValue, youthValue } from '#lib/settings/person-rules';
+  import { awayChoices, awayOf, awayPatch, isInvited, isLocked, librariesValue, lockChoices, TOGETHER, youthValue } from '#lib/settings/person-rules';
+  import { allowedShort } from '#lib/settings/person-requests';
   import { one } from '#lib/settings/person.svelte';
   import { place } from '#lib/settings/place.svelte';
-  import { MUSIC, musicHas } from '#lib/music-rights';
-  import { RIGHTS, hasBits } from '#lib/settings/wish';
   import { unratedGroups } from '#lib/settings/unrated';
-  import { features } from '#lib/state/features.svelte';
   import { session } from '#lib/state/session.svelte';
   import { withoutShelves } from '#lib/state/shelves';
 
@@ -81,7 +81,7 @@
       toast(errorText(e), 'warn');
     }
   }
-  type Flag = 'enableMediaPlayback' | 'enableTranscoding' | 'enableRemoteAccess' | 'enableLiveTvAccess' | 'enableContentDownloading' | 'enableContentDeletion';
+  type Flag = 'enableMediaPlayback' | 'enableTranscoding' | 'enableLiveTvAccess' | 'enableContentDownloading';
 </script>
 
 {#if one.view.kind === 'ready'}
@@ -98,20 +98,21 @@
   <Cells title={t('Darf')}>
     {@render may('enableMediaPlayback', 'playO', t('Abspielen'))}
     {@render may('enableTranscoding', 'sync', t('Transcoding'))}
-    {@render may('enableRemoteAccess', 'globe', t('Von unterwegs schauen'))}
+    <Choice n="globe" title={t('Von unterwegs')} list={awayChoices(p)} value={awayOf(p)} change={(n) => void one.set(awayPatch(p, n))} />
     {#if p.isAdmin}<Cell n="livetv" title={t('Live TV')} on disabled onclick={() => undefined} />{:else}{@render may('enableLiveTvAccess', 'livetv', t('Live TV'))}{/if}
     {@render may('enableContentDownloading', 'down2', t('Herunterladen'))}
-    {#if features.on('delete-files')}{@render may('enableContentDeletion', 'trash', t('Mit Dateien löschen'))}{/if}
+    {#if p.syncPlayAccess}<Choice n="people" title={t('Gemeinsam schauen')} list={TOGETHER().map(([v, name]) => [v, name])} value={p.syncPlayAccess} change={(syncPlayAccess) => void one.set({ syncPlayAccess })} />{/if}
   </Cells>
   <Cells>
     <Cell n="library" title={t('Mediatheken')} value={librariesValue(p.libraries, shown)} end="go" href={to('libraries')} />
     {#if !p.isAdmin || youth !== t('Aus')}<Cell n="users2" title={t('Jugendschutz')} value={youth} end="go" href={to('youth')} />{/if}
-    <Cell n="gauge" title={t('Grenzen')} end="go" href={to('limits')} />
-    {#if rights || music}<Cell n="requests" title={t('Anfragen')} value={(rights && hasBits(rights.perm, RIGHTS[0].mask)) || (music && musicHas(music.perm, MUSIC.request)) ? '' : t('Aus')} end="go" href={to('requests')} />{/if}
+    {#if rights || music}<Cell n="requests" title={t('Anfragen')} value={allowedShort({ film: rights?.perm ?? null, music: music?.perm ?? null })} end="go" href={to('requests')} />{/if}
     <Cell n="stack" title={t('Geräte')} value={p.devices.length ? String(p.devices.length) : t('Keine')} end="go" href={to('devices')} />
   </Cells>
-  <Cells foot={t('Wer dort fehlt, meldet sich mit „Andere Person“ und dem Namen an.')}>
+  <Cells title={t('Anmeldung')}>
     <Cell n="eye" title={t('Auf der Anmeldeseite zeigen')} on={!p.isHidden} onclick={() => void one.set({ isHidden: !p.isHidden })} />
+    <!-- an administrator is never locked out of the whole account -->
+    {#if !p.isAdmin}<Choice n="lock" title={t('Nach Fehlversuchen sperren')} level list={lockChoices(p.loginAttemptsBeforeLockout)} value={lockAfter(p.loginAttemptsBeforeLockout) ?? NO_LOCK} change={(n) => void one.set({ loginAttemptsBeforeLockout: n })} />{/if}
   </Cells>
   {#if !self}
     <Cells>

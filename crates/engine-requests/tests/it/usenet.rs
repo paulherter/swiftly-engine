@@ -327,6 +327,9 @@ impl ImportTrigger for Ingest {
 /// (the library holds everything, it has read every import)
 pub(crate) struct Have(pub(crate) AtomicBool, pub(crate) AtomicBool);
 impl MusicAvailabilityRepo for Have {
+    fn songs_missed(&self) -> engine_domain::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
+    }
     fn album_files(&self, _: &str) -> engine_domain::Result<Vec<PathBuf>> {
         Ok(Vec::new())
     }

@@ -24,6 +24,31 @@ pub fn have_ffmpeg() -> bool {
     missing.is_empty()
 }
 
+/// Whether ffmpeg can draw text into the picture. The ffmpeg of Homebrew is built without libass and
+/// has no `subtitles` filter: on a Mac those tests say so and are skipped. Everywhere else a
+/// missing filter is a fault, the test runs and fails.
+pub fn can_burn_text() -> bool {
+    if !cfg!(target_os = "macos")
+        || std::env::var("ENGINE_TEST_FFMPEG").as_deref() == Ok("required")
+    {
+        return true;
+    }
+    let list = Command::new("ffmpeg")
+        .args(["-hide_banner", "-filters"])
+        .output();
+    let there = list.is_ok_and(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some("subtitles"))
+    });
+    if !there {
+        eprintln!(
+            "SKIPPED: the ffmpeg of this Mac has no `subtitles` filter (built without libass)"
+        );
+    }
+    there
+}
+
 /// A synthetic H.264 + AAC clip, keyframe every 2 s.
 pub fn clip(dir: &Path, name: &str, secs: u32, audio: &str) -> PathBuf {
     clip_gop(dir, name, secs, audio, 50)

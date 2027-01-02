@@ -8,7 +8,14 @@ export type Choices<V> = [V, string][];
 const withSaved = (offered: number[], saved: number) => (offered.includes(saved) ? offered : [...offered, saved]);
 
 export const deviceLimits = (saved: number): Choices<number> => withSaved([0, 1, 2, 3, 4, 6], Math.max(0, saved)).map((n) => [n, n === 0 ? t('Kein Limit') : n === 1 ? t('1 Gerät') : t('{n} Geräte', { n })]);
-export const awayQualities = (saved: number): Choices<number> => withSaved([0, 20, 12, 8, 4, 2].map((n) => n * 1_000_000), saved).map((n) => [n, n === 0 ? t('Original') : t('{n} Mbit/s', { n: Math.round(n / 100_000) / 10 })]);
+/** Away from home as one row: not allowed, or up to this many bits per second (0 = the original). */
+export const NOT_AWAY = -1;
+type Away = Pick<Person, 'enableRemoteAccess' | 'remoteBitrateLimit'>;
+export const awayOf = (p: Away): number => (p.enableRemoteAccess ? p.remoteBitrateLimit : NOT_AWAY);
+export const awayChoices = (p: Away): Choices<number> => [[NOT_AWAY, t('Nicht erlaubt')], ...withSaved([0, 20, 12, 8, 4, 2].map((n) => n * 1_000_000), p.remoteBitrateLimit).map((n): [number, string] => [n, n === 0 ? t('Original') : t('{n} Mbit/s', { n: Math.round(n / 100_000) / 10 })])];
+/** What is sent: only what changes. The quality stays saved while it is not allowed. */
+export const awayPatch = (p: Away, to: number): Partial<Away> => (to === NOT_AWAY ? { enableRemoteAccess: false } : { ...(!p.enableRemoteAccess && { enableRemoteAccess: true }), ...(to !== p.remoteBitrateLimit && { remoteBitrateLimit: to }) });
+export const TOGETHER = (): Choices<NonNullable<Person['syncPlayAccess']>> => [['CreateAndJoinGroups', t('Erstellen und beitreten')], ['JoinGroups', t('Nur beitreten')], ['None', t('Aus')]];
 export const lockChoices = (saved: number): Choices<number> => withSaved([NO_LOCK, 3, 5, 10], lockAfter(saved) ?? NO_LOCK).map((n) => [n, n === NO_LOCK ? t('Aus') : t('Nach {n}', { n })]);
 
 const AGES = ['0', '6', '12', '16', '18'];

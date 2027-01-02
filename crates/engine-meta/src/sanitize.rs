@@ -24,14 +24,18 @@ fn opt(v: &mut Option<String>, max: usize, multiline: bool) {
     }
 }
 
+/// A list of short names as it may be stored.
+pub(crate) fn names(l: &[String]) -> Vec<String> {
+    l.iter()
+        .map(|s| clean(s, MAX_NAME, false))
+        .filter(|s| !s.trim().is_empty())
+        .take(MAX_LIST)
+        .collect()
+}
+
 fn list(v: &mut Option<Vec<String>>) {
     if let Some(l) = v.as_mut() {
-        *l = l
-            .iter()
-            .map(|s| clean(s, MAX_NAME, false))
-            .filter(|s| !s.trim().is_empty())
-            .take(MAX_LIST)
-            .collect();
+        *l = names(l);
         if l.is_empty() {
             *v = None;
         }

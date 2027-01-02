@@ -18,6 +18,9 @@ use crate::{Entry, V1State};
 type Svc = Option<Extension<Subtitles>>;
 type Out = Result<Json<Value>, ApiError>;
 
+/// The biggest subtitle file taken (a styled one with a whole film of signs).
+const SUB_FILE: usize = 8 * 1024 * 1024;
+
 pub(crate) fn routes() -> Vec<Entry> {
     let small = axum::extract::DefaultBodyLimit::max(16 * 1024);
     vec![
@@ -32,6 +35,11 @@ pub(crate) fn routes() -> Vec<Entry> {
             "/items/{id}/subtitles",
             &["POST"],
             post(download).layer(small),
+        ),
+        (
+            "/items/{id}/subtitles/file",
+            &["POST"],
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(SUB_FILE)),
         ),
     ]
 }
@@ -172,6 +180,32 @@ async fn download(
         .ok_or_else(|| ApiError(EngineError::invalid("subtitleId", "not a subtitle id")))?;
     let saved = svc
         .download(&st.core, &a.session, id, b.media_source_id, &sub)
+        .await
+        .map_err(ApiError)?;
+    Ok(Json(json!({
+        "saved": {"language": saved.language, "name": saved.name, "location": saved.location}
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadParams {
+    language: String,
+    media_source_id: Option<Id>,
+}
+
+/// `POST /items/{id}/subtitles/file?language=de`: the body is the file itself.
+async fn upload(
+    State(st): State<V1State>,
+    a: Authed,
+    s: Svc,
+    V1Path(id): V1Path<Id>,
+    V1Query(p): V1Query<UploadParams>,
+    body: axum::body::Bytes,
+) -> Out {
+    let (core, sess, file) = (&st.core, &a.session, body.to_vec());
+    let saved = svc(s)?
+        .upload(core, sess, id, p.media_source_id, &p.language, file)
         .await
         .map_err(ApiError)?;
     Ok(Json(json!({

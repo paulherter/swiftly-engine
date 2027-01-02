@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use engine_domain::{
@@ -25,8 +25,7 @@ const K_LASTFM_SECRET: &str = "scrobble.lastfm.secret";
 const K_LB_URL: &str = "scrobble.listenbrainz.url";
 const K_LASTFM_URL: &str = "scrobble.lastfm.url";
 
-/// Attempts and age after which a listen is given up.
-const MAX_ATTEMPTS: u32 = 40;
+/// The age after which a listen is given up (Last.fm takes nothing older either).
 const MAX_AGE_MS: i64 = 14 * 24 * 3_600_000;
 const BATCH: u32 = 25;
 const STATE_TTL_MS: i64 = 10 * 60_000;
@@ -55,7 +54,11 @@ struct Inner {
     /// Last.fm sign-in in progress: state -> (user, expires at).
     pending: Mutex<HashMap<String, (Id, i64)>>,
     wake: Notify,
+    refused: OnceLock<OnRefused>,
 }
+
+/// Told once when a service does not accept a link any more: the person and the service's name.
+pub type OnRefused = Arc<dyn Fn(Id, &'static str) + Send + Sync>;
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -93,7 +96,7 @@ pub struct AdminPatch {
     pub lastfm_url: Option<String>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -167,12 +170,18 @@ impl Scrobbler {
                 metas: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
                 wake: Notify::new(),
+                refused: OnceLock::new(),
             }),
         }
     }
 
     fn now(&self) -> i64 {
         (self.inner.cfg.clock)()
+    }
+
+    /// Who tells the person that a link ended (once; a second call is ignored).
+    pub fn on_refused(&self, f: OnRefused) {
+        let _ = self.inner.refused.set(f);
     }
 
     /// Starts the report listener and the queue worker. Inside the runtime; a second call does nothing.
@@ -415,7 +424,7 @@ impl Scrobbler {
             }
             Outcome::Retry { message, after } => {
                 let attempts = j.attempts + 1;
-                if attempts >= MAX_ATTEMPTS || now - j.created_at > MAX_AGE_MS {
+                if now - j.created_at > MAX_AGE_MS {
                     let m = format!("given up: {message}");
                     let _ = self
                         .blocking(move |r| {
@@ -453,6 +462,9 @@ impl Scrobbler {
                     })
                     .await;
                 self.forget_linked(user);
+                if let Some(tell) = self.inner.refused.get() {
+                    tell(user, service.label());
+                }
             }
         }
     }

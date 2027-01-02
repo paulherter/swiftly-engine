@@ -499,7 +499,7 @@ impl Subtitles {
         let got = self.fetch(id).await?;
         let location = self.location();
         let (core3, id2) = (core.clone(), id.clone());
-        let path = blocking(move || {
+        let (path, location) = blocking(move || {
             core3.save_subtitle(
                 &target,
                 &id2.language,
@@ -521,10 +521,68 @@ impl Subtitles {
         })
     }
 
+    /// Saves a subtitle file somebody has, like one that was downloaded. OpenSubtitles need not be set up.
+    pub async fn upload(
+        &self,
+        core: &Core,
+        s: &Session,
+        item: Id,
+        media_source: Option<Id>,
+        language: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Saved> {
+        forbidden_unless_admin(s)?;
+        let ext = format_of(&bytes).ok_or_else(|| {
+            EngineError::invalid("file", "this is no subtitle file (SRT, VTT or ASS)")
+        })?;
+        let location = self.location();
+        let (core, s, lang) = (core.clone(), s.clone(), language.to_owned());
+        let path = blocking(move || {
+            let target = core.subtitle_target(&s, item, media_source)?;
+            core.save_subtitle_as(&target, &lang, (false, false), ext, &bytes, location)
+        })
+        .await?;
+        let name = path.file_name().and_then(|n| n.to_str());
+        Ok(Saved {
+            language: language.to_owned(),
+            name: name.unwrap_or_default().to_owned(),
+            location: location.as_str(),
+        })
+    }
+
     /// The subtitle itself (for `GET /Providers/Subtitles/Subtitles/{id}`).
     pub async fn bytes(&self, s: &Session, id: &SubId) -> Result<Vec<u8>> {
         forbidden_unless_admin(s)?;
         Ok(self.fetch(id).await?.bytes)
+    }
+}
+
+/// What a text subtitle is, by its content: the name of a file says anything. Old files are not UTF-8.
+fn format_of(bytes: &[u8]) -> Option<&'static str> {
+    let text = match bytes {
+        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => {
+            let half = bytes
+                .iter()
+                .copied()
+                .filter(|b| *b != 0)
+                .collect::<Vec<u8>>();
+            String::from_utf8_lossy(&half).into_owned()
+        }
+        _ if bytes.contains(&0) => return None,
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    let text = text.trim_start_matches(|c: char| !c.is_ascii_graphic());
+    if text.starts_with("WEBVTT") {
+        Some("vtt")
+    } else if text.contains("[Script Info]") && text.contains("Dialogue:") {
+        Some("ass")
+    } else {
+        // `00:00:01,000 --> 00:00:02,000`
+        let timed = |l: &str| {
+            l.split_once("-->")
+                .is_some_and(|(a, b)| [a, b].iter().all(|t| t.matches(':').count() >= 1))
+        };
+        text.lines().any(timed).then_some("srt")
     }
 }
 

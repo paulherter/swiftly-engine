@@ -2,12 +2,57 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use axum::http::StatusCode;
+use engine_domain::{MetaPatch, MetaRepo, UserRepo};
 
 use crate::common::*;
 
+/// Bob is kept from the hidden album by its age rating, by a tag of its NFO file, or because nobody
+/// read that file yet.
+fn both_ways() -> [World; 3] {
+    let tagged = world();
+    let free = MetaPatch {
+        official_rating: Some("G".into()),
+        ..MetaPatch::default()
+    };
+    MetaRepo::apply_meta(&tagged.store, tagged.hidden, free, 1).unwrap();
+    MetaRepo::file_tags(&tagged.store, tagged.hidden, &["Explicit".into()]).unwrap();
+    let mut p = UserRepo::get(&tagged.store, tagged.bob)
+        .unwrap()
+        .unwrap()
+        .policy;
+    p.parental_rating = None;
+    p.blocked_tags = vec!["explicit".into()];
+    UserRepo::set_policy(&tagged.store, tagged.bob, p).unwrap();
+    [world(), tagged, unread()]
+}
+
+fn unread() -> World {
+    let w = world();
+    let free = MetaPatch {
+        official_rating: Some("G".into()),
+        ..MetaPatch::default()
+    };
+    MetaRepo::apply_meta(&w.store, w.hidden, free, 1).unwrap();
+    let id = w.hidden.as_bytes().to_vec();
+    w.store
+        .db()
+        .write_blocking(move |tx| {
+            tx.conn()
+                .execute("INSERT INTO item_unread(item_id) VALUES (?1)", [id])
+                .map_err(engine_db::sql::map_sql)
+        })
+        .unwrap();
+    w
+}
+
 #[tokio::test]
 async fn a_hidden_album_and_its_songs_are_absent_everywhere() {
-    let w = world();
+    for w in both_ways() {
+        absent_everywhere(&w).await;
+    }
+}
+
+async fn absent_everywhere(w: &World) {
     let hidden = [
         "Hidden Album",
         "Secret Song",
@@ -53,7 +98,12 @@ async fn a_hidden_album_and_its_songs_are_absent_everywhere() {
 
 #[tokio::test]
 async fn hidden_items_are_not_found_by_id_in_any_endpoint() {
-    let w = world();
+    for w in both_ways() {
+        not_found_by_id(&w).await;
+    }
+}
+
+async fn not_found_by_id(w: &World) {
     for e in [
         format!("getAlbum?id={}", w.hidden),
         format!("getSong?id={}", w.secret_song),

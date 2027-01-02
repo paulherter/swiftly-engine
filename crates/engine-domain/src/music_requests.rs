@@ -268,8 +268,13 @@ impl<'de> Deserialize<'de> for MusicRights {
     }
 }
 
+/// How the note of a request begins whose search found nothing so far; it is looked for again later.
+pub const NOTHING_FOUND: &str = "Die Suche hat nichts Passendes gefunden.";
+
 #[derive(Debug, Clone, Default)]
 pub struct MusicRequestFilter {
+    /// Without the songs somebody asked for as a whole playlist: those have one line of their own.
+    pub no_groups: bool,
     pub user: Option<Id>,
     pub state: Option<RequestState>,
     pub limit: u32,
@@ -388,6 +393,21 @@ pub trait MusicAvailabilityRepo: Send + Sync {
     }
     /// An artist with this id that has at least one album with a live track file.
     fn artist_in_library(&self, artist: &str) -> Result<bool>;
+    /// Has anybody ever played the song in a file whose path ends like this, liked it or its album, or put it into a list?
+    /// `true` also when nobody can tell.
+    fn file_used(&self, _tail: &std::path::Path) -> Result<bool> {
+        Ok(true)
+    }
+    /// The same of a song, in whatever file it is or was: by its recording, or by its title and artist.
+    fn song_used(&self, _recording: &str, _title: &str, _artist: &str) -> Result<bool> {
+        Ok(true)
+    }
+    /// The titles of all songs a playlist from a file still misses, with their recordings as far as they are known.
+    fn songs_missed(&self) -> Result<Vec<(String, Option<String>)>>;
+    /// Title, artist and album of every song of a playlist from a file that was asked for and has no request yet.
+    fn songs_awaited(&self) -> Result<Vec<(String, String, String)>> {
+        Ok(Vec::new())
+    }
     /// The live track files of the album with this release group id (empty when it is not in
     /// the library). Used to tell a lossy copy from a lossless one.
     fn album_files(&self, _release_group: &str) -> Result<Vec<std::path::PathBuf>> {
@@ -441,7 +461,7 @@ pub struct MusicAlbumHit {
     pub cover_url: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicSearchResult {
     pub artists: Vec<MusicArtistHit>,
@@ -456,7 +476,7 @@ pub type CatalogAnswer<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send + 'a>>;
 
 /// One recording (a track) found by the request search.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicTrackHit {
     /// Recording id: what a request for the track carries.
@@ -473,7 +493,7 @@ pub struct MusicTrackHit {
 }
 
 /// One track line of an album page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumTrackLine {
     /// Recording id; `None` when MusicBrainz gives none (the line can not be requested alone).
@@ -485,7 +505,7 @@ pub struct AlbumTrackLine {
 }
 
 /// An album with its track list, for the detail page of the request area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicAlbumDetail {
     pub album: MusicAlbumHit,
@@ -510,6 +530,24 @@ pub struct ArtistSoFar {
     pub reading: bool,
 }
 
+/// What a search found by now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchSoFar {
+    pub found: MusicSearchResult,
+    /// Artists and albums were both looked for and answered.
+    pub whole: bool,
+    /// The rest is being asked for: ask again in a moment.
+    pub reading: bool,
+}
+
+/// The most heard songs of an artist as far as they are known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SongsSoFar {
+    pub songs: Vec<OutSong>,
+    /// `false`: more is being read, the order may still change.
+    pub whole: bool,
+}
+
 /// What the track download needs to know about a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackFacts {
@@ -526,6 +564,21 @@ pub struct TrackFacts {
 /// `search` have defaults so a catalog that only knows artists and albums still works.
 pub trait MusicCatalog: Send + Sync {
     fn search(&self, text: &str) -> CatalogFut<'_>;
+    /// The same without waiting for the slower half.
+    fn search_so_far(&self, text: &str) -> CatalogAnswer<'_, SearchSoFar> {
+        let all = self.search(text);
+        Box::pin(async move {
+            Ok(SearchSoFar {
+                found: all.await?,
+                whole: true,
+                reading: false,
+            })
+        })
+    }
+    /// What was found for this text before, or is being found now. Asks nobody.
+    fn search_kept(&self, _text: &str) -> Option<SearchSoFar> {
+        None
+    }
     /// Recordings by free text, best first.
     fn search_tracks(&self, _text: &str) -> CatalogAnswer<'_, Vec<MusicTrackHit>> {
         Box::pin(async { Ok(Vec::new()) })
@@ -563,6 +616,23 @@ pub struct AlbumTracks {
     pub total_ms: u64,
 }
 
+/// A release a recording is on, as MusicBrainz lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SongPlace {
+    /// Release group id.
+    pub group: String,
+    /// Release id.
+    pub release: String,
+    pub title: String,
+    pub primary_type: Option<String>,
+    /// Songs on it, all discs together.
+    pub tracks: u32,
+    /// As [`SongRelease::grade`]: 0 is a plain one, more is a soundtrack, a sampler, a live album or remixes.
+    pub grade: u8,
+    /// The length of the recording; 0 when MusicBrainz knows none.
+    pub length_ms: u64,
+}
+
 pub type AlbumFut<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<AlbumTracks>>> + Send + 'a>>;
 
@@ -572,6 +642,20 @@ pub trait MusicAlbumInfo: Send + Sync {
     /// Title, artist, album and length of a recording (for a track download). `None`: unknown.
     fn track_facts(&self, _recording: &str) -> CatalogAnswer<'_, Option<TrackFacts>> {
         Box::pin(async { Ok(None) })
+    }
+    /// The official releases a recording is on, the one to take first: a plain one before a sampler, then the one with the
+    /// fewest songs.
+    fn song_places(&self, _recording: &str) -> CatalogAnswer<'_, Vec<SongPlace>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// The same for another recording of the same song by the same artist, for one whose own releases are of no use.
+    fn same_song_places(
+        &self,
+        _recording: &str,
+        _title: &str,
+        _artist: &str,
+    ) -> CatalogAnswer<'_, Vec<SongPlace>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// An artist with their albums, EPs and singles (the discography behind an artist request
     /// that no Lidarr takes). `None`: unknown artist.
@@ -668,6 +752,9 @@ pub struct OutSong {
     /// The other release groups it is on: who asks for one of them gets the song, too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// The release group of the album the song first came on: its cover is the one people know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
     /// A release (not a group) whose front cover the Cover Art Archive has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
@@ -712,8 +799,28 @@ pub trait SongCatalog: Send + Sync {
     fn charts(&self, range: ChartRange) -> CatalogAnswer<'_, Vec<OutSong>>;
     /// The songs of an artist that are heard most.
     fn popular(&self, artist: &str) -> CatalogAnswer<'_, Vec<OutSong>>;
+    /// The same without waiting for the last of them: what is kept from before, or the first ones.
+    fn popular_so_far(&self, artist: &str) -> CatalogAnswer<'_, SongsSoFar> {
+        let all = self.popular(artist);
+        Box::pin(async move {
+            Ok(SongsSoFar {
+                songs: all.await?,
+                whole: true,
+            })
+        })
+    }
     /// Songs by free text, best first.
     fn find(&self, text: &str) -> CatalogAnswer<'_, Vec<OutSong>>;
+    /// The same without waiting for the slower source: the first ones, or what is kept from before.
+    fn find_so_far(&self, text: &str) -> CatalogAnswer<'_, SongsSoFar> {
+        let all = self.find(text);
+        Box::pin(async move {
+            Ok(SongsSoFar {
+                songs: all.await?,
+                whole: true,
+            })
+        })
+    }
     /// One song with what brings it. `None`: unknown.
     fn song(&self, recording: &str) -> CatalogAnswer<'_, Option<OutSong>>;
     /// Who is heard by the same people, closest first.

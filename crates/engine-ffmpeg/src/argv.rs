@@ -25,6 +25,11 @@ pub const MAX_DIM: u32 = 7_680;
 pub const AAC_RATES: &str =
     "aformat=sample_rates=48000|44100|32000|24000|22050|16000|12000|11025|8000";
 
+/// An AAC encoder writes a run-in before the first sample, with times below zero. From the start of the film the
+/// muxer then moved everything later, and by more than a picture with `libfdk_aac`: the first cut was missed and the
+/// first piece was twice as long.
+const NO_RUN_IN: &str = "noise=drop=lt(pts\\,0)";
+
 /// [`AAC_RATES`] without those above `limit` Hz (the lowest stays).
 pub fn aac_rates(limit: Option<u32>) -> String {
     let Some(limit) = limit else {
@@ -103,18 +108,25 @@ pub struct JobSpec {
     /// scaled to it first, because it is drawn on its own canvas. `None`: laid over as it is.
     pub burn_size: Option<(u32, u32)>,
     /// Decode on the GPU and scale there (frames stay in video memory). Only honoured with
-    /// `hw != None`, an H.264 encode and no burned-in subtitle; the caller sets it only for
-    /// sources the hardware report proved.
+    /// `hw != None` and an encode; a burned-in subtitle or an interlaced source also needs
+    /// `hw_overlay` or `hw_deinterlace`. The caller sets each only for what the hardware report
+    /// proved.
     pub hw_decode: bool,
+    /// The card lays a burned-in subtitle over the picture itself.
+    pub hw_overlay: bool,
+    /// The card deinterlaces.
+    pub hw_deinterlace: bool,
     /// HDR to SDR filter for an HDR source (None: the source is SDR or the output is HDR).
     pub tone: Option<ToneMap>,
     /// Intel fixed-function encoder (`-low_power 1`), from the hardware report.
     pub low_power: bool,
     /// Styled subtitle burn-in; the manager links `src.mkv` and `fonts/` in the working dir.
     pub ass: Option<AssBurn>,
-    /// The source is interlaced (ffprobe field order): an encode runs `bwdif` first, on the CPU
-    /// (the GPU decode is switched off for it). Copy jobs never deinterlace.
+    /// The source is interlaced (ffprobe field order): an encode deinterlaces first, on
+    /// the card with `hw_deinterlace`, else with `bwdif` on the CPU (which then decodes too). Copy jobs never deinterlace.
     pub deinterlace: bool,
+    /// Changes to an encode on the CPU.
+    pub cpu: crate::chain::CpuEnc,
 }
 
 impl JobSpec {
@@ -252,16 +264,36 @@ pub fn build_argv(j: &JobSpec) -> Vec<OsString> {
     ];
     let h264 = j.is_heavy();
     let burning = j.burn_sub.is_some() || j.ass.is_some();
-    // A burned-in subtitle overlays on the CPU, so the frames must come down: software decode.
+    let card_burn = burning
+        && j.hw_overlay
+        && j.burn_size.is_some()
+        && crate::chain::card_overlay(j.hw).is_some();
+    let weaves = j.hw_deinterlace && crate::chain::card_deinterlace(j.hw).is_some();
+    // What the card can not do itself happens on the CPU, so the CPU decodes too.
     let decode = h264
-        && !j.deinterlace
-        && crate::chain::effective_decode(j.hw, j.hw_decode, burning, j.tone);
-    if h264 {
-        hw_input_args(j.hw, &j.hw_device, decode, &mut a);
-    }
+        && (!j.deinterlace || weaves)
+        && crate::chain::effective_decode(j.hw, j.hw_decode, burning && !card_burn, j.tone);
+    let card_burn = card_burn && decode;
     // Input `-ss` shifts every timestamp by the target; `-output_ts_offset` with the same value
     // restores the source timeline.
     let seek = j.seek_time();
+    if h264 {
+        let other = decode && crate::chain::reads_by_vaapi(j.hw, seek);
+        hw_input_args(j.hw, &j.hw_device, decode && !other, &mut a);
+        if other {
+            a.extend(
+                [
+                    "-hwaccel",
+                    "vaapi",
+                    "-hwaccel_device",
+                    "va",
+                    "-hwaccel_output_format",
+                    "vaapi",
+                ]
+                .map(s),
+            );
+        }
+    }
     if seek > 0.0 {
         a.extend([s("-ss"), s(secs(seek))]);
         if !h264 && j.video != VideoMode::None {
@@ -273,7 +305,7 @@ pub fn build_argv(j: &JobSpec) -> Vec<OsString> {
     let burn = if h264 { j.burn_sub } else { None };
     let burn_size = if h264 { j.burn_size } else { None };
     let ass = if h264 { j.ass } else { None };
-    let filtered = burn.is_some();
+    let filtered = burn.is_some() || (ass.is_some() && card_burn);
     if j.video != VideoMode::None {
         a.extend([s("-map"), s(if filtered { "[v]" } else { "0:v:0" })]);
     }
@@ -315,6 +347,8 @@ pub fn build_argv(j: &JobSpec) -> Vec<OsString> {
                 tone: j.tone,
                 low_power: j.low_power,
                 deinterlace: j.deinterlace,
+                card_burn,
+                cpu: j.cpu,
             },
             &mut a,
         ),
@@ -336,27 +370,41 @@ pub fn build_argv(j: &JobSpec) -> Vec<OsString> {
                 tone: j.tone,
                 low_power: j.low_power,
                 deinterlace: j.deinterlace,
+                card_burn,
+                cpu: j.cpu,
             },
             &mut a,
         ),
     }
     match j.audio {
-        AudioMode::Copy => a.extend([s("-c:a"), s("copy")]),
+        AudioMode::Copy => {
+            a.extend([s("-c:a"), s("copy")]);
+            if h264 && seek > 0.0 {
+                // The picture is decoded from the keyframe before the target and begins at the target. Copied
+                // sound began at that keyframe, seconds early, and a player set its clock by it.
+                a.extend([s("-copypriorss:a"), s("0")]);
+            }
+        }
         AudioMode::Aac {
             channels,
             bitrate,
             max_rate,
         } => {
+            let fdk = j.cpu.fdk_aac && channels <= 2;
+            let rates = aac_rates(max_rate);
             a.extend([
                 s("-c:a"),
-                s("aac"),
+                s(if fdk { "libfdk_aac" } else { "aac" }),
                 s("-ac"),
                 s(channels.clamp(1, 8).to_string()),
                 s("-b:a"),
                 s(bitrate.clamp(32_000, 1_024_000).to_string()),
                 s("-af"),
-                s(aac_rates(max_rate)),
+                s(rates),
             ]);
+            if seek <= 0.0 {
+                a.extend([s("-bsf:a"), s(NO_RUN_IN)]);
+            }
             if channels > 2 {
                 // The thorough coder takes five times as long for 5.1, which a start would wait for.
                 a.extend([s("-aac_coder"), s("fast")]);
@@ -398,7 +446,16 @@ pub fn build_argv(j: &JobSpec) -> Vec<OsString> {
         s("mp4"),
         s("-segment_format_options"),
         // frag_discont: each segment is its own mp4 file; without it every one starts at tfdt 0 and Safari (native HLS) cannot seek.
-        s("movflags=+frag_keyframe+empty_moov+delay_moov+default_base_moof+cmaf+frag_discont"),
+        // One init serves every run of a session, also when a later one encodes with something else: the
+        // same unit of time in all of them.
+        s(match h264 {
+            true => {
+                "movflags=+frag_keyframe+empty_moov+delay_moov+default_base_moof+cmaf+frag_discont:video_track_timescale=90000"
+            }
+            false => {
+                "movflags=+frag_keyframe+empty_moov+delay_moov+default_base_moof+cmaf+frag_discont"
+            }
+        }),
         s("-reset_timestamps"),
         s("0"),
         seg.into_os_string(),

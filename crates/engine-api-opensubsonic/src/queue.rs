@@ -98,10 +98,8 @@ pub(crate) async fn top_songs(call: &Call) -> Result<Out, Fail> {
             search: Some(name.clone()),
             ..ItemQuery::default()
         };
-        let artist = fetch_all(c, &s, &q, false, 200)?
-            .into_iter()
-            .find(|a| a.row.title.eq_ignore_ascii_case(&name));
-        let Some(artist) = artist else {
+        let named = fetch_all(c, &s, &q, false, 200)?;
+        let Some(artist) = engine_core::one_artist_named(named, &name) else {
             return Ok(Vec::new());
         };
         let q = ItemQuery {

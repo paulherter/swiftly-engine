@@ -21,6 +21,14 @@ impl ScrobbleService {
         }
     }
 
+    /// The name people know.
+    pub fn label(self) -> &'static str {
+        match self {
+            ScrobbleService::ListenBrainz => "ListenBrainz",
+            ScrobbleService::LastFm => "Last.fm",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<ScrobbleService> {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
@@ -106,6 +114,9 @@ pub struct PlayNote {
     /// The probed length, else the metadata runtime.
     pub duration_ms: Option<i64>,
     pub at_ms: i64,
+    /// A finished play an app hands in afterwards: when it was heard. It counts by itself, whatever
+    /// the reports before it say.
+    pub heard_at: Option<i64>,
 }
 
 /// Hears every report of a music track, from every play path. Must return at once.

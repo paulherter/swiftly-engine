@@ -3,25 +3,29 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use engine_domain::playlist_import::{
+    AskedSong, GroupState, Held, ImportSlot, LibrarySong, MissingSong, OpenSong, PlaylistImport,
+    PlaylistImportRepo, SongState,
+};
 use engine_domain::{
     ActivityEntry, ActivityQuery, ActivityRepo, ApiKey, ApiKeyRepo, Candidate, ChildCounts, Device,
     DeviceRepo, DirRef, DirRepo, DirRow, FileRepo, FileRow, Id, ImageOwner, ImageRepo, ImageRow,
     Invite, InviteRepo, ItemQuery, ItemRepo, ItemRow, ItemUpsert, JobKind, JobRepo, JobRow,
-    JobSpec, Library, LibraryRepo, MediaSegment, MissingTitles, NewEntry, NewLibrary, NewUser,
-    NotifyRepo, NotifyTarget, OptimizedRepo, OptimizedVersion, Page, PlayEvent, PlayEventRepo,
-    Playlist, PlaylistEntry, PlaylistRepo, Policy, Provider, ProviderRef, ProviderRefRepo, Result,
-    RootChange, ScanState, ScrobbleAccount, ScrobbleJob, ScrobbleRepo, ScrobbleService,
-    SegmentRepo, SegmentSource, SettingRepo, Tier1Info, User, UserItemData, UserItemDataRepo,
-    UserRepo,
+    JobSpec, Known, Library, LibraryRepo, MediaSegment, MissingTitles, NewEntry, NewLibrary,
+    NewUser, NotifyRepo, NotifyTarget, OptimizedRepo, OptimizedVersion, Page, PlayEvent,
+    PlayEventRepo, Playlist, PlaylistEntry, PlaylistRepo, Policy, Provider, ProviderRef,
+    ProviderRefRepo, Result, RootChange, SameCut, ScanState, ScrobbleAccount, ScrobbleJob,
+    ScrobbleRepo, ScrobbleService, SegmentRepo, SegmentSource, SettingRepo, Tier1Info, User,
+    UserItemData, UserItemDataRepo, UserRepo,
 };
 
 use crate::db::{Db, DbOptions};
 use crate::query;
 use crate::repo::requests::Picture;
 use crate::repo::{
-    acoustid, activity, apikey, device, dir, file, heal, image, invite, issues, item, job, library,
-    livetv, meta, misc, missing, notice, notify, optimized, playevent, playlist, scrobble, segment,
-    user, userdata, versions,
+    acoustid, activity, apikey, belongings, delete_asks, device, dir, file, heal, image, invite,
+    issues, item, job, library, livetv, meta, misc, missing, namesakes, notice, notify, optimized,
+    playevent, playlist, playlist_import, scrobble, segment, user, userdata, versions, watch_sync,
 };
 
 /// All repositories over one database. Cloning shares the database.
@@ -70,10 +74,26 @@ mod testing {
             let db =
                 Db::open(&dir.path().join("engine.db"), DbOptions::default()).expect("open db");
             db.set_clock(1_000_000);
-            Store {
+            let store = Store {
                 db,
                 _tmp: Some(std::sync::Arc::new(dir)),
-            }
+            };
+            store.nothing_unread();
+            store
+        }
+        /// Titles are put in by hand, there are no NFO files to read: all count as read, also those
+        /// that come later.
+        #[allow(clippy::expect_used)]
+        pub fn nothing_unread(&self) {
+            self.db
+                .write_blocking(|tx| {
+                    tx.conn()
+                        .execute_batch(
+                            "DROP TRIGGER IF EXISTS item_unread_new; DELETE FROM item_unread;",
+                        )
+                        .map_err(crate::sql::map_sql)
+                })
+                .expect("nothing unread");
         }
         pub fn set_now(&self, now: i64) {
             self.db.set_clock(now);
@@ -283,6 +303,9 @@ impl FileRepo for Store {
     fn durations(&self, file_ids: &[Id]) -> Result<HashMap<Id, i64>> {
         self.db.read_blocking(|c| file::durations(c, file_ids))
     }
+    fn preview_worth(&self) -> Result<HashMap<Id, i64>> {
+        self.db.read_blocking(file::preview_worth)
+    }
     fn media_infos(&self, file_ids: &[Id]) -> Result<HashMap<Id, Tier1Info>> {
         self.db.read_blocking(|c| file::media_infos(c, file_ids))
     }
@@ -337,6 +360,9 @@ impl ItemRepo for Store {
         self.db
             .write_blocking(move |tx| item::upsert_batch(tx, &batch))
     }
+    fn size_counts(&self) -> Result<[engine_domain::SizeCounts; 2]> {
+        self.db.read_blocking(item::size_counts)
+    }
     fn by_id(&self, id: Id) -> Result<Option<ItemRow>> {
         self.db.read_blocking(|c| item::by_id(c, id))
     }
@@ -370,7 +396,11 @@ impl ItemRepo for Store {
         self.db.read_blocking(|c| {
             let (ids, total) = query::run(c, q)?;
             Ok(Page {
-                items: item::load_items(c, &ids)?,
+                items: if q.no_files {
+                    item::load_bare(c, &ids)?
+                } else {
+                    item::load_items(c, &ids)?
+                },
                 total: Some(total),
                 start: q.start,
             })
@@ -462,6 +492,20 @@ impl ItemRepo for Store {
     fn inherited_tags_many(&self, ids: &[Id]) -> Result<HashMap<Id, Vec<String>>> {
         self.db.read_blocking(|c| item::inherited_tags_many(c, ids))
     }
+    fn unread_marks_many(&self, ids: &[Id]) -> Result<HashMap<Id, Vec<String>>> {
+        self.db.read_blocking(|c| item::unread_marks_many(c, ids))
+    }
+    fn ratings_above(&self, ids: &[Id]) -> Result<HashMap<Id, String>> {
+        self.db.read_blocking(|c| item::ratings_above(c, ids))
+    }
+    fn fill_files(&self, rows: &mut [ItemRow]) -> Result<()> {
+        let ids: Vec<Id> = rows.iter().map(|r| r.id).collect();
+        let mut files = self.db.read_blocking(|c| file::of_items(c, &ids))?;
+        for row in rows {
+            row.files = files.remove(&row.id).unwrap_or_default();
+        }
+        Ok(())
+    }
     fn all_tags(&self) -> Result<Vec<String>> {
         self.db.read_blocking(item::all_tags)
     }
@@ -497,6 +541,46 @@ impl ItemRepo for Store {
     fn hide_empty(&self, library: Id, at: i64) -> Result<Vec<Id>> {
         self.db
             .write_blocking(move |tx| heal::hide_empty(tx, library, at))
+    }
+    fn namesakes(&self, library: Id, key: &str) -> Result<engine_domain::namesakes::Namesakes> {
+        self.db
+            .read_blocking(|c| namesakes::of_name(c, library, key))
+    }
+    fn artist_becomes(&self, artist: Id, logical: &str, content: &str) -> Result<()> {
+        let (logical, content) = (logical.to_owned(), content.to_owned());
+        self.db
+            .write_blocking(move |tx| namesakes::becomes(tx, artist, &logical, &content))
+    }
+    fn artist_parts(&self, library: Id) -> Result<Vec<String>> {
+        self.db
+            .read_blocking(move |c| namesakes::artist_parts(c, library))
+    }
+    fn songs_start_moving(&self, library: Id) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| belongings::start(tx, library))
+    }
+    fn songs_have_moved(&self, library: Id) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| belongings::settle(tx, library))
+    }
+    fn song_lives_on(&self, gone: Id) -> Result<Option<Id>> {
+        // Most songs that go have no twin: that is found out without a place in the queue to write.
+        let Some(twin) = self.db.read_blocking(move |c| belongings::twin(c, gone))? else {
+            return Ok(None);
+        };
+        self.db
+            .write_blocking(move |tx| belongings::song_lives_on(tx, gone, twin))
+    }
+    fn albums_are_by(&self, albums: Vec<(Id, String)>) -> Result<()> {
+        use engine_domain::namesakes::ARTIST_LOOKUP_CONFIDENCE as SURE;
+        self.db.write_blocking(move |tx| {
+            (albums.iter()).try_for_each(|(al, by)| namesakes::album_is_by(tx, *al, by, SURE))
+        })
+    }
+    fn settle_artist(&self, artist: Id, who: &engine_domain::namesakes::ArtistFix) -> Result<bool> {
+        let who = who.clone();
+        self.db
+            .write_blocking(move |tx| namesakes::settle(tx, artist, &who))
     }
     fn take_over(&self, keep: Id, from: Id) -> Result<bool> {
         self.db
@@ -601,6 +685,49 @@ impl ActivityRepo for Store {
     fn prune_activity_before(&self, before: i64) -> Result<u32> {
         self.db
             .write_blocking(move |tx| activity::prune_before(tx, before))
+    }
+}
+
+impl engine_domain::delete_asks::DeleteAskRepo for Store {
+    fn ask(
+        &self,
+        new: &engine_domain::delete_asks::DeleteAsk,
+        same: &[Id],
+    ) -> Result<(engine_domain::delete_asks::DeleteAsk, bool)> {
+        let (new, same) = (new.clone(), same.to_vec());
+        self.db
+            .write_blocking(move |tx| delete_asks::ask(tx, &new, &same))
+    }
+    fn get(&self, id: Id) -> Result<engine_domain::delete_asks::DeleteAsk> {
+        self.db.read_blocking(move |c| delete_asks::get(c, id))
+    }
+    fn list(
+        &self,
+        state: Option<engine_domain::delete_asks::DeleteAskState>,
+        user: Option<Id>,
+    ) -> Result<Vec<engine_domain::delete_asks::DeleteAsk>> {
+        self.db
+            .read_blocking(move |c| delete_asks::list(c, state, user))
+    }
+    fn of_title(
+        &self,
+        items: &[Id],
+        user: Id,
+    ) -> Result<Option<engine_domain::delete_asks::DeleteAsk>> {
+        self.db
+            .read_blocking(|c| delete_asks::of_title(c, items, user))
+    }
+    fn open_of(&self, items: &[Id]) -> Result<Option<engine_domain::delete_asks::DeleteAsk>> {
+        self.db.read_blocking(|c| delete_asks::open_of(c, items))
+    }
+    fn decide(&self, id: Id, d: &engine_domain::delete_asks::DeleteDecision) -> Result<bool> {
+        let d = d.clone();
+        self.db
+            .write_blocking(move |tx| delete_asks::decide(tx, id, &d))
+    }
+    fn withdraw(&self, id: Id, user: Id, at: i64) -> Result<bool> {
+        self.db
+            .write_blocking(move |tx| delete_asks::withdraw(tx, id, user, at))
     }
 }
 
@@ -893,6 +1020,40 @@ impl NotifyRepo for Store {
     }
 }
 
+impl engine_domain::WatchSyncRepo for Store {
+    fn watch_link(&self, user: Id, service: &str) -> Result<Option<engine_domain::WatchLink>> {
+        self.db
+            .read_blocking(|c| watch_sync::link(c, user, service))
+    }
+    fn watch_links(&self, service: &str) -> Result<Vec<engine_domain::WatchLink>> {
+        self.db.read_blocking(|c| watch_sync::links(c, service))
+    }
+    fn put_watch_link(&self, link: &engine_domain::WatchLink) -> Result<()> {
+        let l = link.clone();
+        self.db
+            .write_blocking(move |tx| watch_sync::put_link(tx, &l))
+    }
+    fn delete_watch_link(&self, user: Id, service: &str) -> Result<()> {
+        let s = service.to_owned();
+        self.db
+            .write_blocking(move |tx| watch_sync::delete_link(tx, user, &s))
+    }
+    fn watch_refs(&self, user: Id, service: &str) -> Result<Vec<engine_domain::WatchRef>> {
+        self.db
+            .read_blocking(|c| watch_sync::refs(c, user, service))
+    }
+    fn put_watch_refs(
+        &self,
+        user: Id,
+        service: &str,
+        refs: Vec<engine_domain::WatchRef>,
+    ) -> Result<()> {
+        let s = service.to_owned();
+        self.db
+            .write_blocking(move |tx| watch_sync::put_refs(tx, user, &s, &refs))
+    }
+}
+
 impl ScrobbleRepo for Store {
     fn scrobble_accounts(&self, user: Id) -> Result<Vec<ScrobbleAccount>> {
         self.db.read_blocking(move |c| scrobble::accounts(c, user))
@@ -982,6 +1143,23 @@ impl DeviceRepo for Store {
                 .read_blocking(|c| device::by_token_hash(c, token_hash, now))
         }
     }
+    fn known(&self, user: Id, device_id: &str, address: &str, since: i64) -> Result<Known> {
+        let (device_id, address) = (device_id.to_owned(), address.to_owned());
+        self.db
+            .read_blocking(move |c| device::known(c, user, &device_id, &address, since))
+    }
+    fn note_known(&self, user: Id, device_id: &str, address: &str, now: i64) -> Result<()> {
+        let (device_id, address) = (device_id.to_owned(), address.to_owned());
+        let (d, a) = (device_id.clone(), address.clone());
+        let fresh = self
+            .db
+            .read_blocking(move |c| device::noted(c, user, &d, &a, now))?;
+        if fresh {
+            return Ok(());
+        }
+        self.db
+            .write_blocking(move |tx| device::note_known(tx, user, &device_id, &address, now))
+    }
     fn touch(&self, id: Id, at: i64, ip: Option<&str>) -> Result<()> {
         let ip = ip.map(str::to_owned);
         self.db
@@ -1042,6 +1220,20 @@ impl UserItemDataRepo for Store {
     fn list_for_user(&self, user_id: Id) -> Result<Vec<UserItemData>> {
         self.db
             .read_blocking(|c| userdata::list_for_user(c, user_id))
+    }
+    fn note_heard(&self, user_id: Id, content_key: &str, at: i64) -> Result<bool> {
+        let key = content_key.to_owned();
+        self.db
+            .write_blocking(move |tx| userdata::note_heard(tx, user_id, &key, at))
+    }
+    fn dismiss_next(&self, user_id: Id, series_key: &str, at: i64) -> Result<()> {
+        let key = series_key.to_owned();
+        self.db
+            .write_blocking(move |tx| userdata::dismiss_next(tx, user_id, &key, at))
+    }
+    fn dismissed_next(&self, user_id: Id) -> Result<HashMap<String, i64>> {
+        self.db
+            .read_blocking(|c| userdata::dismissed_next(c, user_id))
     }
 }
 
@@ -1225,6 +1417,29 @@ impl engine_domain::MetaRepo for Store {
     fn values(&self, item: Id, kind: &str) -> Result<Vec<String>> {
         self.db.read_blocking(|c| meta::values(c, item, kind))
     }
+    fn file_tags(&self, item: Id, tags: &[String]) -> Result<bool> {
+        let tags = tags.to_vec();
+        self.db
+            .write_blocking(move |tx| meta::file_tags(tx, item, &tags))
+    }
+    fn unread(&self, failed: bool, limit: u32) -> Result<Vec<Id>> {
+        self.db.read_blocking(|c| meta::unread(c, failed, limit))
+    }
+    fn any_unread(&self, items: &[Id]) -> Result<bool> {
+        self.db.read_blocking(|c| meta::any_unread(c, items))
+    }
+    fn first_read(&self, reads: Vec<(Id, engine_domain::FirstRead)>) -> Result<Vec<Id>> {
+        self.db
+            .write_blocking(move |tx| meta::first_read(tx, &reads))
+    }
+    fn rating_read(&self, item: Id, failed: Option<&str>) -> Result<()> {
+        let failed = failed.map(str::to_owned);
+        self.db
+            .write_blocking(move |tx| meta::rating_read(tx, item, failed.as_deref()))
+    }
+    fn unread_problems(&self, limit: u32) -> Result<(u64, Vec<engine_domain::Unread>)> {
+        self.db.read_blocking(|c| meta::unread_problems(c, limit))
+    }
     fn claim_tags(&self, item: Id, tags: &[String]) -> Result<bool> {
         let tags = tags.to_vec();
         self.db
@@ -1293,6 +1508,10 @@ impl engine_domain::MetaRepo for Store {
     fn delete_collection(&self, id: Id) -> Result<()> {
         self.db
             .write_blocking(move |tx| meta::delete_collection(tx, id))
+    }
+    fn without_poster(&self, before: i64, limit: u32) -> Result<Vec<Id>> {
+        self.db
+            .read_blocking(|c| meta::without_poster(c, before, limit))
     }
     fn pending_meta(&self, kinds: &[&str], before: i64, limit: u32) -> Result<Vec<Id>> {
         self.db
@@ -1470,6 +1689,26 @@ impl engine_domain::music_requests::MusicAvailabilityRepo for Store {
         let word = word.to_owned();
         self.db
             .read_blocking(move |c| crate::repo::music_requests::songs_from(c, &word))
+    }
+    fn file_used(&self, tail: &std::path::Path) -> Result<bool> {
+        let tail = tail.to_owned();
+        self.db
+            .read_blocking(move |c| crate::repo::music_requests::file_used(c, &tail))
+    }
+    fn song_used(&self, recording: &str, title: &str, artist: &str) -> Result<bool> {
+        let (recording, title, artist) =
+            (recording.to_owned(), title.to_owned(), artist.to_owned());
+        self.db.read_blocking(move |c| {
+            crate::repo::music_requests::song_used(c, &recording, &title, &artist)
+        })
+    }
+    fn songs_missed(&self) -> Result<Vec<(String, Option<String>)>> {
+        self.db
+            .read_blocking(crate::repo::music_requests::songs_missed)
+    }
+    fn songs_awaited(&self) -> Result<Vec<(String, String, String)>> {
+        self.db
+            .read_blocking(crate::repo::music_requests::songs_awaited)
     }
     fn song_album(&self, recordings: &[String]) -> Result<Option<Id>> {
         let l = recordings.to_vec();
@@ -1807,6 +2046,96 @@ impl InviteRepo for Store {
     }
 }
 
+impl PlaylistImportRepo for Store {
+    fn library_songs(&self) -> Result<Vec<LibrarySong>> {
+        self.db.read_blocking(playlist_import::library_songs)
+    }
+    fn create_import(
+        &self,
+        list: Playlist,
+        import: Id,
+        source: &str,
+        slots: Vec<ImportSlot>,
+    ) -> Result<()> {
+        let source = source.to_owned();
+        self.db
+            .write_blocking(move |tx| playlist_import::create(tx, &list, import, &source, slots))
+    }
+    fn extend_import(&self, import: Id, slots: Vec<ImportSlot>, now: i64) -> Result<(u32, u32)> {
+        self.db
+            .write_blocking(move |tx| playlist_import::extend(tx, import, slots, now))
+    }
+    fn import(&self, id: Id) -> Result<Option<PlaylistImport>> {
+        self.db
+            .read_blocking(move |c| playlist_import::find(c, "p.id = ?1", id))
+    }
+    fn import_of(&self, playlist: Id) -> Result<Option<PlaylistImport>> {
+        self.db
+            .read_blocking(move |c| playlist_import::find(c, "p.playlist_id = ?1", playlist))
+    }
+    fn imports(&self, owner: Option<Id>) -> Result<Vec<PlaylistImport>> {
+        self.db
+            .read_blocking(move |c| playlist_import::list(c, owner))
+    }
+    fn import_keys(&self, import: Id) -> Result<Vec<String>> {
+        self.db
+            .read_blocking(move |c| playlist_import::keys(c, import))
+    }
+    fn missing_songs(&self, import: Id) -> Result<Vec<MissingSong>> {
+        self.db
+            .read_blocking(move |c| playlist_import::missing(c, import))
+    }
+    fn open_songs(&self) -> Result<Vec<OpenSong>> {
+        self.db.read_blocking(playlist_import::open)
+    }
+    fn songs_arrived(&self, songs: Vec<(Id, NewEntry)>, now: i64) -> Result<u32> {
+        self.db
+            .write_blocking(move |tx| playlist_import::arrived(tx, songs, now))
+    }
+    fn drop_missing(&self, playlist: Id, songs: &[Id]) -> Result<u32> {
+        let songs = songs.to_vec();
+        self.db
+            .write_blocking(move |tx| playlist_import::drop_missing(tx, playlist, &songs))
+    }
+    fn ask_missing(&self, import: Id, by: Option<Id>, now: i64) -> Result<u32> {
+        self.db
+            .write_blocking(move |tx| playlist_import::ask(tx, import, by, now))
+    }
+    fn approve_group(&self, import: Id, by: Id, seen: Option<i64>) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| playlist_import::approve(tx, import, by, seen))
+    }
+    fn set_held(&self, import: Id, held: Option<Held>) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| playlist_import::set_held(tx, import, held))
+    }
+    fn stop_group(&self, import: Id, state: GroupState) -> Result<Vec<Id>> {
+        self.db
+            .write_blocking(move |tx| playlist_import::stop(tx, import, state))
+    }
+    fn next_songs(&self) -> Result<Vec<OpenSong>> {
+        self.db.read_blocking(playlist_import::next)
+    }
+    fn song_asked(&self, song: Id, state: SongState, asked: AskedSong) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| playlist_import::song_asked(tx, song, state, &asked))
+    }
+    fn young_requests(&self, since: i64) -> Result<u32> {
+        self.db
+            .read_blocking(move |c| playlist_import::young_requests(c, since))
+    }
+    fn needless_requests(&self) -> Result<Vec<(Id, Id)>> {
+        self.db.read_blocking(playlist_import::needless_requests)
+    }
+    fn in_group(&self, request: Id) -> Result<bool> {
+        self.db
+            .read_blocking(move |c| playlist_import::in_group(c, request))
+    }
+    fn tidy_imports(&self) -> Result<()> {
+        self.db.write_blocking(playlist_import::tidy)
+    }
+}
+
 impl PlaylistRepo for Store {
     fn create_playlist(&self, p: Playlist, entries: Vec<NewEntry>) -> Result<()> {
         self.db
@@ -1867,6 +2196,23 @@ impl OptimizedRepo for Store {
     fn mark_used(&self, file: Id, now: i64) -> Result<()> {
         self.db
             .write_blocking(move |tx| optimized::touch(tx, file, now))
+    }
+    fn same_cut(&self, a: Id, b: Id) -> Result<Option<SameCut>> {
+        self.db.read_blocking(move |c| optimized::same_cut(c, a, b))
+    }
+    fn set_same_cut(&self, a: Id, b: Id, cut: SameCut) -> Result<()> {
+        self.db
+            .write_blocking(move |tx| optimized::set_same_cut(tx, a, b, &cut))
+    }
+    fn line_speed(&self, user: Id, network: &str) -> Result<Option<(i64, u32)>> {
+        let network = network.to_owned();
+        self.db
+            .read_blocking(move |c| optimized::line_speed(c, user, &network))
+    }
+    fn set_line_speed(&self, user: Id, network: &str, kbps: u32, now: i64) -> Result<()> {
+        let network = network.to_owned();
+        self.db
+            .write_blocking(move |tx| optimized::set_line_speed(tx, user, &network, kbps, now))
     }
 }
 
@@ -2032,6 +2378,10 @@ impl engine_livetv::LiveTvStore for Store {
 }
 
 impl engine_domain::requests::CleanupRepo for Store {
+    fn music_title(&self, item: Id) -> Result<Option<engine_domain::delete_asks::MusicTitle>> {
+        self.db
+            .read_blocking(|c| crate::repo::cleanup::music_title(c, item))
+    }
     fn facts(
         &self,
         kind: engine_domain::requests::RequestKind,
@@ -2102,6 +2452,33 @@ impl engine_domain::loudness::LoudnessRepo for Store {
     fn counts(&self, now: i64) -> Result<(u32, u32)> {
         self.db
             .read_blocking(move |c| crate::repo::loudness::counts(c, now))
+    }
+}
+
+impl engine_domain::soundprint::SoundRepo for Store {
+    fn todo(&self, now: i64, limit: u32) -> Result<Vec<engine_domain::soundprint::SoundTodo>> {
+        self.db
+            .read_blocking(move |c| crate::repo::soundprint::todo(c, now, limit))
+    }
+    fn save(
+        &self,
+        file: Id,
+        sound: Option<&engine_domain::soundprint::Sound>,
+        now: i64,
+    ) -> Result<()> {
+        let sound = sound.copied();
+        self.db
+            .write_blocking(move |tx| crate::repo::soundprint::save(tx, file, sound.as_ref(), now))
+    }
+    fn counts(&self, now: i64) -> Result<engine_domain::soundprint::SoundCounts> {
+        self.db
+            .read_blocking(move |c| crate::repo::soundprint::counts(c, now))
+    }
+    fn songs(&self) -> Result<Vec<engine_domain::soundprint::SoundRow>> {
+        self.db.read_blocking(crate::repo::soundprint::songs)
+    }
+    fn stamp(&self) -> Result<(i64, i64, i64)> {
+        self.db.read_blocking(crate::repo::soundprint::stamp)
     }
 }
 

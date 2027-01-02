@@ -2,6 +2,7 @@
 //! ARCHITECTURE.md 2.13, 2.14, SECURITY.md 2.17, 2.19.
 
 mod acoustid;
+pub mod admit;
 pub mod advanced;
 mod arrmap;
 mod arrscan;
@@ -14,6 +15,7 @@ pub mod config;
 pub mod dbsafe;
 pub mod detect;
 mod discovery;
+mod disks;
 pub mod env_import;
 mod ext_hooks;
 pub mod gate;
@@ -34,6 +36,7 @@ mod newlib;
 mod notify;
 pub mod ops;
 pub mod optimize;
+pub mod outside;
 mod pictures;
 mod plugins;
 pub mod privdrop;
@@ -47,9 +50,11 @@ pub mod selfupdate;
 pub mod serve;
 pub mod setup_backend;
 pub mod setup_token;
+mod soundprint;
 pub mod starting;
 pub mod taskdefs;
 pub mod tasks;
+mod watch_shelf;
 pub mod watchdog;
 
 use std::sync::Arc;
@@ -97,15 +102,20 @@ pub struct App {
     _media_jobs: Option<mediajobs::MediaJobs>,
     _acoustid: Option<acoustid::AcoustJob>,
     _loudness: Option<loudness::LoudnessJob>,
+    _sound: Option<soundprint::SoundJob>,
     _mixprep: Option<mixprep::MixPrep>,
     images: Option<engine_images::ImageService>,
     requests: Option<engine_requests::Requests>,
     seerr_link: Option<engine_api_seerr::SeerrLink>,
     music_requests: Option<engine_requests::MusicRequests>,
+    /// Charts and songs outside the library.
+    song_catalog: Option<Arc<dyn engine_domain::music_requests::SongCatalog>>,
+    playlist_imports: Option<engine_requests::playlist_import::PlaylistImports>,
     /// `SWIFTLY_MUSIC`.
     music_switch: bool,
     notify: Option<engine_notify::Notify>,
     scrobbler: Option<engine_scrobble::Scrobbler>,
+    simkl: Option<engine_scrobble::simkl::Simkl>,
     notices: Option<engine_notify::Notices>,
     maintenance: Option<Arc<ops::Maintenance>>,
     pub watchdog: watchdog::Watchdog,
@@ -114,6 +124,7 @@ pub struct App {
     ext_hooks: Option<Arc<ext_hooks::ExtService>>,
     plugins: Option<engine_plugins::Plugins>,
     updates: Option<Arc<selfupdate::Updates>>,
+    outside: Option<Arc<outside::Outside>>,
     passing: bool,
 }
 
@@ -213,16 +224,21 @@ fn broken_app(passing: bool, health: HealthBoard, started: Instant) -> App {
         _media_jobs: None,
         _acoustid: None,
         _loudness: None,
+        _sound: None,
         _mixprep: None,
         images: None,
         requests: None,
         seerr_link: None,
         music_requests: None,
+        song_catalog: None,
+        playlist_imports: None,
         music_switch: false,
         notify: None,
         scrobbler: None,
+        simkl: None,
         notices: None,
         updates: None,
+        outside: None,
         passing,
         maintenance: None,
         watchdog: watchdog::Watchdog::new(Arc::new(clock::SystemClock)),
@@ -609,6 +625,31 @@ pub fn boot(cfg: &Config, scanner: ScannerFactory) -> App {
     boot_full(cfg, scanner, meta::tmdb_key(), meta::builtin_key())
 }
 
+/// How long a server that can not work waits before it looks again.
+pub const AGAIN: Duration = Duration::from_secs(10);
+
+/// [`boot`], and again for as long as the reason is one that passes (a full disk, a folder that is not there yet): nobody
+/// has to start the server by hand once there is room. `show` gets every app, also the ones that only say what is wrong.
+/// `again`: how long it waits before each new look; `None`: one try.
+pub fn boot_until_it_works(cfg: &Config, again: Option<Duration>, show: impl Fn(&App)) -> App {
+    loop {
+        let app = boot(cfg, default_scanner());
+        show(&app);
+        let Some(wait) = again.filter(|_| !app.works() && app.trouble_passes()) else {
+            return app;
+        };
+        loop {
+            std::thread::sleep(wait);
+            // Only a look, so that the log does not say the same thing every few seconds.
+            let now = checks::run(cfg);
+            if !now.iter().any(|p| p.severity == Severity::Error) {
+                break;
+            }
+        }
+        tracing::info!("what kept the server from starting has passed, it starts");
+    }
+}
+
 /// Like [`boot`] with the TMDB key given (tests pass `None` so no network is ever used).
 pub fn boot_with_key(
     cfg: &Config,
@@ -663,8 +704,10 @@ fn boot_full(
     .with_segments(Arc::new(store.clone()))
     .with_optimized(Arc::new(store.clone()))
     .with_music_affinity(Arc::new(store.clone()))
+    .with_music_sound(Arc::new(store.clone()))
     .with_follows(Arc::new(store.clone()))
     .with_invites(Arc::new(store.clone()))
+    .with_old_server(Arc::new(jellyfin_import::OldSignIn(store.clone())))
     .with_activity(Arc::new(store.clone()))
     .with_playlists(Arc::new(store.clone()))
     .with_livetv(
@@ -685,13 +728,10 @@ fn boot_full(
     .with_upload_dir(cfg.config_dir.join("uploads"))
     // Subtitles from OpenSubtitles that are kept away from the media folders (SUBS-1).
     .with_subtitle_dir(cfg.config_dir.join("subtitles"));
-    match core.init_transcoding_setting() {
-        Ok(true) => tracing::info!(
-            "existing install without transcoding.enabled: set it to true once, so playback keeps working"
-        ),
-        Ok(false) => {}
-        Err(e) => tracing::warn!(error = %e, "could not initialise transcoding.enabled"),
+    if let Err(e) = core.init_transcoding_setting() {
+        tracing::warn!(error = %e, "could not initialise transcoding.enabled");
     }
+    core.apply_tuning();
     match core.init_requests_source() {
         Ok(true) => tracing::info!("the old requests switch was folded into requests.source"),
         Ok(false) => {}
@@ -705,6 +745,10 @@ fn boot_full(
     }
 
     livetv::enable_presets(&core, &cfg.livetv_presets);
+    let core = core.with_host_zone(gate::zone_name(
+        std::env::var("TZ").ok().as_deref(),
+        std::path::Path::new("/etc"),
+    ));
     core.warn_unknown_time_zone();
     let core = match transcoder(cfg, &core.settings()) {
         Some(t) => core.with_transcoder(t),
@@ -808,6 +852,7 @@ fn boot_full(
             "Set SWIFTLY_TMDB_KEY (or SWIFTLY_TMDB_KEY_FILE) to add TMDB data.",
         ));
     }
+    core = core.with_poster_wishes(wake.poster_wishes());
     wake.set_window_source({
         let g = Arc::clone(&gate);
         move || g.permit() == gate::Permit::Any
@@ -1022,6 +1067,13 @@ fn boot_full(
     // Loudness (R2) of the own music, also without `SWIFTLY_MUSIC`: until the admin switches
     // `music.loudness` off.
     let loudness_job = loudness::start(store.clone(), cfg.ffmpeg.clone(), Arc::clone(&gate));
+    // What the songs sound like, for the radio and "similar": until `music.sound` is off.
+    let sound_job = soundprint::start(
+        core.clone(),
+        store.clone(),
+        cfg.ffmpeg.clone(),
+        Arc::clone(&gate),
+    );
     let requests = requests::build(
         &store,
         Arc::new(core.hub().clone()) as Arc<dyn engine_domain::EventSink>,
@@ -1031,6 +1083,7 @@ fn boot_full(
     );
     let hub_sink = || Arc::new(core.hub().clone()) as Arc<dyn engine_domain::EventSink>;
     let (music_catalog, music_albums) = meta::music_search(&cfg.cache_dir).unzip();
+    let songs_info = music_albums.clone();
     let music_requests = requests::build_music(
         &store,
         hub_sink(),
@@ -1048,6 +1101,21 @@ fn boot_full(
         &cfg.ffprobe,
         &cfg.ffmpeg,
     )));
+    // Single songs through Lidarr only need the release list of MusicBrainz.
+    let music_requests = match songs_info {
+        Some(info) => music_requests.with_songs(info, Arc::new(ScanFolder(Arc::clone(&scanner)))),
+        None => music_requests,
+    };
+    let playlist_imports = engine_requests::playlist_import::PlaylistImports::new(
+        Arc::new(store.clone()),
+        music_requests.clone(),
+        meta::playlist_songs(),
+        Arc::new(now_ms),
+    );
+    scanner::set_held_back({
+        let m = music_requests.clone();
+        Arc::new(move |path| m.holds_back(path))
+    });
     let new_release_catalog = meta::new_release_catalog();
     let notices_svc = notify::build_notices(
         &store,
@@ -1060,6 +1128,13 @@ fn boot_full(
     let notify_svc = notify::build(&store, &master, VERSION, Arc::new(now_ms));
     let scrobbler = scrobble::build(&store, &master, Arc::new(now_ms));
     core.set_play_sink(Arc::new(scrobbler.clone()));
+    let simkl = watch_shelf::build(&store, &core, &master, Arc::new(now_ms));
+    let refused: engine_scrobble::OnRefused = {
+        let n = notices_svc.clone();
+        Arc::new(move |user, service| n.on_account_refused(user, service))
+    };
+    scrobbler.on_refused(Arc::clone(&refused));
+    simkl.on_refused(refused);
     let subtitles_svc = engine_subtitles::Subtitles::new(engine_subtitles::SubtitlesConfig {
         settings: Arc::new(store.clone()) as Arc<dyn engine_domain::SettingRepo>,
         seal: engine_requests::crypto::Seal::new(&master),
@@ -1073,6 +1148,14 @@ fn boot_full(
         Arc::new(now_ms),
     );
     core.set_password_vault(Arc::new(subsonic_apps.clone()));
+    let live_origin = engine_auth::LiveOrigin::default();
+    let outside = outside::Outside::new(
+        &store,
+        &core,
+        cfg,
+        Arc::new(clock::SystemClock),
+        live_origin.clone(),
+    );
     let v1 = engine_api_swiftly::router_with_live(
         V1State {
             core: core.clone(),
@@ -1088,6 +1171,7 @@ fn boot_full(
         Duration::from_secs(30),
         engine_api_swiftly::LiveConfig {
             published_origin: cfg.published_origin(),
+            live_origin: live_origin.clone(),
             ..engine_api_swiftly::LiveConfig::default()
         },
     );
@@ -1095,6 +1179,10 @@ fn boot_full(
         port: Some(cfg.port),
         published_url: cfg.published_url.clone(),
     }));
+    let v1 = v1.layer(axum::Extension(
+        Arc::new(outside::Handle(Arc::clone(&outside)))
+            as Arc<dyn engine_api_swiftly::outside::OutsideHost>,
+    ));
     // The Seerr connection follows the `requests.source` setting while the server runs.
     let seerr_link = engine_api_seerr::SeerrLink::new({
         let (core, store, master) = (core.clone(), store.clone(), master.clone());
@@ -1110,6 +1198,7 @@ fn boot_full(
         .layer(axum::Extension(requests.clone()))
         .layer(axum::Extension(notify_svc.clone()))
         .layer(axum::Extension(scrobbler.clone()))
+        .layer(axum::Extension(simkl.clone()))
         .layer(axum::Extension(engine_api_swiftly::MusicImportSettings(
             Arc::new(store.clone()) as Arc<dyn engine_domain::SettingRepo>,
         )))
@@ -1117,6 +1206,7 @@ fn boot_full(
         .layer(axum::Extension(subtitles_svc.clone()));
     let v1 = v1
         .layer(axum::Extension(music_requests.clone()))
+        .layer(axum::Extension(playlist_imports.clone()))
         .layer(axum::Extension(meta::wide_pictures(
             music_requests.clone(),
             &cfg.cache_dir,
@@ -1143,7 +1233,8 @@ fn boot_full(
         Some(c) => v1.layer(axum::Extension(c)),
         None => v1,
     };
-    let v1 = match meta::song_catalog(&cfg.cache_dir) {
+    let song_catalog = meta::song_catalog(&cfg.cache_dir);
+    let v1 = match song_catalog.clone() {
         Some(c) => v1.layer(axum::Extension(c)),
         None => v1,
     };
@@ -1229,7 +1320,18 @@ fn boot_full(
                 Arc::new(move || t.is_running("scan") || t.is_running("backup"))
             },
             offset: gate::system_offset(),
-            window: selfupdate::window_from_env(),
+            window: match selfupdate::window_from_env() {
+                Some(w) => Arc::new(move || w),
+                None => {
+                    let g = Arc::clone(&gate);
+                    Arc::new(move || g.window())
+                }
+            },
+            playing_now: {
+                let c = core.clone();
+                Arc::new(move || c.someone_playing(now_ms()))
+            },
+            probe: Arc::new(selfupdate::says_version),
             announce: {
                 let notices = notices_svc.clone();
                 Arc::new(move |version: String| {
@@ -1280,6 +1382,8 @@ fn boot_full(
         master.clone(),
         media_host::MediaHost::new(cfg),
         engine_import::Kept::default(),
+        engine_meta::MetaEnv::from_one(store.clone(), cfg.cache_dir.join("tmdb"), Arc::new(now_ms)),
+        core.clone(),
     ));
     let v1 = v1
         .layer(axum::Extension(
@@ -1292,7 +1396,7 @@ fn boot_full(
     let router = Router::new()
         .route("/health", get(health_text))
         .with_state(health.clone())
-        .merge(hooks::router(hook_svc))
+        .merge(hooks::router(hook_svc, core.clone()))
         .merge(ext_hooks::router(Arc::clone(&ext_svc)))
         .nest("/swiftly/v1", v1)
         .merge(engine_web::router())
@@ -1323,8 +1427,13 @@ fn boot_full(
                 tasks: tasks.clone(),
             }),
         ))
-        .layer(axum::Extension(subtitles_svc));
+        .layer(axum::Extension(subtitles_svc))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&outside),
+            outside::front,
+        ));
     App {
+        outside: Some(outside),
         router,
         health,
         core: Some(core),
@@ -1338,14 +1447,18 @@ fn boot_full(
         _media_jobs: Some(media_jobs),
         _acoustid: acoustid_job,
         _loudness: Some(loudness_job),
+        _sound: Some(sound_job),
         _mixprep: Some(mixprep),
         images: Some(images),
         requests: Some(requests),
         seerr_link: Some(seerr_link),
         music_requests: Some(music_requests),
+        song_catalog,
+        playlist_imports: Some(playlist_imports),
         music_switch: cfg.music,
         notify: Some(notify_svc),
         scrobbler: Some(scrobbler),
+        simkl: Some(simkl),
         notices: Some(notices_svc),
         maintenance: Some(maintenance),
         watchdog: wd,
@@ -1374,14 +1487,23 @@ impl App {
         {
             requests::spawn_loop(req.clone(), core.clone(), link.clone());
         }
+        if let (Some(p), Some(core)) = (&self.playlist_imports, &self.core) {
+            requests::spawn_playlist_loop(p.clone(), core.clone());
+        }
         if let (Some(m), Some(core)) = (&self.music_requests, &self.core) {
             requests::spawn_music_loop(m.clone(), core.hub(), self.music_switch);
+        }
+        if let (Some(m), Some(c)) = (&self.music_requests, &self.song_catalog) {
+            requests::spawn_chart_loop(m.clone(), Arc::clone(c));
         }
         if let (Some(n), Some(core), Some(store)) = (&self.notify, &self.core, &self.store) {
             notify::spawn(n, core.hub(), self.health.clone(), store.clone(), VERSION);
         }
         if let Some(s) = &self.scrobbler {
             s.spawn();
+        }
+        if let (Some(s), Some(core)) = (&self.simkl, &self.core) {
+            s.spawn(core.hub().subscribe());
         }
         if let (Some(n), Some(core)) = (&self.notices, &self.core) {
             n.spawn(core.hub().subscribe());
@@ -1470,6 +1592,11 @@ impl App {
     /// The background loop calls this every minute; tests call it directly.
     pub fn check_new_libraries(&self) -> usize {
         self.new_libs.as_ref().map_or(0, |n| n.check())
+    }
+
+    /// The own domain and HTTPS; `None` when the server is broken.
+    pub fn outside(&self) -> Option<&Arc<outside::Outside>> {
+        self.outside.as_ref()
     }
 
     /// The update service, for tests.

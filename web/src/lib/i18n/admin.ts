@@ -26,7 +26,6 @@ export const adminEn: Record<string, string> = {
   "Altersgrenze": "Age limit",
   "Jugendschutz": "Parental controls",
   "Ohne Altersangabe": "Unrated",
-  "Ohne Altersangabe ausblenden": "Hide when unrated",
   "Filme": 'Movies',
   "Serien": "Series",
   "Musik": "Music",

@@ -7,7 +7,9 @@
   import Sign from '#lib/parts/Sign.svelte';
   import { toast } from '#lib/parts/toast';
   import { deviceSign } from '#lib/remote-rules';
+  import Choice from '#lib/settings/Choice.svelte';
   import { agoText } from '#lib/settings/person-line';
+  import { deviceLimits } from '#lib/settings/person-rules';
   import { one } from '#lib/settings/person.svelte';
   import { place } from '#lib/settings/place.svelte';
   $effect(() => void (place.title = t('Geräte')));
@@ -26,8 +28,10 @@
 </script>
 
 {#if one.view.kind === 'ready'}
+  {@const p = one.view.data.p}
+  <Cells><Choice n="stack" title={t('Geräte gleichzeitig')} level list={deviceLimits(p.maxActiveSessions)} value={p.maxActiveSessions} change={(n) => void one.set({ maxActiveSessions: n })} /></Cells>
   <Cells>
-    {#each one.view.data.p.devices as d, i (d.id ?? i)}
+    {#each p.devices as d, i (d.id ?? i)}
       <Cell n={deviceSign({ deviceName: d.name, app: d.app })} title={name(d)} sub={[d.app, agoText(d.lastSeenAt)].filter(Boolean).join(' · ')}>
         {#snippet tail()}{#if d.id}<button type="button" class="s-b" aria-label={t('{name} abmelden', { name: name(d) })} onclick={() => void leave(d)}><Sign n="out" /></button>{/if}{/snippet}
       </Cell>

@@ -117,6 +117,7 @@ impl Rig {
             paused: false,
             duration_ms: Some(200_000),
             at_ms: self.now(),
+            heard_at: None,
         }
     }
 

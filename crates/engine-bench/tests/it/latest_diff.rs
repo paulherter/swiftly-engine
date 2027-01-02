@@ -50,6 +50,8 @@ fn upsert(library: Id, kind: ItemKind, title: &str, key: &str) -> ItemUpsert {
 fn world(scale: usize) -> World {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    // The titles are put in by hand, no NFO file has to be read before a person with an age limit may see them.
+    store.nothing_unread();
     store.set_now(1_000);
     let mk_lib = |name: &str, kind: LibraryKind| {
         LibraryRepo::create(

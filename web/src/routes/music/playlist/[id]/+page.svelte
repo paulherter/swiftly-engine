@@ -17,11 +17,13 @@
   import { stands } from '#lib/state/ground.svelte';
   import { allOf, changed, joined, PART, restOf } from '#lib/long-list';
   import { musicList } from '#lib/pages';
+  import { MissingOf } from '#lib/state/missing-songs.svelte';
   import { Visit } from '#lib/state/visit.svelte';
   import { libraryChanged } from '#lib/state/music-library.svelte';
   import NameSheet from '#lib/ui/NameSheet.svelte';
   import { playAll } from '#lib/ui/music/actions';
   import Detail from '#lib/ui/music/Detail.svelte';
+  import MissingBar from '#lib/ui/music/MissingBar.svelte';
   import More from '#lib/ui/music/More.svelte';
   import Movable from '#lib/ui/music/Movable.svelte';
   import Page from '#lib/ui/music/Page.svelte';
@@ -37,6 +39,23 @@
   const list = $derived(view.kind === 'ready' ? view.data.playlist : undefined);
   $effect(() => { if (list) frame.title = list.name; });
   stands(() => (list ? (list.cover ? { kind: 'cover', cover: list.cover } : { kind: 'plain' }) : undefined));
+
+  // Songs of an imported file that are not here. They keep their place between the others.
+  const imported = $derived(view.kind === 'ready' && view.data.playlist.id === id && !!view.data.imported);
+  const missing = new MissingOf(() => id, () => imported, () => {
+    // A long list that was read on stays as it is: to start again would throw the reader back.
+    if (visit.view.kind !== 'ready' || visit.view.data.tracks.length <= PART) void visit.load();
+  });
+  const gone = $derived(missing.now.songs);
+  async function dropGone(song: string) {
+    missing.now = { ...missing.now, songs: gone.filter((g) => g.id !== song) };
+    try {
+      await v1.dropMissing(id, [song]);
+    } catch {
+      void toast(t('Das hat nicht geklappt'), 'warn');
+    }
+    void missing.look();
+  }
 
   let growing = false;
   /** The next part, once the end of the list is near. */
@@ -63,6 +82,7 @@
     try {
       await call();
       libraryChanged();
+      if (gone.length) void missing.look();
     } catch {
       void toast(t('Das hat nicht geklappt'), 'warn');
       void visit.load();
@@ -113,11 +133,13 @@
       title={d.playlist.name}
       cover={d.playlist.cover}
       facts={[songCount(d.playlist.trackCount), d.playlist.durationMs ? duration(d.playlist.durationMs) : ''].filter(Boolean).join(' · ')}
+      source={`playlist:${id}`}
       play={d.tracks.length ? () => playAll(d.tracks, `playlist:${id}`, false, restOf(id, d)) : undefined}
       shuffle={() => playAll(d.tracks, `playlist:${id}`, true, restOf(id, d))}
       more={(b) => menu(b, d)}
     >
-      {#if !d.tracks.length}
+      {#if gone.length && !editing}<MissingBar playlist={id} missing={missing.now} changed={() => missing.look()} />{/if}
+      {#if !d.tracks.length && !gone.length}
         <State n="music" title={t('Noch keine Songs')} text={t('Das Plus neben einem Song bringt ihn hierher.')} />
       {:else if editing}
         <div class="s-editing">
@@ -126,7 +148,7 @@
           {#if d.nextAfter}<More at={d.tracks.length} {more} />{/if}
         </div>
       {:else}
-        <Songs tracks={d.tracks} rest={restOf(id, d)} source="playlist:{id}" rowKey={(_, i) => d.entryIds[i]} extra={(i) => [{ n: 'minus', label: t('Aus dieser Playlist entfernen'), pick: () => drop(d, d.entryIds[i]) }]} />
+        <Songs tracks={d.tracks} rest={restOf(id, d)} source="playlist:{id}" {gone} goneMore={!!d.nextAfter} goneMenu={(g) => [{ n: 'minus', label: t('Aus dieser Playlist entfernen'), pick: () => void dropGone(g.id) }]} rowKey={(_, i) => d.entryIds[i]} extra={(i) => [{ n: 'minus', label: t('Aus dieser Playlist entfernen'), pick: () => drop(d, d.entryIds[i]) }]} />
         {#if d.nextAfter}<More at={d.tracks.length} {more} />{/if}
       {/if}
     </Detail>

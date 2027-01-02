@@ -21,9 +21,9 @@ describe('releases', () => {
   });
   it('keeps singles, and concerts and samplers, apart from the albums', () => {
     const all = releases([here('l1', 'Einzeln', 2024, { kind: 'single' })], [out('m1', 'EP', '2023', { primaryType: 'EP' }), out('m2', 'Live', '2022', { secondaryTypes: ['Live'] }), out('m3', 'Film', '2021', { secondaryTypes: ['Soundtrack'] })]);
-    expect(all.map((r) => r.kind)).toEqual(['small', 'small', 'live', 'album']);
+    expect(all.map((r) => r.kind)).toEqual(['single', 'ep', 'live', 'album']);
   });
-  it('takes the kind from outside for what is here', () => expect(releases([here('l1', 'Hit', 2024, { mbid: 'm1' })], [out('m1', 'Hit', '2024', { primaryType: 'Single' })])[0]!.kind).toBe('small'));
+  it('takes the kind from outside for what is here', () => expect(releases([here('l1', 'Hit', 2024, { mbid: 'm1' })], [out('m1', 'Hit', '2024', { primaryType: 'Single' })])[0]!.kind).toBe('single'));
   it('does not take a single for the album of the same name', () => {
     const both = [out('s', 'Hit', '2024-02-01', { primaryType: 'Single' }), out('a', 'Hit', '2024-01-01')];
     const pair = (kind: AlbumCard['kind'], o = both) => releases([here('l1', 'Hit', 2024, { kind })], o).filter((r) => r.here).map((r) => r.out?.mbid);

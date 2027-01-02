@@ -128,6 +128,40 @@ async fn playlists_of_the_media_type_asked_for() {
     assert_eq!(of(ask(&w, &t, base).await), (1, 1));
 }
 
+/// Asked for together with other kinds, playlists were left out. They stand behind the titles, read on as one list.
+#[tokio::test]
+async fn playlists_among_other_kinds() {
+    let w = world();
+    let m = seed(&w);
+    road(&w, &m);
+    let t = w.login("alice").await;
+    let albums = ask(&w, &t, "/Items?IncludeItemTypes=MusicAlbum&Recursive=true").await;
+    let mut want = names(&albums);
+    assert!(want.len() > 1);
+    want.push("Road".into());
+    let base = "/Items?IncludeItemTypes=MusicAlbum,Playlist&Recursive=true";
+    let v = ask(&w, &t, base).await;
+    assert_eq!(names(&v), want);
+    assert_eq!(v["TotalRecordCount"], want.len());
+    let mut read = Vec::new();
+    for start in 0..=want.len() {
+        let v = ask(&w, &t, &format!("{base}&StartIndex={start}&Limit=1")).await;
+        assert_eq!(v["TotalRecordCount"], want.len());
+        read.extend(names(&v));
+    }
+    assert_eq!(read, want);
+    let v = ask(
+        &w,
+        &t,
+        &format!("{base}&StartIndex=90&EnableTotalRecordCount=false"),
+    )
+    .await;
+    assert!(names(&v).is_empty(), "{v}");
+    // What is asked about titles only is no question for a playlist.
+    let v = ask(&w, &t, &format!("{base}&Filters=IsFavorite")).await;
+    assert!(!names(&v).contains(&"Road".into()), "{v}");
+}
+
 #[tokio::test]
 async fn a_title_by_its_number_at_a_provider() {
     let w = world();

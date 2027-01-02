@@ -3,44 +3,38 @@
 //! all steps together make the plan that one step over all of them makes: whether an album is a
 //! compilation is decided within a folder, and the steps never cut a folder.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use engine_domain::MusicTags;
+use engine_domain::namesakes::ArtistFix;
+use engine_domain::{Id, MusicTags};
 use swiftly_naming::{self as naming, RelPath};
 
+use super::artists::{Filed, Look, Names};
 use super::{
     Builder, CueInput, LeafFile, Plan, album_norm, cue_slices, has_lyric_sidecar, music, music_cue,
-    rel_path, various_albums,
+    named, rel_path, various_albums,
 };
-use crate::walk::DirListing;
+use crate::walk::{DirListing, WalkFile};
 
 type Tags = HashMap<(PathBuf, String), MusicTags>;
 
+type Slices = Option<(engine_media::cue::Cue, Vec<engine_media::cue::CueSlice>)>;
+
 /// One audio file of a music library.
-pub(super) fn song(
-    b: &mut Builder,
-    rel: &RelPath,
-    lf: LeafFile,
-    listing: &DirListing,
-    tags: &Tags,
-    cues: &CueInput,
-    various: &HashSet<(PathBuf, String)>,
-) {
-    let name = lf.file.name.clone();
-    let t = tags.get(&(listing.path.clone(), name.clone()));
-    let is_va = t.is_some_and(|t| various.contains(&(listing.path.clone(), album_norm(t))));
-    let sidecar = has_lyric_sidecar(&name, &listing.files);
-    match cue_slices(cues, listing, &name) {
-        Some((sheet, slices)) => music_cue(b, rel, lf, t, &sheet, slices),
-        None => music(b, rel, lf, t, sidecar, None, is_va),
-    }
+struct Song<'a> {
+    rel: RelPath,
+    listing: &'a DirListing,
+    file: &'a WalkFile,
+    tags: Option<&'a MusicTags>,
+    cue: Slices,
+    name: naming::MusicName,
+    filed: Filed,
 }
 
 pub(crate) struct MusicSteps {
-    /// Keeps every container and the keys of all tracks: a second copy of a track is known as one
-    /// in a later step too.
     b: Builder,
+    names: Names,
 }
 
 impl MusicSteps {
@@ -50,11 +44,30 @@ impl MusicSteps {
                 roots: roots.to_vec(),
                 ..Builder::default()
             },
+            names: Names::default(),
         }
     }
 
+    /// The artists the library holds (`ItemRepo::artist_parts`), before the first [`Self::add`].
+    pub fn knows(&mut self, artists: &[String]) {
+        self.names.knows(artists);
+    }
+
+    /// After the last folder: what is stored about artists of these names and not right, and the
+    /// folders that were filed before something later told more (see [`Names::unsettled`]).
+    pub fn finish(mut self) -> (Vec<(Id, ArtistFix)>, BTreeSet<PathBuf>) {
+        (self.names.fixes(), self.names.unsettled())
+    }
+
     /// The tracks of these folders, with the artists and albums that are new or got more ids.
-    pub fn add(&mut self, listings: &[&DirListing], tags: &Tags, cues: &CueInput) -> Plan {
+    /// `look` reads what the library holds already of an artist's name.
+    pub fn add(
+        &mut self,
+        listings: &[&DirListing],
+        tags: &Tags,
+        cues: &CueInput,
+        look: Look<'_>,
+    ) -> engine_domain::Result<Plan> {
         let b = &mut self.b;
         let before: Vec<usize> = b
             .plan
@@ -64,6 +77,7 @@ impl MusicSteps {
             .collect();
         let various = various_albums(listings, tags);
         let roots = b.roots.clone();
+        let mut songs: Vec<Song<'_>> = Vec::new();
         for listing in listings {
             for f in &listing.files {
                 if f.kind != naming::FileKind::Audio {
@@ -75,13 +89,41 @@ impl MusicSteps {
                 if naming::is_ignored_path(&rel) {
                     continue;
                 }
-                let lf = LeafFile {
-                    dir: listing.path.clone(),
-                    file: f.clone(),
-                    part_no: None,
-                    version_label: None,
-                };
-                song(b, &rel, lf, listing, tags, cues, &various);
+                let t = tags.get(&(listing.path.clone(), f.name.clone()));
+                let cue = cue_slices(cues, listing, &f.name);
+                let is_va = cue.is_none()
+                    && t.is_some_and(|t| various.contains(&(listing.path.clone(), album_norm(t))));
+                let (name, filed) = named(&rel, t, cue.as_ref().map(|c| &c.0), is_va);
+                songs.push(Song {
+                    rel,
+                    listing,
+                    file: f,
+                    tags: t,
+                    cue,
+                    name,
+                    filed,
+                });
+            }
+        }
+        let files = songs
+            .iter()
+            .map(|s| (s.listing.path.as_path(), &s.filed, s.tags));
+        self.names.learn(files, &roots, look)?;
+        for s in songs {
+            let who = self.names.who(&s.listing.path, &s.filed);
+            let lf = LeafFile {
+                dir: s.listing.path.clone(),
+                file: s.file.clone(),
+                part_no: None,
+                version_label: None,
+            };
+            let name = (s.name, &s.filed);
+            match s.cue {
+                Some((_, slices)) => music_cue(b, &s.rel, lf, s.tags, name, &who, slices),
+                None => {
+                    let sidecar = has_lyric_sidecar(&s.file.name, &s.listing.files);
+                    music(b, &s.rel, lf, s.tags, name, &who, sidecar, None);
+                }
             }
         }
         let changed = b.plan.containers.iter().enumerate();
@@ -89,13 +131,14 @@ impl MusicSteps {
             .filter(|(i, c)| before.get(*i).is_none_or(|n| c.provider_ids.len() > *n))
             .map(|(_, c)| c.clone())
             .collect();
-        Plan {
+        Ok(Plan {
             containers,
+            found: self.names.found(),
             leaves: std::mem::take(&mut b.plan.leaves),
             extra_cands: std::mem::take(&mut b.plan.extra_cands),
             unmatched: std::mem::take(&mut b.plan.unmatched),
             extras: std::mem::take(&mut b.plan.extras),
-        }
+        })
     }
 }
 
@@ -135,8 +178,8 @@ pub(crate) fn cuts(listings: &[&DirListing], first: usize) -> Vec<usize> {
 mod tests {
     use super::*;
     use crate::plan::{self, Container, Leaf};
-    use crate::walk::WalkFile;
     use engine_domain::LibraryKind;
+    use engine_domain::namesakes::Namesakes;
 
     fn folder(path: &str, songs: &[&str]) -> DirListing {
         let file = |n: &&str| WalkFile {
@@ -231,7 +274,8 @@ mod tests {
             let mut containers: HashMap<String, Container> = HashMap::new();
             let mut leaves = Vec::new();
             for part in refs.chunks(size) {
-                let p = steps.add(part, &tags, &cues);
+                let new = |_: &str| Ok(Namesakes::default());
+                let p = steps.add(part, &tags, &cues, &new).unwrap();
                 containers.extend(p.containers.into_iter().map(|c| (c.content.clone(), c)));
                 leaves.extend(p.leaves);
             }

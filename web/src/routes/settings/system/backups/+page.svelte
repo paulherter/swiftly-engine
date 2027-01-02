@@ -107,8 +107,7 @@
   {#snippet children(d)}
     <Cells>
       {#if d.available}<Cell n="copy" title={busy ? t('Sichert …') : t('Jetzt sichern')} verb={t('Sichern|Verb')} disabled={busy} onclick={() => void now()} />{/if}
-      {#if d.everyHours}<Cell n="clock" title={t('Automatisch')} value={d.everyHours === 1 ? t('Jede Stunde') : t('Alle {n} Stunden', { n: d.everyHours })} />{/if}
-      {#if d.keepDaily || d.keepWeekly}<Cell n="stack" title={t('Aufgehoben')} sub={t('{days} und {weeks}', { days: days(d.keepDaily ?? 0), weeks: weeks(d.keepWeekly ?? 0) })} />{/if}
+      {#if d.everyHours}<Cell n="clock" title={t('Automatisch')} sub={d.keepDaily || d.keepWeekly ? t('{days} und {weeks}', { days: days(d.keepDaily ?? 0), weeks: weeks(d.keepWeekly ?? 0) }) : undefined} value={d.everyHours === 1 ? t('Jede Stunde') : t('Alle {n} Stunden', { n: d.everyHours })} />{/if}
       {#if d.secondPlace}{@const s = d.secondPlace}<Cell n={s.state === 'ok' ? 'folder' : 'warnO'} title={t('Zweiter Ort')} sub={place(s)} badSub={s.state !== 'ok'} />{/if}
       {#if d.available}<Cell n="key" title={t('Wiederherstellungscode').replace('ungscode', 'ungs\u00ADcode')} value={code ? t('Verbergen') : t('Anzeigen')} verb={code ? t('Verbergen') : t('Anzeigen')} onclick={() => (code ? (code = '') : void show())} />{/if}
       {#if code}<div class="s-cell code">{code}</div>{/if}

@@ -4,16 +4,17 @@
   import { imageUrl } from '../../api/client';
   import { t } from '../../i18n';
   import Btn from '../../parts/Btn.svelte';
-  import Sign from '../../parts/Sign.svelte';
   import { softKnown, softOf } from '../../soft-picture';
   import { nowShown, wasShown } from '../../state/pictures';
+  import { music } from '../../state/music-player.svelte';
   import Cover from './Cover.svelte';
+  import HeadCols from './HeadCols.svelte';
 
   // The page of an artist, the same whether they are here or not: a head over the whole width with the round picture, the name and one row
   // of buttons, below it the rows. Behind the head lies the wide picture of the artist, without one their own picture so soft that only its
   // colours are left, without any a quiet colour. It is as high as ever whatever comes: only what lies behind changes.
-  type Props = { title?: string; cover?: MusicCover | null; /** an outside picture */ url?: string; /** where the wide one may be */ wide?: string; facts?: string; play?: () => void; shuffle?: () => void; keep?: { on: boolean; toggle: () => void }; /** at the end of the row: what is missing can be asked for */ ask?: Snippet; wait?: boolean; children?: Snippet };
-  let { title = '', cover, url, wide, facts = '', play, shuffle, keep, ask, wait = false, children }: Props = $props();
+  type Props = { title?: string; cover?: MusicCover | null; /** an outside picture */ url?: string; /** where the wide one may be */ wide?: string; facts?: string; /** the list `play` starts, as the player names it */ source?: string; play?: () => void; shuffle?: () => void; keep?: { on: boolean; toggle: () => void }; /** at the end of the row: what is missing can be asked for */ ask?: Snippet; wait?: boolean; children?: Snippet };
+  let { title = '', cover, url, wide, facts = '', source = '', play, shuffle, keep, ask, wait = false, children }: Props = $props();
   const SIZE = 320;
   const own = $derived(url ?? (cover ? imageUrl(cover.itemId, 'primary', SIZE, cover.tag) : ''));
   let soft = $state('');
@@ -53,9 +54,8 @@
     <div class="s-acts">
       {#if wait}<span class="s-sk s-c s-press2"></span>
       {:else}
-        {#if play}<Btn n="play" onclick={play}><span class="s-w">{t('Abspielen')}</span></Btn>{/if}
-        {#if play && shuffle}<button type="button" class="s-col-btn s-c s-press" onclick={shuffle}><Sign n="shuffle" /><span>{t('Zufall')}</span></button>{/if}
-        {#if keep}<button type="button" class="s-col-btn s-c s-press" aria-pressed={keep.on} onclick={keep.toggle}><Sign n={keep.on ? 'check' : 'plus'} /><span>{keep.on ? t('Gemerkt') : t('Merken')}</span></button>{/if}
+        {#if play}<Btn n="play" busy={music.starting(source)} onclick={play}><span class="s-w">{t('Abspielen')}</span></Btn>{/if}
+        <HeadCols {source} shuffle={play && shuffle} {keep} solid />
         {@render ask?.()}
       {/if}
     </div>

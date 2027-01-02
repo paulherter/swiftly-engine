@@ -9,6 +9,7 @@ compile_error!(
 
 mod accounts;
 mod arr;
+pub mod big;
 mod books;
 mod browse;
 pub mod ci;
@@ -537,6 +538,11 @@ fn core_routes() -> Vec<Entry> {
         ),
         // Browse, search and admin routes (P0-5).
         ("/items/counts", &["GET"], get(browse::items_counts)),
+        (
+            "/jellytwiggy/libraryresolutions",
+            &["GET"],
+            get(browse::library_resolutions),
+        ),
         ("/items/filters", &["GET"], get(browse::items_filters)),
         ("/items/filters2", &["GET"], get(browse::items_filters2)),
         ("/items/suggestions", &["GET"], get(a::suggestions)),

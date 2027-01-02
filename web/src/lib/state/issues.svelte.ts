@@ -7,6 +7,8 @@ const NONE: IssueAccess = { create: false, view: false, manage: false };
 class IssueRights {
   access = $state<IssueAccess>(NONE);
   ready = $state(false);
+  /** May ask for titles; true while the server has not said otherwise. */
+  request = true;
   private run: Promise<void> | null = null;
   /** Asks once per page load; `again` asks anew (after a sign-in change). */
   load(again = false): Promise<void> {
@@ -14,6 +16,7 @@ class IssueRights {
       this.run = v1.rights().then(
         (r) => {
           this.access = issueAccess(r.perm);
+          this.request = r.request;
           this.ready = true;
         },
         () => {

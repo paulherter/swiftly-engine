@@ -90,6 +90,7 @@
     const [at, to] = [noticePage(n, features.musicPages), noticeHref(n, features.musicPages)];
     close();
     if (at) return void goto(wayTo(at, n));
+    if (n.deleteRequestId) return void goto(`${resolve('/requests')}?d=${n.deleteRequestId}`);
     if (to === '/music/artist/[id]' && n.itemId) void goto(resolve('/music/artist/[id]', { id: n.itemId }));
     else if (to === '/item/[id]' && n.itemId) void goto(resolve('/item/[id]', { id: n.itemId }));
     else if (to === '/issues' || to === '/requests' || to === '/music/requests' || to === '/settings/people') void goto(resolve(to));

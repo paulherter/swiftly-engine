@@ -542,6 +542,11 @@
   width: var(--p-60);
 }
 
+/* a song of an imported playlist that is not here yet */
+.s-missing > :is(.s-no, .s-art, .s-words, .s-from, .s-len) {
+  opacity: 0.5;
+}
+
 .s-song-row .s-g {
   transition: opacity var(--time-quick);
 }
@@ -1113,7 +1118,7 @@
   margin: calc(-1 * var(--p-44)) calc(-1 * var(--p-22)) 0 0;
 }
 
-.s-start:focus-visible {
+.s-start:is(:focus-visible, [aria-busy]) {
   opacity: 1;
 }
 

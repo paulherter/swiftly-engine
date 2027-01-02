@@ -17,6 +17,7 @@ use swiftly_proto::system::{PublicSystemInfo, SystemInfo};
 use swiftly_proto::time::format_unix_ms;
 use swiftly_proto::{JELLYFIN_COMPAT_LEVEL, JELLYFIN_PRODUCT_NAME, Ticks};
 
+use crate::big::AuthedBig;
 use crate::ci::{OriginalPath, PId, Q, Word, ci_json};
 use crate::dto::{self, Fields};
 use crate::error::{ApiError, bad_request};
@@ -49,7 +50,7 @@ fn public_info_for(st: &AppState, ua: &str) -> PublicSystemInfo {
         version: version.to_owned(),
         product_name: JELLYFIN_PRODUCT_NAME.to_owned(),
         operating_system: None,
-        id: st.core.config().server_id,
+        id: st.core.server_id(),
         startup_wizard_completed: true,
     }
 }
@@ -110,7 +111,7 @@ pub async fn public_users(
 
 /// Runs inside `blocking` (`public_user_id` and the avatar tag read SQLite and the file system).
 fn auth_result(c: &engine_core::Core, ok: LoginOk, peer_key: &str) -> AuthenticationResult {
-    let server = c.config().server_id;
+    let server = c.server_id();
     let now = c.now();
     let session = SessionInfoDto {
         id: ok.device.id.to_string(),
@@ -434,6 +435,14 @@ async fn items_inner(st: AppState, a: Authed) -> ApiResult<Json<QueryResult<Base
         let (start, limit) = (start_index(q)?, q.u32("limit")?);
         return crate::views::page(&st, a.session, true, start, limit).await;
     }
+    if crate::playlists::among_others(q) {
+        let counted = q.bool("enabletotalrecordcount") != Some(false);
+        let part = (start_index(q)?, q.u32("limit")?, counted);
+        let lists = crate::playlists::listed(&st, &a).await?;
+        let Json(mut page) = items_inner_with(st, a, |_| {}).await?;
+        crate::playlists::join(&mut page, lists, part);
+        return Ok(Json(page));
+    }
     items_inner_with(st, a, |_| {}).await
 }
 
@@ -671,7 +680,7 @@ pub async fn genres(
         names.reverse();
     }
     let total = names.len() as i64;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items: Vec<BaseItemDto> = names
         .iter()
         .skip(start as usize)
@@ -713,7 +722,7 @@ async fn item_inner(st: AppState, id: Id, a: Authed) -> ApiResult<Json<BaseItemD
     if let Some(d) = blocking(&st.core, move |c| crate::views::view_item(c, &s2, id)).await? {
         return Ok(Json(d));
     }
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let s2 = s.clone();
     if let Ok(p) = blocking(&st.core, move |c| c.playlist(&s2, id)).await
         && let Some(d) = dto::playlist_dto(server, &p)
@@ -779,7 +788,7 @@ pub async fn additional_parts(
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
     a.check_user(a.query.id("userid")?).await?;
     let fields = Fields::detail(&a.session.user.policy, a.session.is_admin());
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let s = a.session;
     let items = blocking(&st.core, move |c| {
         let v = c.item(&s, id)?;
@@ -844,7 +853,7 @@ pub(crate) fn list_dto_core(
     v: &engine_core::ItemView,
     fields: &Fields,
 ) -> Option<BaseItemDto> {
-    let mut d = dto::item_dto(core.config().server_id, v, fields, false)?;
+    let mut d = dto::item_dto(core.server_id(), v, fields, false)?;
     if fields.trickplay {
         d.trickplay = trickplay_of(core, v, true);
     }
@@ -1480,7 +1489,7 @@ pub async fn similar(
     );
     let s = a.session;
     let views = blocking(&st.core, move |c| c.similar(&s, id, limit)).await?;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items: Vec<BaseItemDto> = views
         .iter()
         .filter_map(|v| dto::item_dto(server, v, &fields, false))
@@ -1512,7 +1521,7 @@ async fn extras_of(
         &a.session.user.policy,
         a.session.is_admin(),
     );
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let s = a.session;
     let views = blocking(&st.core, move |c| c.extras(&s, id)).await?;
     let out = views
@@ -2112,10 +2121,10 @@ pub async fn user_image(
 pub async fn user_image_post(
     State(st): State<AppState>,
     Path((PId(id), Word(kind))): Path<(PId, Word)>,
-    a: Authed,
+    AuthedBig(a, place): AuthedBig,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
-    set_user_image(st, id, &kind, a, body).await
+    set_user_image(st, id, &kind, a, body, place).await
 }
 
 pub async fn user_image_delete(
@@ -2169,11 +2178,11 @@ pub async fn image_infos(
 /// `POST /UserImage?userId=` (Jellyfin 10.10+): the same for the token's user or a named one.
 pub async fn user_image_post_q(
     State(st): State<AppState>,
-    a: Authed,
+    AuthedBig(a, place): AuthedBig,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
     let id = a.query.id("userid")?.unwrap_or(a.session.user.id);
-    set_user_image(st, id, "primary", a, body).await
+    set_user_image(st, id, "primary", a, body, place).await
 }
 
 pub async fn user_image_delete_q(State(st): State<AppState>, a: Authed) -> ApiResult<StatusCode> {
@@ -2187,12 +2196,14 @@ async fn set_user_image(
     kind: &str,
     a: Authed,
     body: Bytes,
+    place: crate::big::Place,
 ) -> ApiResult<StatusCode> {
     if !kind.eq_ignore_ascii_case("primary") {
         return Err(bad_request("users only have a Primary image"));
     }
     let s = a.session;
     blocking(&st.core, move |c| {
+        let _place = place;
         let bytes = engine_auth::avatar::upload_bytes(&body)?;
         c.set_avatar(&s, c.resolve_user(id), &bytes)
     })

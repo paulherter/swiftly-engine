@@ -102,6 +102,8 @@ struct Runtime {
 
 mod browse;
 mod cleanup;
+mod complete;
+mod delete_asks;
 pub(crate) mod file_delete;
 mod held;
 mod hook;
@@ -109,6 +111,7 @@ pub use browse::{
     CollectionInfo, CollectionPage, Found, FoundPerson, PersonInfo, PersonPage, SeasonEpisode,
 };
 pub use cleanup::{CleanupDue, CleanupRun, Removed};
+pub use delete_asks::{Claim as DeleteClaim, NewDeleteAsk};
 mod age;
 mod issues;
 mod learn;
@@ -128,7 +131,7 @@ mod standard;
 mod stuck;
 mod take_back;
 pub use take_back::{arrived_for, asked_too, told_too};
-mod title_delete;
+pub(crate) mod title_delete;
 mod watchlist;
 mod wish;
 pub use issues::{IssueQuery, IssueView, NewIssue};
@@ -146,6 +149,8 @@ pub use title_delete::{
     Sight, Stay, TitleDeleted, TitlePreview,
 };
 pub use watchlist::{AutoOutcome, AutoRequestView, WatchAdded, WatchView};
+/// A list somebody confirmed is no longer what is there.
+pub(crate) const DELETE_CHANGED: &str = "delete_changed";
 pub(crate) use wish::QUOTA_EXCEEDED;
 pub use wish::title_blocked;
 pub use wish::{ApproveOverrides, NewBlock};
@@ -191,6 +196,10 @@ pub struct Requests {
     ratings: Option<Arc<dyn engine_domain::requests::TitleRatingRepo>>,
     /// Viewing facts and library removal (`with_cleanup`); without it the cleanup calls are `NotFound`.
     cleanup: Option<Arc<dyn engine_domain::requests::CleanupRepo>>,
+    /// Who asked for a title to be deleted (`with_delete_asks`); without it those calls are `NotFound`.
+    delete_asks: Option<Arc<dyn engine_domain::delete_asks::DeleteAskRepo>>,
+    /// Entries whose title is being deleted. Held while one is decided or taken back, so that neither happens in between.
+    deciding: Arc<Mutex<std::collections::BTreeSet<Id>>>,
     released: Released,
     /// The engine deletes files itself that no service has (see `title_delete::OWN_WAY`).
     own_way: bool,
@@ -532,6 +541,8 @@ impl Requests {
             watchlist: None,
             ratings: None,
             cleanup: None,
+            delete_asks: None,
+            deciding: Arc::default(),
             released: RELEASED,
             own_way: title_delete::OWN_WAY,
             notes: Arc::default(),
@@ -752,7 +763,10 @@ impl Requests {
         if a.admin {
             return Ok(RequestRights::admin().with_auto_of(&self.rights_of(a.id)?));
         }
-        self.rights_of(a.id)
+        let mut r = self.rights_of(a.id)?;
+        // What it comes to for the person, not how the switch stands.
+        r.ask_delete = Some(r.may_ask_delete());
+        Ok(r)
     }
 
     /// The names behind `user_id`, for who manages the requests; empty for everybody else.
@@ -835,6 +849,13 @@ impl Requests {
         }
         let key = user.map_or("requests.rights.default".to_owned(), rights_key);
         let mut rights = rights.clone();
+        if rights.ask_delete.is_none() {
+            // Written by an app from before this right: it stays as it is.
+            rights.ask_delete = match user {
+                Some(u) => self.rights_of(u)?.ask_delete,
+                None => rights_at(&*self.c.settings, &key)?.and_then(|r| r.ask_delete),
+            };
+        }
         if rights.from_flags {
             // An old body with flat flags: the flags set their own bits, the finer ones the user
             // already has (view requests, ...) stay.
@@ -1962,7 +1983,10 @@ impl Requests {
                 self.hold(r, &e.user_text()).await
             }
             // Whoever asked reads the note: the transport's own words belong in the log.
-            Err(ref e @ ArrError::Network(_)) => {
+            Err(ref e)
+                if matches!(e, ArrError::Network(_))
+                    || e.may_be_a_proxy() && !self.is_well(&svc, &key).await =>
+            {
                 tracing::warn!(error = %e, "sending a request failed");
                 self.note_failed_send(id, &svc, &key, e).await;
                 self.hold(
@@ -2007,11 +2031,16 @@ impl Requests {
 
     /// A send without a usable answer. A service that still says it is there chokes on this title only: just this one waits.
     async fn note_failed_send(&self, id: Id, svc: &ArrService, key: &str, e: &ArrError) {
-        let well = match self.client(svc, key) {
+        let well = self.is_well(svc, key).await;
+        self.note_fail(if well { id } else { svc.id }, e);
+    }
+
+    /// The service itself answers right now.
+    async fn is_well(&self, svc: &ArrService, key: &str) -> bool {
+        match self.client(svc, key) {
             Ok(api) => api.status().await.is_ok(),
             Err(_) => false,
-        };
-        self.note_fail(if well { id } else { svc.id }, e);
+        }
     }
 
     /// One send at a time per title: requests for other seasons of a show count as the same title.

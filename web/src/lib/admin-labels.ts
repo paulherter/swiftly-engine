@@ -33,7 +33,7 @@ export function lightLine(l: Light, t: Tr): string {
     case 'cache_use': return t('{used} MB belegt, {freed} MB seit dem Start geleert', a);
     case 'media_vanished': return t('Viele Titel sind verschwunden. Ist das Laufwerk verbunden?');
     case 'media_offline': return t('Der Medienordner ist nicht erreichbar. Prüfe, ob die Platte oder das Netzlaufwerk läuft.');
-    case 'proxy_unlisted': return t('Der Server vertraut ihm nicht. Wer über ihn kommt, zählt deshalb als außen. Trag {address} unter trusted_proxies in der engine.toml ein und starte den Server neu.', a);
+    case 'proxy_unlisted': return t('Der Server vertraut ihm nicht. Wer über ihn kommt, zählt deshalb als außen. Öffne Verbindungen, Fernzugriff und vertrau {address}, wenn er deiner ist.', a);
     case 'proxy_quiet': return t('Wer über ihn kommt, zählt deshalb als außen. Stell ihn so ein, dass er X-Forwarded-For mitschickt.');
     case 'proxy_range': return t('In trusted_proxies steht ein Bereich, in dem auch Geräte zu Hause liegen. Über den Proxy bleiben Kontenliste, PIN und Konten ohne Passwort deshalb zu. Trag statt des Bereichs {address} in der engine.toml ein und starte den Server neu.', a);
     case 'home_unsure': return t('In den letzten 7 Tagen sah der Server bei jemandem nicht, von wo die Anmeldung kommt. Kontenliste, PIN und Konten ohne Passwort blieben dann zu. Gib den Konten ein Passwort, oder ändere den Aufbau so, dass die echte Adresse ankommt. Danach verschwindet der Hinweis spätestens nach einer Woche.');

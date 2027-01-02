@@ -36,6 +36,8 @@ pub struct Playlist {
     pub updated_at: i64,
     /// All entries, also those whose item is hidden or gone for now.
     pub entry_count: u32,
+    /// The list fills itself by this rule (JSON, read by the engine) and has no entries of its own.
+    pub rule: Option<String>,
 }
 
 /// One place in a playlist. `item` is the item it points at TODAY (`None` = the item is gone or

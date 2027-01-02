@@ -10,6 +10,7 @@ mod contract_repos;
 #[path = "../../../engine-testkit/tests/it/sync.rs"]
 mod contract_sync;
 mod db;
+mod delete_asks;
 mod disk_full;
 mod filters;
 mod golden_upgrade;
@@ -30,4 +31,5 @@ mod search_perf;
 mod security;
 mod similar;
 mod tags;
+mod unread;
 mod versions;

@@ -5,7 +5,7 @@
 use unicode_normalization::UnicodeNormalization;
 
 /// Words that make another version of a song: in the title, the file name, the album or the name of the download.
-const VERSIONS: [&str; 34] = [
+pub(crate) const VERSIONS: [&str; 34] = [
     "live",
     "remix",
     "remixes",
@@ -134,7 +134,7 @@ impl NotIt {
     }
 }
 
-fn words(t: &str) -> Vec<String> {
+pub(crate) fn words(t: &str) -> Vec<String> {
     let plain: String = t
         .nfkd()
         .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
@@ -164,7 +164,7 @@ fn parts(name: &str) -> Vec<(usize, String, bool)> {
 }
 
 /// A title without its guests: `Song (feat. X)`, `Song ft. X`.
-fn without_guests(title: &str) -> String {
+pub(crate) fn without_guests(title: &str) -> String {
     let lower = title.to_lowercase();
     // Lower case may be of another length in some scripts: then the title stays as it is.
     if lower.len() != title.len() {
@@ -196,7 +196,7 @@ fn is_year(w: &str) -> bool {
 }
 
 /// What is left of a title without the words that leave the song what it is.
-fn core(title: &[String]) -> Vec<String> {
+pub(crate) fn core(title: &[String]) -> Vec<String> {
     // The first word is never only a remark: a song may be called "Original".
     let harmless = |i: usize| {
         let w = title[i].as_str();
@@ -242,7 +242,7 @@ fn same_title(have: &str, want: &str) -> Result<(), NotIt> {
     })
 }
 
-fn same_length(have: u64, want: u64) -> Result<(), NotIt> {
+pub(crate) fn same_length(have: u64, want: u64) -> Result<(), NotIt> {
     if have == 0 || want == 0 {
         return Err(NotIt::Unsure);
     }

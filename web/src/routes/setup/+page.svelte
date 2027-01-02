@@ -41,6 +41,9 @@
   let key = $state('');
   let name = $state('');
   let password = $state('');
+  let keyField: HTMLInputElement | undefined = $state();
+  let passwordField: HTMLInputElement | undefined = $state();
+  let reading = $state(true); // folders were named, so the server reads them
   let now = $state(Date.now());
   const waiting = $derived(form.kind === 'wait' && now < form.until);
 
@@ -105,6 +108,7 @@
                 ? t('Keine Verbindung. Versuch es gleich noch mal.')
                 : t('Das Einrichten hat nicht geklappt. Versuch es gleich noch mal.');
       form = { kind: 'failed', message };
+      (err instanceof ApiError && err.code === 'forbidden' ? keyField : passwordField)?.focus({ preventScroll: true });
       // There is an account: perhaps this one, and only the answer got lost. Then it signs in, and the set-up goes on.
       if (err instanceof ApiError && (err.code === 'conflict' || err.code === 'not_found')) void check();
     }
@@ -122,21 +126,21 @@
 <svelte:head><title>{t('Swiftly einrichten')} · Swiftly</title></svelte:head>
 
 <Gate {title} at={stage === 'account' ? probe.kind : stage} busy={stage === 'account' && probe.kind === 'checking'} back={stage === 'libraries' || stage === 'language' ? () => go('prev') : undefined}>
-  {#if stage === 'libraries'}<StepLibraries done={() => go('next')} />
+  {#if stage === 'libraries'}<StepLibraries done={(named) => ((reading = named), go('next'))} />
   {:else if stage === 'language'}<StepLanguage {taken} done={() => go('next')} />
   {:else if stage === 'import'}
     <ImportFlow ontitle={(x) => (moving = x)} onfinish={() => go('next')} onskip={() => go('next')} onlanguage={(l) => (taken = l.action === 'take' && l.language ? { language: l.language, country: l.country ?? '' } : null)} />
-  {:else if stage === 'done'}<StepDone done={() => (keepStep(null), goto(resolve('/'), { replace: true }))} />
+  {:else if stage === 'done'}<StepDone {reading} done={() => (keepStep(null), goto(resolve('/'), { replace: true }))} />
   {:else if probe.kind === 'offline'}
     <State n="nowifi" title={t('Server antwortet nicht')} text={t('Läuft er noch, oder hängt das WLAN?')} alert>
       {#snippet ways()}<Btn compact n="reload" onclick={check}>{t('Nochmal versuchen')}</Btn>{/snippet}
     </State>
   {:else if probe.kind === 'ready'}
     <form class="gate-form" onsubmit={submit}>
-      <Field n="key" label={t('Setup-Schlüssel')} autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" bind:value={() => key, (v) => (key = clean(v))} />
+      <Field bind:el={keyField} n="key" label={t('Setup-Schlüssel')} autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" bind:value={() => key, (v) => (key = clean(v))} />
       <p class="gate-say">{t('Steht in der Datei setup-token im Config-Ordner.')} {t('Oder lass ihn dir von Docker zeigen:')} <b>docker compose exec swiftly-engine cat /config/setup-token</b></p>
       <Field n="person" label={t('Name')} autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next" bind:value={() => name, (v) => (name = clean(v))} />
-      <Field n="lock" label={t('Passwort')} type="password" autocomplete="new-password" enterkeyhint="go" bind:value={() => password, (v) => (password = clean(v))} />
+      <Field bind:el={passwordField} n="lock" label={t('Passwort')} type="password" autocomplete="new-password" enterkeyhint="go" bind:value={() => password, (v) => (password = clean(v))} />
       <p class="gate-say">{t('Mindestens 8 Zeichen.')}</p>
       {#if form.kind === 'failed'}<p class="s-err" role="alert">{form.message}</p>{:else if form.kind === 'wait' && waiting}<p class="s-err" role="alert">{form.message} {t('Nochmal in {time}', { time: clock(wait) })}</p>{/if}
       <Btn type="submit" class="s-send" busy={form.kind === 'busy'} disabled={waiting || !key.trim() || !name.trim() || [...password].length < MIN_PASSWORD}>{t('Weiter')}</Btn>

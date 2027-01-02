@@ -157,8 +157,7 @@ pub struct ExtService {
     tasks: TaskBoard,
     /// Serialises read-modify-write of the two lists.
     lists: Mutex<()>,
-    /// Every inbound call; a wrong token; one hook.
-    all: RateLimiter,
+    /// A wrong token; one hook. What others try never counts for a right one.
     bad: RateLimiter,
     per: RateLimiter,
 }
@@ -195,7 +194,6 @@ impl ExtService {
             seal: Seal::new(master),
             tasks,
             lists: Mutex::new(()),
-            all: RateLimiter::new(Limit::per_minute(120), 4),
             bad: RateLimiter::new(Limit::per_minute(20), 4),
             per: RateLimiter::new(Limit::per_minute(6), 64),
         })
@@ -225,9 +223,6 @@ impl ExtService {
     /// Runs the action of the hook this token belongs to. Blocking.
     pub fn call(&self, token: &str) -> Result<Value, Refused> {
         let (now, steady) = (crate::now_ms(), self.core.steady_now());
-        if self.all.check("all", steady).is_err() {
-            return Err(Refused::TooMany);
-        }
         let want = hash_token(token);
         // Walk every row (no early exit) so the time does not tell which row matched.
         let rows: Vec<InRow> = self.read(INBOUND_KEY).map_err(|_| Refused::Failed)?;
@@ -601,6 +596,33 @@ mod tests {
     }
 
     /// A list that can not be read right now is not an empty one: a new row must not replace it.
+    /// However many wrong tokens come, the right one starts its action.
+    #[test]
+    fn a_right_token_passes_whatever_others_tried() {
+        use engine_api_swiftly::ExtHooks;
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(&d.path().join("engine.db"), engine_db::DbOptions::default());
+        let store = store.unwrap();
+        let core = Core::new(
+            engine_core::Repos::from_one(store.clone()),
+            engine_core::CoreConfig {
+                server_id: Id::from_bytes([7; 16]),
+                server_name: "T".into(),
+                quick_connect_enabled: false,
+            },
+        );
+        let tasks = TaskBoard::new(Arc::new(crate::clock::SystemClock), None);
+        let svc = ExtService::new(store, core, Arc::new(NoScan), b"key", tasks);
+        let made = svc.inbound_create("scan", &json!({"type": "scan_all"}));
+        let made = serde_json::to_value(made.unwrap()).unwrap();
+        let token = made["token"].as_str().unwrap();
+        let wrong = "0".repeat(64);
+        let tries: Vec<_> = (0..200).map(|_| svc.call(&wrong)).collect();
+        assert_eq!(tries[0], Err(Refused::Unauthorized));
+        assert_eq!(tries[199], Err(Refused::TooMany));
+        assert!(svc.call(token).is_ok());
+    }
+
     #[test]
     fn a_new_hook_never_replaces_a_list_that_can_not_be_read() {
         use engine_api_swiftly::ExtHooks;

@@ -71,6 +71,26 @@ impl Core {
         })
     }
 
+    /// Films and episodes by picture size, over the whole server and at most a minute old. Administrators only.
+    pub fn size_counts(&self, s: &Session) -> Result<[engine_domain::SizeCounts; 2]> {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+        self.require_admin(s)?;
+        // Whoever asks meanwhile waits for the one answer.
+        let mut last = self
+            .inner
+            .size_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, n)) = *last
+            && at.elapsed() < FRESH
+        {
+            return Ok(n);
+        }
+        let n = self.inner.repos.items.size_counts()?;
+        *last = Some((std::time::Instant::now(), n));
+        Ok(n)
+    }
+
     /// How many visible items of each kind exist (what `/Items/Counts` shows).
     pub fn count_kind(&self, s: &Session, kind: ItemKind) -> Result<u64> {
         let page = self.items_ex(
@@ -78,7 +98,7 @@ impl Core {
             ItemQuery {
                 kinds: vec![kind],
                 recursive: true,
-                limit: 1,
+                limit: 0,
                 hide_missing: true,
                 sort: vec![(SortField::SortName, SortOrder::Ascending)],
                 ..ItemQuery::default()

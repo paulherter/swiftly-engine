@@ -3,6 +3,7 @@
 //! (`-skip_frame nokey`), so the cost is a fraction of a full decode. Nothing from a request
 //! reaches argv: the input is a server-resolved path, every number is a constant or derived.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -558,16 +559,6 @@ pub fn generate_or_mark(
     }
 }
 
-/// Marks a set as used now (LRU by `info.json` mtime).
-pub fn touch(dir: &Path) {
-    if let Ok(f) = std::fs::OpenOptions::new()
-        .write(true)
-        .open(dir.join("info.json"))
-    {
-        let _ = f.set_modified(std::time::SystemTime::now());
-    }
-}
-
 fn dir_bytes(p: &Path) -> u64 {
     std::fs::read_dir(p)
         .into_iter()
@@ -581,61 +572,183 @@ fn dir_bytes(p: &Path) -> u64 {
         .sum()
 }
 
-/// Cache limit: 10 % of what is free plus what trickplay already uses.
+/// Limit of a small cache: 10 % of what is free plus what it already uses.
 pub fn cap_bytes(root: &Path, used: u64) -> u64 {
     crate::proc::free_bytes(root).map_or(u64::MAX, |f| f.saturating_add(used) / 10)
 }
 
-/// Removes the least recently used per-file folders directly below `<root>` until the total is
-/// within `cap`. Only real directories (no symlinks) one level below `root` are touched, and
-/// never `keep` (the set that was just made or is about to be). Returns the number removed.
-pub fn evict_lru(root: &Path, cap: u64, keep: &Path) -> usize {
-    let mut sets: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
-            continue;
-        };
-        if !m.is_dir() {
-            continue;
-        }
-        let used = newest_info(&e.path()).unwrap_or(std::time::UNIX_EPOCH);
-        sets.push((used, dir_bytes(&e.path()), e.path()));
+/// Why a title has no set when the disk is the reason: the text of its `failed.json`.
+pub const NO_ROOM: &str = "no room in the cache";
+
+/// The disk the sets lie on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Disk {
+    pub free: u64,
+    pub total: u64,
+}
+
+impl Disk {
+    /// `None` when the system does not say; then nothing is held back and nothing removed.
+    pub fn of(dir: &Path) -> Option<Self> {
+        let (free, total) = crate::proc::disk_bytes(dir)?;
+        Some(Disk { free, total })
     }
-    let mut total: u64 = sets.iter().map(|s| s.1).sum();
-    sets.sort_by_key(|s| s.0);
-    let mut removed = 0;
-    for (_, bytes, p) in sets {
-        if total <= cap {
+
+    /// What new sets leave free: a tenth of the disk, 10 to 50 GB, on a small disk a quarter.
+    fn left_free(self) -> u64 {
+        const GB: u64 = 1 << 30;
+        (self.total / 10)
+            .clamp(10 * GB, 50 * GB)
+            .min(self.total / 4)
+    }
+
+    /// A set of `need` bytes may be made beside the `used` ones. On a disk that is nearly full
+    /// the sets still get a tenth of what they and the free space are together.
+    fn takes(self, used: impl Fn() -> u64, need: u64) -> bool {
+        self.free >= self.left_free().saturating_add(need) || {
+            let used = used();
+            used.saturating_add(need) <= self.free.saturating_add(used) / 10
+        }
+    }
+
+    /// Sets have to go. Both limits are twice as far as those of [`Disk::takes`], so what was made
+    /// yesterday is not removed today because a few gigabytes came or went.
+    fn is_short(self, used: u64) -> bool {
+        self.free < self.left_free() / 2 && used > self.free.saturating_add(used) / 5
+    }
+}
+
+/// One title's folder below the root.
+struct Kept {
+    worth: i64,
+    bytes: u64,
+    path: PathBuf,
+}
+
+/// The folders that hold a set, what is watched least and oldest first. Only real directories one
+/// level below `root`; `worth` says what a file is worth, and a file it does not know is worth nothing.
+fn kept_sets(root: &Path, worth: &HashMap<String, i64>) -> Vec<Kept> {
+    let mut sets: Vec<Kept> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !infos(&e.path()).is_empty())
+        .map(|e| Kept {
+            worth: worth_of(worth, &e.path()),
+            bytes: dir_bytes(&e.path()),
+            path: e.path(),
+        })
+        .collect();
+    sets.sort_by(|a, b| (a.worth, &a.path).cmp(&(b.worth, &b.path)));
+    sets
+}
+
+fn worth_of(worth: &HashMap<String, i64>, file_dir: &Path) -> i64 {
+    file_dir
+        .file_name()
+        .and_then(|n| worth.get(n.to_str()?))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The sets of one file with their folders (one per width).
+fn infos(file_dir: &Path) -> Vec<(PathBuf, Info)> {
+    std::fs::read_dir(file_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.path(), read_info(&e.path())?)))
+        .collect()
+}
+
+/// Removes a title's sets and leaves the reason in their place.
+fn remove_for_room(file_dir: &Path, until_ms: i64) -> bool {
+    let sets = infos(file_dir);
+    if std::fs::remove_dir_all(file_dir).is_err() {
+        return false;
+    }
+    for (dir, i) in sets {
+        mark_failed_why(&dir, i.size, i.mtime_ns, until_ms, NO_ROOM);
+    }
+    true
+}
+
+/// Makes room below `root` for a set of about `need` bytes in `file_dir`. When the disk takes no
+/// more, titles that are worth less give theirs up, and only when that is enough. `false`: skip
+/// the file, nothing was removed. A title that gave way is asked for again after `until_ms`; it
+/// gets its pictures back when there is room or when it is worth more by then.
+pub fn make_room(
+    root: &Path,
+    file_dir: &Path,
+    need: u64,
+    disk: Option<Disk>,
+    worth: impl FnOnce() -> HashMap<String, i64>,
+    until_ms: i64,
+) -> bool {
+    let Some(disk) = disk else {
+        return true;
+    };
+    // An older set of the same file is replaced.
+    let need = need.saturating_sub(dir_bytes(file_dir));
+    if disk.takes(|| dir_bytes(root), need) {
+        return true;
+    }
+    if disk.is_short(dir_bytes(root)) {
+        return false;
+    }
+    let worth = worth();
+    let mine = worth_of(&worth, file_dir);
+    let mut go = Vec::new();
+    let mut bytes = 0_u64;
+    for s in kept_sets(root, &worth) {
+        if bytes >= need || s.worth >= mine {
             break;
         }
-        if p == keep {
-            continue;
+        if s.path != file_dir {
+            bytes += s.bytes;
+            go.push(s.path);
         }
-        if p.parent() == Some(root) && std::fs::remove_dir_all(&p).is_ok() {
-            total = total.saturating_sub(bytes);
+    }
+    bytes >= need && go.iter().all(|p| remove_for_room(p, until_ms))
+}
+
+/// The regular look at the sets: those of files the library no longer has go, and while the disk is
+/// short the ones that are worth least. `disk` is asked again after each. Returns how many sets
+/// went and the bytes that stay.
+pub fn tend(
+    root: &Path,
+    worth: &HashMap<String, i64>,
+    disk: impl Fn() -> Option<Disk>,
+    until_ms: i64,
+) -> (usize, u64) {
+    let mut removed = 0;
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let known = e
+            .file_name()
+            .to_str()
+            .is_some_and(|n| worth.contains_key(n));
+        if !known
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && std::fs::remove_dir_all(e.path()).is_ok()
+        {
             removed += 1;
         }
     }
-    removed
-}
-
-/// Makes room for a set of about `need` bytes below `root` under the 10 % rule, removing other
-/// files' sets (never `keep`). `false` when it still would not fit: skip the file then.
-pub fn make_room(root: &Path, keep: &Path, need: u64) -> bool {
-    let used = dir_bytes(root);
-    let cap = cap_bytes(root, used);
-    if used.saturating_add(need) <= cap {
-        return true;
+    let mut used = dir_bytes(root);
+    let short = |used| disk().is_some_and(|d| d.is_short(used));
+    if short(used) {
+        for s in kept_sets(root, worth) {
+            if !short(used) {
+                break;
+            }
+            if remove_for_room(&s.path, until_ms) {
+                used = used.saturating_sub(s.bytes);
+                removed += 1;
+            }
+        }
     }
-    evict_lru(root, cap.saturating_sub(need), keep);
-    let used = dir_bytes(root);
-    used.saturating_add(need) <= cap_bytes(root, used)
-}
-
-/// True when the folder below `root` fits the cap now.
-pub fn fits(root: &Path) -> bool {
-    let used = dir_bytes(root);
-    used <= cap_bytes(root, used)
+    (removed, used)
 }
 
 /// Removes the oldest plain files directly in `dir` until the total is within `cap` (the
@@ -671,14 +784,6 @@ pub fn evict_oldest_files(dir: &Path, cap: u64) -> usize {
 /// Bytes below `p`, recursive.
 pub fn used_bytes(p: &Path) -> u64 {
     dir_bytes(p)
-}
-
-fn newest_info(file_dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::read_dir(file_dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| e.path().join("info.json").metadata().ok()?.modified().ok())
-        .max()
 }
 
 #[cfg(test)]
@@ -774,60 +879,129 @@ mod tests {
         assert!(p.ends_with("#EXT-X-ENDLIST\n"));
     }
 
-    #[test]
-    fn eviction_removes_the_oldest_set_first() {
-        let t = tempfile::tempdir().unwrap();
-        for (name, age) in [("old", 100_u64), ("new", 10)] {
-            let d = t.path().join(name).join("320");
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("0.jpg"), vec![0_u8; 1000]).unwrap();
-            let f = std::fs::File::create(d.join("info.json")).unwrap();
-            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(age * 60))
-                .unwrap();
-        }
-        assert_eq!(evict_lru(t.path(), 1500, Path::new("/none")), 1);
-        assert!(!t.path().join("old").exists());
-        assert!(t.path().join("new").exists());
-        assert_eq!(evict_lru(t.path(), u64::MAX, Path::new("/none")), 0);
-    }
+    const GB: u64 = 1 << 30;
 
-    fn set_of(root: &Path, name: &str, bytes: usize, age_min: u64) -> PathBuf {
+    fn set_of(root: &Path, name: &str, bytes: usize) -> PathBuf {
         let d = root.join(name).join("320");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("0.jpg"), vec![0_u8; bytes]).unwrap();
-        let f = std::fs::File::create(d.join("info.json")).unwrap();
-        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(age_min * 60))
-            .unwrap();
+        let info = Info {
+            width: 320,
+            height: 180,
+            tile_width: 10,
+            tile_height: 10,
+            thumbnail_count: 10,
+            interval_ms: 10_000,
+            bandwidth: 1,
+            size: 7,
+            mtime_ns: 8,
+        };
+        std::fs::write(d.join("info.json"), serde_json::to_vec(&info).unwrap()).unwrap();
         root.join(name)
     }
 
-    #[test]
-    fn eviction_never_removes_the_kept_set_even_when_it_is_the_oldest() {
-        let t = tempfile::tempdir().unwrap();
-        let keep = set_of(t.path(), "fresh", 1000, 500);
-        set_of(t.path(), "other", 1000, 5);
-        assert_eq!(evict_lru(t.path(), 0, &keep), 1);
-        assert!(keep.exists());
-        assert!(!t.path().join("other").exists());
-        // nothing else left to give: the caller sees that it still does not fit
-        assert_eq!(evict_lru(t.path(), 0, &keep), 0);
-        assert!(keep.exists());
+    fn worth(of: &[(&str, i64)]) -> HashMap<String, i64> {
+        of.iter().map(|(n, w)| ((*n).to_owned(), *w)).collect()
+    }
+
+    fn has(root: &Path, name: &str) -> bool {
+        read_info(&root.join(name).join("320")).is_some()
     }
 
     #[test]
-    fn eviction_skips_symlinks() {
+    fn the_limit_grows_with_the_disk() {
+        let big = Disk {
+            free: 2_000 * GB,
+            total: 8_000 * GB,
+        };
+        // Far more than the 10 GB it was before.
+        assert!(big.takes(|| 400 * GB, 5 << 20));
+        assert!(!big.is_short(400 * GB));
+        let tight = Disk {
+            free: 30 * GB,
+            total: 4_000 * GB,
+        };
+        assert!(tight.takes(|| 2 * GB, 5 << 20), "a tenth stays allowed");
+        assert!(!tight.takes(|| 4 * GB, 5 << 20));
+        assert!(!tight.is_short(4 * GB), "what is there stays");
+        let full = Disk {
+            free: 10 * GB,
+            total: 4_000 * GB,
+        };
+        assert!(full.is_short(4 * GB));
+        let card = Disk {
+            free: 9 * GB,
+            total: 32 * GB,
+        };
+        assert!(card.takes(|| 5 * GB, 5 << 20));
+    }
+
+    #[test]
+    fn a_short_disk_keeps_what_is_worth_most_and_says_why_the_rest_went() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["old", "seen", "new"] {
+            set_of(t.path(), n, 1000);
+        }
+        let w = worth(&[("old", 1), ("seen", 9), ("new", 5)]);
+        // Free space is small against the sets until two of them are gone.
+        let disk = || {
+            let used = dir_bytes(t.path());
+            Some(Disk {
+                free: if used > 2000 { 100 } else { 100_000 },
+                total: 1_000_000,
+            })
+        };
+        let (removed, kept) = tend(t.path(), &w, disk, i64::MAX);
+        assert!(removed >= 1 && kept < 2500, "{removed} {kept}");
+        assert!(!has(t.path(), "old"));
+        assert!(has(t.path(), "seen"));
+        assert_eq!(
+            failed_reason(&t.path().join("old/320"), 7, 8, 0).as_deref(),
+            Some(NO_ROOM)
+        );
+        // The next look finds nothing to do.
+        assert_eq!(tend(t.path(), &w, disk, i64::MAX).0, 0);
+    }
+
+    #[test]
+    fn sets_of_files_that_are_gone_from_the_library_go_and_links_stay() {
         let t = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("precious"), vec![0_u8; 5000]).unwrap();
+        std::fs::write(outside.path().join("precious"), b"x").unwrap();
         std::os::unix::fs::symlink(outside.path(), t.path().join("link")).unwrap();
-        set_of(t.path(), "real", 1000, 10);
-        evict_lru(t.path(), 0, Path::new("/none"));
+        set_of(t.path(), "here", 10);
+        set_of(t.path(), "gone", 10);
+        let (removed, _) = tend(t.path(), &worth(&[("here", 0)]), || None, 0);
+        assert_eq!(removed, 1);
+        assert!(has(t.path(), "here") && !t.path().join("gone").exists());
         assert!(outside.path().join("precious").exists());
-        assert!(
-            t.path().join("link").exists(),
-            "the link itself is not touched"
-        );
-        assert!(!t.path().join("real").exists());
+        assert!(t.path().join("link").exists());
+    }
+
+    /// Nobody loses pictures only to get them back the next night.
+    #[test]
+    fn on_a_full_disk_a_title_gives_way_only_to_one_that_is_worth_more() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["a", "b"] {
+            set_of(t.path(), n, 1000);
+        }
+        let w = || worth(&[("a", 1), ("b", 5), ("c", 3), ("d", 4)]);
+        let full = Some(Disk {
+            free: 15_000,
+            total: 1_000_000,
+        });
+        let room = |n: &str, need| make_room(t.path(), &t.path().join(n), need, full, w, i64::MAX);
+        assert!(!room("c", 5000), "not enough to gain");
+        assert!(has(t.path(), "a"), "then nothing is removed");
+        assert!(room("c", 1000));
+        assert!(!has(t.path(), "a") && has(t.path(), "b"));
+        set_of(t.path(), "c", 1000);
+        assert!(!room("a", 1000), "the one that went does not push back");
+        assert!(room("d", 1000));
+        assert!(!has(t.path(), "c") && has(t.path(), "b"));
+        // A new version of a file takes the place of its own old set.
+        assert!(room("b", 900));
+        assert!(has(t.path(), "b"));
     }
 
     #[test]

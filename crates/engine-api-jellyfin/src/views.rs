@@ -56,7 +56,7 @@ pub(crate) async fn page(
 
 /// The libraries, then "Live TV", "Collections" and "Playlists" when the person has any, like Jellyfin.
 fn all(c: &engine_core::Core, s: &Session, live: bool) -> engine_domain::Result<Vec<BaseItemDto>> {
-    let server = c.config().server_id;
+    let server = c.server_id();
     let mut items: Vec<BaseItemDto> = c
         .views(s)?
         .iter()
@@ -77,7 +77,7 @@ fn all(c: &engine_core::Core, s: &Session, live: bool) -> engine_domain::Result<
     if !sets.items.is_empty() {
         items.extend(dto::collections_view_dto(server));
     }
-    if !c.playlists(s).unwrap_or_default().is_empty() {
+    if c.has_playlists(s).unwrap_or_default() {
         items.extend(dto::playlists_view_dto(server));
     }
     Ok(items)
@@ -89,7 +89,7 @@ pub(crate) fn view_item(
     s: &Session,
     id: Id,
 ) -> engine_domain::Result<Option<BaseItemDto>> {
-    let server = c.config().server_id;
+    let server = c.server_id();
     if id == dto::root_id() {
         return Ok(dto::root_dto(server));
     }
@@ -125,7 +125,7 @@ pub async fn root_of(
 }
 
 fn root_answer(st: &AppState) -> ApiResult<Json<BaseItemDto>> {
-    dto::root_dto(st.core.config().server_id)
+    dto::root_dto(st.core.server_id())
         .map(Json)
         .ok_or_else(|| EngineError::NotFound.into())
 }
@@ -140,7 +140,7 @@ pub async fn ancestors(
     a.check_user(a.query.id("userid")?).await?;
     let s = a.session;
     let out = blocking(&st.core, move |c| {
-        let server = c.config().server_id;
+        let server = c.server_id();
         let mut out = Vec::new();
         if id == dto::root_id() {
             return Ok(out);

@@ -22,6 +22,9 @@ export function dayTime(at: number, now = Date.now()): string {
   return `${new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: other ? 'numeric' : undefined }).format(ms)}, ${time}`;
 }
 
+/** "2. April 2027" */
+export const day = (at: number): string => new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year: 'numeric' }).format(inMs(at));
+
 /** What follows "Läuft seit": "6 Tagen", "3 Std.", "12 Min." */
 export function since(at: number, now = Date.now()): string {
   const gone = Math.max(0, now - inMs(at));

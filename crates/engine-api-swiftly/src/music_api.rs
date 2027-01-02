@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post, put};
 use engine_core::music_mix::MixKind;
 use engine_core::music_queue::{MusicQueue, QUEUE_MAX, Repeat};
-use engine_core::{Core, ItemView, Session};
+use engine_core::{Core, ItemView, Session, SongFacts};
 use engine_domain::artist_profile::{ArtistProfileState, profile_key};
 use engine_domain::music_requests::{
     ArtistPictureSource, CoverImage, CoverSource, MusicNewRelease, NEW_RELEASE_BATCH,
@@ -576,7 +576,7 @@ impl ListParams {
 /// The albums of the played tracks, and what was played of each.
 struct PlayedAlbums {
     /// The album of the newest played track first.
-    albums: Vec<ItemView>,
+    albums: Vec<Id>,
     /// Album id to how many of its tracks were played.
     tracks_played: HashMap<Id, u32>,
     /// Album id to the sum of the play counts of its tracks.
@@ -585,53 +585,60 @@ struct PlayedAlbums {
 
 /// The albums in the order their tracks were played: the album of the newest played track first.
 fn albums_by_play(c: &Core, s: &Session, lib: Option<Id>) -> Result<Vec<ItemView>, EngineError> {
-    Ok(played_albums(c, s, lib)?.albums)
+    albums_by_id(c, s, &played_albums(c, s, lib)?.albums)
+}
+
+/// These albums as they are shown, in this order.
+fn albums_by_id(c: &Core, s: &Session, ids: &[Id]) -> Result<Vec<ItemView>, EngineError> {
+    let mut out = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(200) {
+        let mut found: HashMap<Id, ItemView> = (c.items_ex(s, albums_among(chunk), false)?.items)
+            .into_iter()
+            .map(|v| (v.row.id, v))
+            .collect();
+        out.extend(chunk.iter().filter_map(|id| found.remove(id)));
+    }
+    Ok(out)
+}
+
+fn albums_among(ids: &[Id]) -> ItemQuery {
+    ItemQuery {
+        ids: ids.to_vec(),
+        kinds: vec![ItemKind::Album],
+        limit: ItemQuery::MAX_LIMIT,
+        skip_total: true,
+        ..ItemQuery::default()
+    }
 }
 
 fn played_albums(c: &Core, s: &Session, lib: Option<Id>) -> Result<PlayedAlbums, EngineError> {
     let q = ItemQuery {
         library: lib,
-        kinds: vec![ItemKind::Track],
         recursive: true,
         is_played: Some(true),
         sort: vec![(SortField::DatePlayed, SortOrder::Descending)],
+        skip_total: true,
         ..ItemQuery::default()
     };
-    let tracks = fetch_all(c, s, &q, false, 5_000)?;
     let mut tracks_played: HashMap<Id, u32> = HashMap::new();
     let mut plays: HashMap<Id, u32> = HashMap::new();
-    for t in &tracks {
-        if let Some((album, _)) = t.music.as_ref().and_then(|m| m.album.as_ref()) {
-            *tracks_played.entry(*album).or_default() += 1;
-            *plays.entry(*album).or_default() += user_flags(t).2.max(1);
+    let mut order: Vec<Id> = Vec::new();
+    for t in c.song_plays(s, q, 5_000)? {
+        let Some(album) = t.album else { continue };
+        let n = tracks_played.entry(album).or_default();
+        if *n == 0 {
+            order.push(album);
         }
+        *n += 1;
+        *plays.entry(album).or_default() += t.plays.max(1);
     }
-    let mut seen = HashSet::new();
-    let order: Vec<Id> = tracks
-        .iter()
-        .filter_map(|t| t.music.as_ref()?.album.as_ref().map(|a| a.0))
-        .filter(|id| seen.insert(*id))
-        .collect();
-    let mut found = Vec::new();
+    let mut seen: HashSet<Id> = HashSet::new();
     for chunk in order.chunks(200) {
-        found.extend(
-            c.items_ex(
-                s,
-                ItemQuery {
-                    ids: chunk.to_vec(),
-                    kinds: vec![ItemKind::Album],
-                    limit: ItemQuery::MAX_LIMIT,
-                    ..ItemQuery::default()
-                },
-                false,
-            )?
-            .items,
-        );
+        seen.extend(c.list_ids(s, albums_among(chunk), chunk.len())?);
     }
-    let pos = |id: &Id| order.iter().position(|o| o == id).unwrap_or(usize::MAX);
-    found.sort_by_key(|v| pos(&v.row.id));
+    order.retain(|id| seen.contains(id));
     Ok(PlayedAlbums {
-        albums: found,
+        albums: order,
         tracks_played,
         plays,
     })
@@ -1488,11 +1495,8 @@ async fn search(
                     .filter_map(|pl| Some((search.name(&pl.name, typos)?, pl)))
                     .collect();
                 named.sort_by_key(|(n, _)| *n);
-                let playlists = named
-                    .into_iter()
-                    .take(most)
-                    .map(|(_, pl)| playlist_card(c, &s, pl))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let named: Vec<&Playlist> = named.into_iter().take(most).map(|n| n.1).collect();
+                let playlists = playlist_cards(c, &s, &named)?;
                 let mut artists: Vec<ArtistCard> = find(ItemKind::Artist, false)?
                     .iter()
                     .map(artist_card)
@@ -2326,9 +2330,9 @@ pub(crate) fn picture(img: CoverImage) -> axum::response::Response {
 
 // ---- playlists ----
 
-/// The person's audio playlists, A to Z (the store's order).
+/// The person's audio playlists, A to Z (the store's order). The cards count the songs themselves.
 fn audio_playlists(c: &Core, s: &Session) -> Result<Vec<Playlist>, EngineError> {
-    Ok(c.playlists(s)?
+    Ok(c.playlists_uncounted(s)?
         .into_iter()
         .filter(|p| p.media == PlaylistMedia::Audio)
         .collect())
@@ -2357,43 +2361,77 @@ fn tracks_by_id(
 
 /// The entries of a playlist the person sees as tracks, in playlist order: the entry id and the
 /// track. Entries of hidden or missing items are left out.
-fn playlist_tracks(c: &Core, s: &Session, id: Id) -> Result<Vec<(Id, ItemView)>, EngineError> {
-    let pairs = c.playlist_item_ids(s, id)?;
-    let ids: Vec<Id> = pairs.iter().map(|p| p.1).collect();
-    let found = tracks_by_id(c, s, &ids, false)?;
-    Ok(pairs
-        .into_iter()
-        .filter_map(|(entry, item)| found.get(&item).cloned().map(|v| (entry, v)))
+fn playlist_tracks(c: &Core, s: &Session, id: Id) -> Result<Vec<(Id, SongFacts)>, EngineError> {
+    Ok(tracks_of_playlists(c, s, &[id])?.remove(0))
+}
+
+/// [`playlist_tracks`] of several: a song that is in more than one is read once.
+fn tracks_of_playlists(
+    c: &Core,
+    s: &Session,
+    lists: &[Id],
+) -> Result<Vec<Vec<(Id, SongFacts)>>, EngineError> {
+    let pairs: Vec<Vec<(Id, Id)>> = (lists.iter())
+        .map(|id| c.playlist_item_ids_unchecked(s, *id))
+        .collect::<Result<_, _>>()?;
+    let mut ids: Vec<Id> = pairs.iter().flatten().map(|p| p.1).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let found = c.song_lengths(s, &ids)?;
+    let seen = |pairs: Vec<(Id, Id)>| {
+        (pairs.into_iter())
+            .filter_map(|(entry, item)| found.get(&item).map(|v| (entry, *v)))
+            .collect()
+    };
+    Ok(pairs.into_iter().map(seen).collect())
+}
+
+/// Playlists and their entries as cards: the covers of all in one read.
+fn cards_of(
+    c: &Core,
+    s: &Session,
+    lists: &[(&Playlist, &[(Id, SongFacts)])],
+) -> Result<Vec<PlaylistCard>, EngineError> {
+    let firsts: Vec<Id> = (lists.iter())
+        .filter_map(|(_, tracks)| Some(tracks.first()?.1.id))
+        .collect();
+    let covers = tracks_by_id(c, s, &firsts, false)?;
+    Ok(lists
+        .iter()
+        .map(|(pl, tracks)| PlaylistCard {
+            id: pl.id,
+            name: pl.name.clone(),
+            track_count: u32::try_from(tracks.len()).unwrap_or(u32::MAX),
+            duration_ms: tracks.iter().filter_map(|(_, v)| v.runtime_ms).sum(),
+            cover: (tracks.first())
+                .and_then(|(_, v)| covers.get(&v.id))
+                .and_then(|v| track_row(v).cover),
+            updated_at: pl.updated_at,
+        })
         .collect())
 }
 
-fn card_of(pl: &Playlist, tracks: &[(Id, ItemView)]) -> PlaylistCard {
-    PlaylistCard {
-        id: pl.id,
-        name: pl.name.clone(),
-        track_count: u32::try_from(tracks.len()).unwrap_or(u32::MAX),
-        duration_ms: tracks.iter().filter_map(|(_, v)| v.row.runtime_ms).sum(),
-        cover: tracks.first().and_then(|(_, v)| track_row(v).cover),
-        updated_at: pl.updated_at,
-    }
+fn playlist_cards(
+    c: &Core,
+    s: &Session,
+    lists: &[&Playlist],
+) -> Result<Vec<PlaylistCard>, EngineError> {
+    let tracks = tracks_of_playlists(c, s, &lists.iter().map(|pl| pl.id).collect::<Vec<_>>())?;
+    let both: Vec<(&Playlist, &[(Id, SongFacts)])> = (lists.iter().copied())
+        .zip(tracks.iter().map(Vec::as_slice))
+        .collect();
+    cards_of(c, s, &both)
 }
 
-fn playlist_card(c: &Core, s: &Session, pl: &Playlist) -> Result<PlaylistCard, EngineError> {
-    Ok(card_of(pl, &playlist_tracks(c, s, pl.id)?))
-}
-
-fn playlist_cards(c: &Core, s: &Session) -> Result<Vec<PlaylistCard>, EngineError> {
-    audio_playlists(c, s)?
-        .iter()
-        .map(|pl| playlist_card(c, s, pl))
-        .collect()
+fn all_playlist_cards(c: &Core, s: &Session) -> Result<Vec<PlaylistCard>, EngineError> {
+    playlist_cards(c, s, &audio_playlists(c, s)?.iter().collect::<Vec<_>>())
 }
 
 /// `GET /music/playlists`: the person's audio playlists as cards.
 async fn playlists(State(st): State<V1State>, a: Authed) -> Result<Json<PlaylistList>, ApiError> {
     let s = a.session;
     Ok(Json(PlaylistList {
-        playlists: blocking(&st.core, move |c| playlist_cards(c, &s)).await?,
+        playlists: blocking(&st.core, move |c| all_playlist_cards(c, &s)).await?,
     }))
 }
 
@@ -2411,6 +2449,7 @@ struct PlaylistParams {
 async fn playlist(
     State(st): State<V1State>,
     a: Authed,
+    imports: crate::playlist_import::Svc,
     V1Path(id): V1Path<Id>,
     V1Query(p): V1Query<PlaylistParams>,
 ) -> Result<Json<PlaylistDetail>, ApiError> {
@@ -2436,18 +2475,22 @@ async fn playlist(
                 .limit
                 .map_or(all.len(), |n| all.len().min(from.saturating_add(n)));
             let part = &all[from..to];
-            let ids: Vec<Id> = part.iter().map(|(_, v)| v.row.id).collect();
+            let ids: Vec<Id> = part.iter().map(|(_, v)| v.id).collect();
             let rows = tracks_by_id(c, &s, &ids, true)?;
             // Gone between the two reads: it counts as never read.
             let there = part
                 .iter()
-                .filter_map(|(e, v)| Some((*e, rows.get(&v.row.id)?)));
+                .filter_map(|(e, v)| Some((*e, rows.get(&v.id)?)));
             let (entry_ids, tracks) = there.map(|(e, v)| (e, track_row(v))).unzip();
             Ok(PlaylistDetail {
-                playlist: card_of(&pl, &all),
+                playlist: cards_of(c, &s, &[(&pl, &all)])?.remove(0),
                 entry_ids,
                 tracks,
                 next_after: (to < all.len()).then(|| part.last().map(|l| l.0)).flatten(),
+                imported: match &imports {
+                    Some(i) => i.imported(s.user.id, id)?,
+                    None => false,
+                },
             })
         })
         .await?,
@@ -2475,12 +2518,6 @@ struct HomeParams {
     seed: Option<String>,
 }
 
-/// An album the person played at least half of.
-fn half_played(v: &ItemView, played: &PlayedAlbums) -> bool {
-    let all = v.counts.unwrap_or_default().children;
-    all > 0 && played.tracks_played.get(&v.row.id).copied().unwrap_or(0) * 2 >= all
-}
-
 /// Up to `n` albums of the library at random; the same pick for the same `seed`, so a bundle
 /// asked with a `seed` that nothing changed in answers the same bytes (and `304`).
 fn random_albums(
@@ -2497,39 +2534,16 @@ fn random_albums(
         sort: vec![(SortField::SortName, SortOrder::Ascending)],
         ..ItemQuery::default()
     };
-    let total = c
-        .items_ex(
-            s,
-            ItemQuery {
-                limit: 1,
-                ..q.clone()
-            },
-            false,
-        )?
-        .total
-        .unwrap_or(0) as usize;
+    let all = c.list_ids(s, q, SORT_CAP)?;
+    let total = all.len();
     if total <= n {
-        return fetch_all(c, s, &q, false, n.max(1));
+        return albums_by_id(c, s, &all);
     }
     let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(seed);
     let mut picks = rand::seq::index::sample(&mut rng, total, n).into_vec();
     picks.sort_unstable();
-    let mut out = Vec::with_capacity(n);
-    for at in picks {
-        out.extend(
-            c.items_ex(
-                s,
-                ItemQuery {
-                    start: u32::try_from(at).unwrap_or(u32::MAX),
-                    limit: 1,
-                    ..q.clone()
-                },
-                false,
-            )?
-            .items,
-        );
-    }
-    Ok(out)
+    let ids: Vec<Id> = picks.into_iter().map(|at| all[at]).collect();
+    albums_by_id(c, s, &ids)
 }
 
 /// `GET /music/home`: every rail of the Music start page in one answer. The same rows the app
@@ -2574,29 +2588,25 @@ async fn home(
                 });
             }
             let played = played_albums(c, &s, lib)?;
-            let recently_heard = played
-                .albums
-                .iter()
-                .take(played_n)
-                .map(album_card)
-                .collect();
-            let recently_played = played
-                .albums
-                .iter()
-                .filter(|v| half_played(v, &played))
-                .take(played_n)
-                .map(album_card)
-                .collect();
-            let mut by_plays: Vec<&ItemView> = played.albums.iter().collect();
+            let cards = |ids: &[Id]| -> Result<Vec<AlbumCard>, EngineError> {
+                Ok(albums_by_id(c, &s, ids)?.iter().map(album_card).collect())
+            };
+            let recently_heard = cards(&played.albums[..played.albums.len().min(played_n)])?;
+            let sizes = c.album_sizes(&played.albums)?;
+            // Played at least by half.
+            let half = |id: &&Id| {
+                let all = sizes.get(*id).copied().unwrap_or(0);
+                all > 0 && played.tracks_played.get(*id).copied().unwrap_or(0) * 2 >= all
+            };
+            let half: Vec<Id> =
+                (played.albums.iter().filter(half).take(played_n).copied()).collect();
+            let recently_played = cards(&half)?;
+            let mut by_plays = played.albums.clone();
             // Most played first; albums with the same count stay in the order they were heard.
-            by_plays.sort_by_key(|v| {
-                std::cmp::Reverse(played.plays.get(&v.row.id).copied().unwrap_or(0))
-            });
-            let frequent = by_plays
-                .into_iter()
-                .take(frequent_n)
-                .map(album_card)
-                .collect();
+            by_plays
+                .sort_by_key(|id| std::cmp::Reverse(played.plays.get(id).copied().unwrap_or(0)));
+            by_plays.truncate(frequent_n);
+            let frequent = cards(&by_plays)?;
             let added = c
                 .items_ex(
                     &s,
@@ -2658,7 +2668,7 @@ async fn home(
                 added,
                 frequent,
                 random,
-                playlists: playlist_cards(c, &s)?,
+                playlists: all_playlist_cards(c, &s)?,
                 favourites: FavouriteTracks {
                     total: fav.total.unwrap_or(0),
                     tracks: fav.items.iter().map(track_row).collect(),

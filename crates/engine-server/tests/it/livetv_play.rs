@@ -437,8 +437,21 @@ async fn a_redirect_to_a_private_address_is_refused() {
     w.app.close();
 }
 
+/// A Mac has only 127.0.0.1 on its loopback, every address of 127/8 elsewhere: there a missing one
+/// is a fault, and the test runs and fails.
+fn has_a_second_host() -> bool {
+    let there = !cfg!(target_os = "macos") || std::net::TcpListener::bind("127.0.0.2:0").is_ok();
+    if !there {
+        eprintln!("SKIPPED: this Mac has no loopback address 127.0.0.2");
+    }
+    there
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_playlist_with_segments_on_another_host_plays() {
+    if !has_a_second_host() {
+        return;
+    }
     let p = Provider::start().await;
     p.on(
         "/a.m3u8",

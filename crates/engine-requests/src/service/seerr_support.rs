@@ -42,6 +42,7 @@ fn valid_path(p: &str) -> bool {
                     | "person"
                     | "collection"
                     | "genre"
+                    | "keyword"
             )
         )
 }

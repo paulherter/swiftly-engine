@@ -144,11 +144,33 @@ fn is_api_key(s: &Session) -> bool {
 }
 
 impl Core {
-    /// The server's clock zone for schedules (`server.time_zone`, default Europe/Berlin).
+    /// The zone of the machine, by name. Call right after construction.
+    pub fn with_host_zone(mut self, zone: Option<String>) -> Self {
+        if let Some(inner) = std::sync::Arc::get_mut(&mut self.inner) {
+            inner.host_zone = zone.filter(|z| zone_known(z));
+        }
+        self
+    }
+
+    /// The server's clock zone for schedules: `server.time_zone`, else that of the machine, else
+    /// Europe/Berlin.
     pub fn schedule_zone(&self) -> String {
         self.settings()
-            .get_string(Key::ServerTimeZone)
-            .unwrap_or_else(|_| "Europe/Berlin".to_owned())
+            .time_zone()
+            .or_else(|| self.inner.host_zone.clone())
+            .unwrap_or_else(|| "Europe/Berlin".to_owned())
+    }
+
+    /// Somebody chose the zone, by hand or with the first hours they set.
+    pub fn schedule_zone_chosen(&self) -> bool {
+        self.settings().time_zone().is_some()
+    }
+
+    /// Sets the zone for the hours of all people. Administrators only.
+    pub fn set_schedule_zone(&self, s: &Session, zone: &str) -> Result<()> {
+        self.require_admin(s)?;
+        self.settings()
+            .set_string(Key::ServerTimeZone, zone.trim(), self.now())
     }
 
     /// Logs a `server.time_zone` the server cannot resolve (schedules then follow Europe/Berlin).
@@ -365,10 +387,13 @@ impl Core {
         Ok(())
     }
 
-    /// The tags of an item and of its season and series (Jellyfin's inherited tags). A failing
-    /// read hides nothing but counts as "no tags", so an allowed-tags rule then hides the item.
+    /// The tags of an item and of its season and series (Jellyfin's inherited tags). After
+    /// a failing read nobody knows them: people with limits do not see the item.
     pub(crate) fn inherited_tags(&self, row: &ItemRow) -> Vec<String> {
-        self.r().items.inherited_tags(row.id).unwrap_or_default()
+        self.r()
+            .items
+            .inherited_tags(row.id)
+            .unwrap_or_else(|_| vec![engine_domain::NFO_UNREAD.to_owned()])
     }
 
     /// `DELETE /Items/{id}`: removes the item's files from the disk and the item from the

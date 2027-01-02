@@ -232,6 +232,29 @@ fn is_clear(pol: &Value) -> bool {
             .is_some_and(|a| a.iter().all(hours))
 }
 
+/// What is written on a locked title.
+pub(super) fn own(v: &Value) -> Option<(Id, engine_domain::MetaPatch)> {
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let studios = v.get("Studios").and_then(Value::as_array);
+    let w = crate::own::Written {
+        sort: text("ForcedSortName"),
+        name: text("Name"),
+        overview: text("Overview"),
+        genres: strings(v, "Genres"),
+        studios: studios
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some(s.get("Name")?.as_str()?.to_owned()))
+            .collect(),
+        tags: strings(v, "Tags"),
+        rating: text("OfficialRating"),
+    };
+    Some((
+        id_of(Flavor::Jellyfin, v.get("Id")?.as_str()?)?,
+        w.patch(|_| true)?,
+    ))
+}
+
 fn strings(v: &Value, k: &str) -> Vec<String> {
     v.get(k)
         .and_then(Value::as_array)
@@ -289,6 +312,10 @@ fn rights_of(flavor: Flavor, pol: &Value) -> SrcRights {
         enabled_devices: strings(pol, "EnabledDevices"),
         max_active_sessions: i(pol, "MaxActiveSessions"),
         login_attempts_before_lockout: i(pol, "LoginAttemptsBeforeLockout"),
+        sync_play_access: pol
+            .get("SyncPlayAccess")
+            .and_then(Value::as_str)
+            .and_then(engine_domain::SyncPlayAccess::from_name),
         enable_content_deletion: b(pol, "EnableContentDeletion"),
         max_sub_rating: i(pol, "MaxParentalSubRating"),
         deletion_folders: strings(pol, "EnableContentDeletionFromFolders")
@@ -509,7 +536,7 @@ mod tests {
             "AccessSchedules":[{"DayOfWeek":"Weekend","StartHour":8.0,"EndHour":20.5},
                 {"DayOfWeek":"Nope","StartHour":1.0,"EndHour":2.0}],
             "EnableAllDevices":false,"EnabledDevices":["dev-1"],"MaxActiveSessions":2,
-            "LoginAttemptsBeforeLockout":0,"EnableContentDeletion":true,
+            "LoginAttemptsBeforeLockout":0,"SyncPlayAccess":"None","EnableContentDeletion":true,
             "EnableContentDeletionFromFolders":["fedcba9876543210fedcba9876543210"],
             "EnableRemoteAccess":false}});
         let k = user(Flavor::Jellyfin, &u).unwrap();
@@ -523,6 +550,7 @@ mod tests {
         assert_eq!(p.enabled_devices, ["dev-1"]);
         assert_eq!(p.max_active_sessions, 2);
         assert_eq!(p.login_attempts_before_lockout, 3);
+        assert_eq!(p.sync_play_access, engine_domain::SyncPlayAccess::None);
         assert!(p.enable_content_deletion);
         // Which library here that is, `libraries.rs` of the tests checks.
         assert_eq!(k.rights.deletion_folders.len(), 1);

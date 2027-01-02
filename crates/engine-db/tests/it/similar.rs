@@ -73,6 +73,7 @@ fn titles(s: &Store, ids: &[Id]) -> Vec<String> {
 fn similar_ranks_by_shared_traits_and_respects_visibility() {
     let dir = tempfile::tempdir().unwrap();
     let st = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    st.nothing_unread();
     let a = new_lib(&st, "A", "/a");
     let b = new_lib(&st, "B", "/b");
     let ids = ItemRepo::upsert_batch(
@@ -154,6 +155,7 @@ fn similar_ranks_by_shared_traits_and_respects_visibility() {
 fn a_person_keeps_the_number_of_tmdb() {
     let dir = tempfile::tempdir().unwrap();
     let st = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    st.nothing_unread();
     let a = new_lib(&st, "A", "/a");
     let ids = ItemRepo::upsert_batch(&st, vec![movie(a.id, "Base", "k0", 2000)]).unwrap();
     let credit = |name: &str, tmdb_id| PersonCredit {

@@ -77,6 +77,21 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0059_live_channel_gone.sql"),
     include_str!("../migrations/0060_track_album.sql"),
     include_str!("../migrations/0061_newest_episode.sql"),
+    include_str!("../migrations/0062_artist_identity.sql"),
+    include_str!("../migrations/0063_delete_ask.sql"),
+    include_str!("../migrations/0064_playlist_import.sql"),
+    include_str!("../migrations/0065_delete_ask_music.sql"),
+    include_str!("../migrations/0066_schedule_zone.sql"),
+    include_str!("../migrations/0070_what_hangs_on_songs.sql"),
+    include_str!("../migrations/0071_item_unread.sql"),
+    include_str!("../migrations/0073_heard_play.sql"),
+    include_str!("../migrations/0074_watch_sync.sql"),
+    include_str!("../migrations/0076_track_sound.sql"),
+    include_str!("../migrations/0080_next_dismissed.sql"),
+    include_str!("../migrations/0081_playlist_rule.sql"),
+    include_str!("../migrations/0086_quality_levels.sql"),
+    include_str!("../migrations/0098_song_approved.sql"),
+    include_str!("../migrations/0099_sign_in_known.sql"),
 ];
 /// Writer channel capacity (ARCHITECTURE.md 5). A full channel is back-pressure.
 pub const WRITER_QUEUE: usize = 1024;

@@ -24,6 +24,7 @@ use crate::lost::RETRY_AFTER_MS;
 use crate::matcher::{pick, usable_query};
 use crate::nfo::{self, Nfo, NfoKind};
 use crate::tmdb::{Details, Kind, TmdbClient, TmdbError};
+use engine_domain::{FILE_TAG, FirstRead};
 
 /// Revision of the picture-pick rule; raise it to re-pick TMDB pictures once on every server.
 pub const IMAGE_RULE_REV: u32 = 1;
@@ -112,9 +113,13 @@ pub struct MetaJob<T> {
     abs_maps: std::sync::Mutex<AbsMaps>,
     /// Held while a map is fetched, so parallel jobs do not fetch the same one twice.
     abs_fetch: tokio::sync::Mutex<()>,
+    net_later: std::sync::atomic::AtomicBool,
     /// Portraits of people in seasons and episodes (person, TMDB path) that wait for
     /// [`Self::fetch_portraits`]: a scan never waits for the pictures of its guest stars.
     portraits: std::sync::Mutex<std::collections::HashMap<Id, String>>,
+    /// The other pictures of titles that have their poster, first come first, for
+    /// [`Self::fetch_rest`]. After a restart `waiting` still knows these titles.
+    rest: std::sync::Mutex<std::collections::VecDeque<Rest>>,
     /// TMDB pictures that are gone from the cache, for [`Self::restore_pictures`].
     lost: crate::LostPictures,
     /// Titles TMDB did not answer for (or for one of their pictures) -> ask again at, for
@@ -177,19 +182,74 @@ pub fn overlay(top: MetaPatch, base: MetaPatch) -> MetaPatch {
     }
 }
 
-fn read_capped(path: &Path) -> Option<Vec<u8>> {
+/// The bytes of an NFO file, `None` when there is none, or why it can not be read.
+fn read_capped(path: &Path) -> std::result::Result<Option<Vec<u8>>, &'static str> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     // No symlinks: an NFO must be a plain file in the library.
-    let md = fs::symlink_metadata(path).ok()?;
+    let md = match fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(None),
+        Err(_) => return Err(UNREADABLE),
+    };
+    if md.is_symlink() {
+        return Err("link");
+    }
     if !md.is_file() {
-        return None;
+        return Ok(None);
     }
     let mut buf = Vec::new();
     fs::File::open(path)
-        .ok()?
-        .take(nfo::MAX_BYTES as u64 + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    Some(buf)
+        .and_then(|f| f.take(nfo::MAX_BYTES as u64 + 1).read_to_end(&mut buf))
+        .map_err(|_| UNREADABLE)?;
+    Ok(Some(buf))
+}
+
+const UNREADABLE: &str = "unreadable";
+
+/// What the NFO files of a title gave.
+#[derive(Default)]
+struct Found {
+    nfo: Option<Nfo>,
+    /// Why one of them could not be read: nobody knows what it says.
+    failed: Option<&'static str>,
+}
+
+/// One picture to fetch.
+struct Wanted {
+    owner: ImageOwner,
+    id: Id,
+    kind: &'static str,
+    size: &'static str,
+    remote: String,
+}
+
+/// What a title still misses after its poster.
+struct Rest {
+    title: Id,
+    /// TMDB did not answer for the title or its poster: it is asked for again anyway.
+    open: Option<Duration>,
+    pictures: Vec<Wanted>,
+}
+
+/// Our kinds and how Jellyfin calls their files.
+const JELLYFIN_PICTURES: [(&str, &[&str]); 3] = [
+    ("primary", &["poster", "folder"]),
+    ("backdrop", &["backdrop", "fanart"]),
+    ("logo", &["logo", "clearlogo"]),
+];
+
+/// The first of `names` in `dir`, never through a link out of `library`.
+fn jellyfin_picture(library: &Path, dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    let exts = ["jpg", "jpeg", "png", "webp"];
+    let all = names.iter().flat_map(|n| exts.map(|e| format!("{n}.{e}")));
+    all.map(|n| dir.join(n)).find(|p| {
+        fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
+            && fs::canonicalize(p).is_ok_and(|r| r.starts_with(library))
+    })
+}
+
+fn not_a_picture(e: engine_images::ImageError) -> EngineError {
+    EngineError::invalid("image", e.to_string())
 }
 
 fn kind_of(k: ItemKind) -> Option<Kind> {
@@ -211,7 +271,9 @@ impl<T: HttpTransport> MetaJob<T> {
             tmdb,
             abs_maps: std::sync::Mutex::new(std::collections::HashMap::new()),
             abs_fetch: tokio::sync::Mutex::new(()),
+            net_later: std::sync::atomic::AtomicBool::new(false),
             portraits: std::sync::Mutex::default(),
+            rest: std::sync::Mutex::default(),
         }
     }
 
@@ -387,7 +449,13 @@ impl<T: HttpTransport> MetaJob<T> {
         lib.roots.into_iter().find(|r| dir.starts_with(r))
     }
 
-    fn read_nfo(&self, row: &ItemRow, loc: &Located) -> Option<Nfo> {
+    /// The first NFO file that fits. "Read NFO files" off: they stay where they are and are not
+    /// looked at.
+    fn read_nfo(&self, row: &ItemRow, loc: &Located) -> Found {
+        let mut out = Found::default();
+        if !self.library_options(row.library_id).nfo_read {
+            return out;
+        }
         let names: Vec<String> = match row.kind {
             ItemKind::Movie => loc
                 .stem
@@ -402,12 +470,31 @@ impl<T: HttpTransport> MetaJob<T> {
             ItemKind::Artist => vec!["artist.nfo".into()],
             _ => vec![],
         };
+        let film = matches!(
+            row.kind,
+            ItemKind::Movie | ItemKind::Series | ItemKind::Season | ItemKind::Episode
+        );
+        if (film && loc.dirs.is_empty()) || loc.dirs.iter().any(|d| !d.is_dir()) {
+            out.failed = Some("folder");
+        }
         for d in &loc.dirs {
             for n in &names {
-                let Some(bytes) = read_capped(&d.join(n)) else {
-                    continue;
+                let path = d.join(n);
+                let parsed = match read_capped(&path) {
+                    Ok(None) => continue,
+                    Ok(Some(bytes)) => match nfo::parse(&bytes) {
+                        Ok(x) => Ok(x),
+                        Err(nfo::NfoError::UnknownRoot)
+                            if !nfo::is_empty(&bytes) && !bytes.contains(&0) =>
+                        {
+                            continue;
+                        }
+                        Err(_) if !nfo::is_ours(&bytes) && !nfo::is_empty(&bytes) => continue,
+                        Err(e) => Err((UNREADABLE, e.to_string())),
+                    },
+                    Err(why) => Err((why, why.to_owned())),
                 };
-                match nfo::parse(&bytes) {
+                match parsed {
                     Ok(x) => {
                         let ok = matches!(
                             (row.kind, x.kind),
@@ -419,14 +506,21 @@ impl<T: HttpTransport> MetaJob<T> {
                                 | (ItemKind::Artist, Some(NfoKind::Artist))
                         );
                         if ok {
-                            return Some(x);
+                            if x.cut_off {
+                                out.failed = Some("cut off");
+                            }
+                            out.nfo = Some(x);
+                            return out;
                         }
                     }
-                    Err(e) => tracing::warn!(error = %e, "ignoring unreadable nfo"),
+                    Err((why, text)) => {
+                        tracing::warn!(file = %path.display(), error = %text, "ignoring unreadable nfo");
+                        out.failed = out.failed.or(Some(why));
+                    }
                 }
             }
         }
-        None
+        out
     }
 
     fn series_tmdb(&self, row: &ItemRow) -> Result<Option<i64>> {
@@ -663,6 +757,22 @@ impl<T: HttpTransport> MetaJob<T> {
         source: &str,
         path: &Path,
     ) -> Result<()> {
+        let Some(tag) = self.new_tag(owner, owner_id, kind, idx, path)? else {
+            return Ok(());
+        };
+        let d = engine_images::describe(path).map_err(not_a_picture)?;
+        self.store_image(owner, owner_id, kind, idx, source, path, tag, d)
+    }
+
+    /// The tag of this file, or `None` when it is the picture that is stored already.
+    fn new_tag(
+        &self,
+        owner: ImageOwner,
+        owner_id: Id,
+        kind: &str,
+        idx: u32,
+        path: &Path,
+    ) -> Result<Option<String>> {
         // Never follow a link: an image must be a plain file.
         let md = fs::symlink_metadata(path).map_err(|_| EngineError::NotFound)?;
         if !md.is_file() {
@@ -675,12 +785,23 @@ impl<T: HttpTransport> MetaJob<T> {
             .iter()
             .any(|i| i.kind == kind && i.idx == idx && i.tag == tag && i.path == path_s)
         {
-            return Ok(());
+            return Ok(None);
         }
-        let d = engine_images::describe(path).map_err(|e| EngineError::Invalid {
-            field: "image".into(),
-            message: e.to_string(),
-        })?;
+        Ok(Some(tag))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_image(
+        &self,
+        owner: ImageOwner,
+        owner_id: Id,
+        kind: &str,
+        idx: u32,
+        source: &str,
+        path: &Path,
+        tag: String,
+        d: engine_images::Described,
+    ) -> Result<()> {
         self.env.images.set(ImageRow {
             id: Id::from_bytes(
                 *blake3::hash(format!("{owner_id}{kind}{idx}").as_bytes())
@@ -693,7 +814,7 @@ impl<T: HttpTransport> MetaJob<T> {
             kind: kind.to_owned(),
             idx,
             source: source.to_owned(),
-            path: path_s,
+            path: path.to_string_lossy().into_owned(),
             width: Some(d.width),
             height: Some(d.height),
             blurhash: Some(d.blurhash),
@@ -824,6 +945,11 @@ impl<T: HttpTransport> MetaJob<T> {
             let Some([size, name]) = parts.as_deref() else {
                 continue;
             };
+            if row.source == IMPORTED {
+                // The old server may be gone: TMDB has one, too.
+                self.run_item(row.owner_id).await?;
+                continue;
+            }
             let remote = format!("/{name}");
             if crate::tmdb::image_url(size, &remote).is_none() {
                 continue;
@@ -977,10 +1103,66 @@ impl<T: HttpTransport> MetaJob<T> {
 
     /// Fills one item. Idempotent.
     pub async fn run_item(&self, id: Id) -> Result<Outcome> {
-        self.run_inner(id, None).await
+        self.run_inner(id, None, false).await
     }
 
-    async fn run_inner(&self, id: Id, forced: Option<i64>) -> Result<Outcome> {
+    /// Like [`Self::run_item`], but of the pictures only the poster is fetched now;
+    /// [`Self::fetch_rest`] gets the others.
+    pub async fn run_poster(&self, id: Id) -> Result<Outcome> {
+        self.run_inner(id, None, true).await
+    }
+
+    /// Only the NFO files of these titles, before anything else is known about them: who may see a
+    /// title hangs on its tags and its rating.
+    pub fn read_first(&self, ids: &[Id]) -> Result<()> {
+        let mut reads = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(row) = self.env.items.by_id(*id)? {
+                let found = self.read_nfo(&row, &self.locate(&row)?);
+                reads.push((*id, self.first_read(&row, &found)?));
+            }
+        }
+        self.env.meta.first_read(reads).map(|_| ())
+    }
+
+    fn first_read(&self, row: &ItemRow, found: &Found) -> Result<FirstRead> {
+        let tags = match &found.nfo {
+            None => None,
+            Some(nfo) => {
+                let mut tags = crate::sanitize::names(&nfo.tags);
+                if nfo.cut_off {
+                    // What is not in it may come yet: it opens nothing.
+                    tags.extend(self.env.meta.values(row.id, FILE_TAG)?);
+                }
+                Some(tags)
+            }
+        };
+        Ok(FirstRead {
+            tags,
+            rating: found
+                .nfo
+                .as_ref()
+                .and_then(|n| n.to_patch().official_rating),
+            rating_to_come: self.looks_up_rating(row)
+                && (self.tmdb.is_some() || self.net_later.load(Ordering::Relaxed)),
+            failed: found.failed.map(str::to_owned),
+        })
+    }
+
+    /// The others have the rating of what they lie in.
+    fn looks_up_rating(&self, row: &ItemRow) -> bool {
+        matches!(row.kind, ItemKind::Movie | ItemKind::Series)
+    }
+
+    /// For a job without a net of its own: another one with it comes after this one.
+    pub fn with_net_later(self, yes: bool) -> Self {
+        self.net_later.store(yes, Ordering::Relaxed);
+        self
+    }
+
+    async fn run_inner(&self, id: Id, forced: Option<i64>, poster_only: bool) -> Result<Outcome> {
+        // What an earlier run left for later is looked up again here.
+        self.rest().retain(|r| r.title != id);
         let Some(row) = self.env.items.by_id(id)? else {
             return Ok(Outcome::Skipped);
         };
@@ -997,15 +1179,14 @@ impl<T: HttpTransport> MetaJob<T> {
         }
         let now = self.now();
         let loc = self.locate(&row)?;
-        // "Read NFO files" off: the files stay where they are and are not looked at.
-        let nfo = if self.library_options(row.library_id).nfo_read {
-            self.read_nfo(&row, &loc)
-        } else {
-            None
-        };
+        let found = self.read_nfo(&row, &loc);
+        let first = self.first_read(&row, &found)?;
+        let rated = !self.env.meta.first_read(vec![(id, first)])?.is_empty();
+        let nfo = found.nfo;
         let mut patch = nfo.as_ref().map(Nfo::to_patch).unwrap_or_default();
         let mut online = false;
         let mut deferred = false;
+        let mut rating_open = false;
         let mut details: Option<(Details, i64)> = None;
         // TMDB did not answer for the title or for one of its pictures: how long it wants to rest.
         let mut unanswered: Option<Duration> = None;
@@ -1018,6 +1199,7 @@ impl<T: HttpTransport> MetaJob<T> {
             match self.online(&row, nfo.as_ref(), forced).await {
                 Ok(Some((d, tmdb_id))) => {
                     online = true;
+                    rating_open = d.unread;
                     if d.unread {
                         // The title is filled; the age rating or the ids are asked for again, ever
                         // more rarely.
@@ -1091,7 +1273,12 @@ impl<T: HttpTransport> MetaJob<T> {
         if unanswered.is_some() || details.is_some() {
             self.set_waiting(id, Some(unanswered.unwrap_or_default()))?;
         }
-        let fields = self.env.meta.apply_meta(id, patch, now)?;
+        let mut fields = self.env.meta.apply_meta(id, patch, now)?;
+        let rating = engine_domain::meta::field::OFFICIAL_RATING;
+        if rated && !fields.iter().any(|f| f == rating) {
+            fields.push(rating.to_owned());
+        }
+        let mut left: Vec<Wanted> = Vec::new();
         // Images: local files win; then provider images for the kinds still missing; frame grabs stay otherwise.
         let mut locals: Vec<LocalImage> = Vec::new();
         for (i, d) in loc.dirs.iter().enumerate() {
@@ -1114,11 +1301,15 @@ impl<T: HttpTransport> MetaJob<T> {
                 break;
             }
         }
+        let stored = self.env.images.list(ImageOwner::Item, id)?;
+        // What came along from the old server is there already, nothing has to be fetched for it.
+        let imported: Vec<String> = stored
+            .iter()
+            .filter(|i| i.source == IMPORTED && Path::new(&i.path).is_file())
+            .map(|i| i.kind.clone())
+            .collect();
         // A picture an administrator chose by hand stays through every refresh.
-        let chosen: Vec<(String, u32)> = self
-            .env
-            .images
-            .list(ImageOwner::Item, id)?
+        let chosen: Vec<(String, u32)> = stored
             .into_iter()
             .filter(|i| i.source == "user")
             .map(|i| (i.kind, i.idx))
@@ -1132,7 +1323,8 @@ impl<T: HttpTransport> MetaJob<T> {
             }
         }
         if let Some((d, _)) = &details {
-            let have = |k: &str| locals.iter().any(|l| l.kind == k);
+            let have =
+                |k: &str| locals.iter().any(|l| l.kind == k) || imported.iter().any(|i| i == k);
             let wanted: Vec<_> = d
                 .patch
                 .people
@@ -1148,7 +1340,13 @@ impl<T: HttpTransport> MetaJob<T> {
                 let (false, Some(r)) = (skip, remote) else {
                     continue;
                 };
-                downloads.push(self.take_picture(ImageOwner::Item, id, kind, size, r));
+                downloads.push(Wanted {
+                    owner: ImageOwner::Item,
+                    id,
+                    kind,
+                    size,
+                    remote: r.to_owned(),
+                });
             }
             // Portraits of the first cast members.
             let people = self.env.meta.people(id)?;
@@ -1172,15 +1370,21 @@ impl<T: HttpTransport> MetaJob<T> {
                     continue;
                 }
                 let person = pv.person_id;
-                downloads.push(self.take_picture(
-                    ImageOwner::Person,
-                    person,
-                    "primary",
-                    "w185",
-                    remote,
-                ));
+                downloads.push(Wanted {
+                    owner: ImageOwner::Person,
+                    id: person,
+                    kind: "primary",
+                    size: "w185",
+                    remote: remote.clone(),
+                });
+            }
+            if poster_only {
+                left = downloads
+                    .extract_if(.., |w| w.owner != ImageOwner::Item || w.kind != "primary")
+                    .collect();
             }
             // Side by side: one after the other they are most of the time a title takes.
+            let downloads = downloads.iter().map(|w| self.take_picture(w)).collect();
             for (owner, open) in together(downloads, PICTURES_AT_ONCE).await {
                 // A title without its picture is asked for again, a face comes with the refresh.
                 if owner == ImageOwner::Item {
@@ -1188,8 +1392,27 @@ impl<T: HttpTransport> MetaJob<T> {
                 }
             }
         }
-        if ask {
+        if !left.is_empty() {
+            self.set_waiting(id, Some(unanswered.unwrap_or_default()))?;
+            self.rest().push_back(Rest {
+                title: id,
+                open: unanswered,
+                pictures: left,
+            });
+        } else if ask {
             self.set_waiting(id, unanswered)?;
+        }
+        if self.looks_up_rating(&row) {
+            if self.tmdb.is_none() {
+                if self.net_later.load(Ordering::Relaxed) {
+                    self.env.meta.rating_read(id, Some("rating"))?;
+                }
+            } else if ask {
+                let why = (deferred || rating_open).then_some("rating");
+                self.env.meta.rating_read(id, why)?;
+            } else if st.negative {
+                self.env.meta.rating_read(id, None)?;
+            }
         }
         if deferred && fields.is_empty() && !online {
             return Ok(Outcome::Deferred);
@@ -1202,17 +1425,10 @@ impl<T: HttpTransport> MetaJob<T> {
 
     /// Fetches one picture and stores it at once, so the first one shows while others still load.
     /// When TMDB did not answer: how long it wants to be left alone.
-    async fn take_picture(
-        &self,
-        owner: ImageOwner,
-        id: Id,
-        kind: &'static str,
-        size: &'static str,
-        remote: &str,
-    ) -> (ImageOwner, Option<Duration>) {
-        let open = match self.fetch_checked(size, remote).await {
+    async fn take_picture(&self, w: &Wanted) -> (ImageOwner, Option<Duration>) {
+        let open = match self.fetch_checked(w.size, &w.remote).await {
             Ok(p) => {
-                let _ = self.put_image(owner, id, kind, 0, "tmdb", &p);
+                let _ = self.put_fetched(w, p).await;
                 None
             }
             Err(e) if e.is_transient() => {
@@ -1221,7 +1437,163 @@ impl<T: HttpTransport> MetaJob<T> {
             }
             Err(_) => None,
         };
-        (owner, open)
+        (w.owner, open)
+    }
+
+    /// [`Self::put_image`] for a picture from TMDB, decoded beside the runtime: several titles are
+    /// fetched at the same time and none waits for the picture of another to be read.
+    async fn put_fetched(&self, w: &Wanted, path: PathBuf) -> Result<()> {
+        let Some(tag) = self.new_tag(w.owner, w.id, w.kind, 0, &path)? else {
+            return Ok(());
+        };
+        let of = path.clone();
+        let d = tokio::task::spawn_blocking(move || engine_images::describe(&of))
+            .await
+            .map_err(|e| EngineError::Io(e.to_string()))?
+            .map_err(not_a_picture)?;
+        self.store_image(w.owner, w.id, w.kind, 0, "tmdb", &path, tag, d)
+    }
+
+    /// Takes over the pictures Jellyfin fetched itself (`<config>/metadata/library`): they are on the
+    /// disk, so nobody waits for TMDB. `same`: its films and series and what they are here. First
+    /// every poster in the order people see them, then backdrops and logos. What a title has already
+    /// stays. Answers how many were taken. It reads and decodes files: not for a runtime.
+    pub fn take_over(&self, library: &Path, same: &[(Id, Id)]) -> Result<u32> {
+        let library = fs::canonicalize(library).map_err(|_| EngineError::NotFound)?;
+        let order = self.env.meta.without_poster(i64::MAX, u32::MAX)?;
+        let place: HashMap<Id, usize> = order.iter().enumerate().map(|(n, id)| (*id, n)).collect();
+        let mut same: Vec<&(Id, Id)> = same.iter().collect();
+        same.sort_by_key(|(_, here)| place.get(here).copied().unwrap_or(usize::MAX));
+        let mut taken = 0;
+        for (kind, names) in JELLYFIN_PICTURES {
+            for (there, here) in &same {
+                let has = |i: &ImageRow| {
+                    i.kind == kind
+                        && i.idx == 0
+                        // A poster TMDB chose is nobody's choice: the one people know wins.
+                        && !["generated", "tmdb"].contains(&i.source.as_str())
+                        && Path::new(&i.path).is_file()
+                };
+                if self
+                    .env
+                    .images
+                    .list(ImageOwner::Item, *here)?
+                    .iter()
+                    .any(has)
+                {
+                    continue;
+                }
+                let id: String = there
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let dir = library.join(id.get(..2).unwrap_or_default()).join(&id);
+                if let Some(file) = jellyfin_picture(&library, &dir, names)
+                    && self.copy_imported(*here, kind, &file).is_some()
+                {
+                    taken += 1;
+                }
+            }
+        }
+        Ok(taken)
+    }
+
+    /// The copy lies beside the pictures from TMDB; the folder of Jellyfin may go away.
+    fn copy_imported(&self, id: Id, kind: &str, file: &Path) -> Option<()> {
+        engine_images::check_original(file).ok()?;
+        let ext = file.extension()?.to_str()?.to_lowercase();
+        let dir = self.lost.folder().join(IMPORTED);
+        let dest = dir.join(format!("{id}-{kind}.{ext}"));
+        let n = PART.fetch_add(1, Ordering::Relaxed);
+        let tmp = dest.with_extension(format!("{n}.part"));
+        fs::create_dir_all(&dir).ok()?;
+        fs::copy(file, &tmp).ok()?;
+        fs::rename(&tmp, &dest).ok()?;
+        self.put_image(ImageOwner::Item, id, kind, 0, IMPORTED, &dest)
+            .ok()
+    }
+
+    fn rest(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<Rest>> {
+        self.rest.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Films and series with their texts and posters, [`TITLES_AT_ONCE`] at the same time. `next` is
+    /// asked whenever one is done, so what somebody looks at meanwhile comes right after. `done`
+    /// hears of each title, `None`: it failed.
+    pub async fn run_posters(
+        self: &std::sync::Arc<Self>,
+        mut next: impl FnMut() -> Option<Id>,
+        mut done: impl FnMut(Option<Outcome>),
+    ) where
+        T: Send + Sync + 'static,
+    {
+        let mut running = tokio::task::JoinSet::new();
+        loop {
+            while running.len() < TITLES_AT_ONCE
+                && let Some(id) = next()
+            {
+                let job = std::sync::Arc::clone(self);
+                running.spawn(async move { (id, job.run_poster(id).await) });
+            }
+            match running.join_next().await {
+                None => return,
+                Some(Ok((_, Ok(o)))) => done(Some(o)),
+                Some(Ok((id, Err(e)))) => {
+                    tracing::warn!(item = %id, error = %e, "metadata failed for an item");
+                    done(None);
+                }
+                Some(Err(e)) => {
+                    tracing::error!(error = %e, "metadata task panicked");
+                    done(None);
+                }
+            }
+        }
+    }
+
+    /// Fetches what [`Self::run_poster`] left of up to `titles` titles: backdrops and logos, then
+    /// people. False when none is left.
+    pub async fn fetch_rest(&self, titles: usize) -> Result<bool> {
+        let mut batch: Vec<Rest> = {
+            let mut all = self.rest();
+            let n = titles.min(all.len());
+            all.drain(..n).collect()
+        };
+        if batch.is_empty() {
+            return Ok(false);
+        }
+        let mut pictures = Vec::new();
+        for (n, r) in batch.iter_mut().enumerate() {
+            for w in std::mem::take(&mut r.pictures) {
+                // Chosen by hand or found beside the file in the meantime: that one stays.
+                let kept = w.owner == ImageOwner::Item
+                    && self
+                        .env
+                        .images
+                        .list(w.owner, w.id)?
+                        .iter()
+                        .any(|i| i.kind == w.kind && i.idx == 0 && i.source != "tmdb");
+                if !kept {
+                    pictures.push((n, w));
+                }
+            }
+        }
+        pictures.sort_by_key(|(_, w)| w.owner != ImageOwner::Item);
+        let all = pictures
+            .iter()
+            .map(|(n, w)| async move { (*n, self.take_picture(w).await) })
+            .collect();
+        for (n, (owner, open)) in together(all, PICTURES_AT_ONCE).await {
+            if owner == ImageOwner::Item
+                && let Some(r) = batch.get_mut(n)
+            {
+                r.open = r.open.max(open);
+            }
+        }
+        for r in batch {
+            self.set_waiting(r.title, r.open)?;
+        }
+        Ok(true)
     }
 
     async fn put_portrait(&self, person: Id, remote: &str) {
@@ -1323,7 +1695,7 @@ impl<T: HttpTransport> MetaJob<T> {
         for i in keep {
             self.env.images.set(i)?;
         }
-        self.run_inner(id, Some(tmdb_id)).await
+        self.run_inner(id, Some(tmdb_id), false).await
     }
 
     /// Seasons and episodes below a series (they follow a new match of the series).
@@ -1532,6 +1904,10 @@ impl<T: HttpTransport + 'static> engine_domain::Identifier for BlockingIdentifie
 #[allow(dead_code)]
 /// So many pictures of one title are fetched at the same time.
 const PICTURES_AT_ONCE: usize = 6;
+/// The `source` of pictures taken over from the server somebody moved from.
+pub const IMPORTED: &str = "import";
+/// Films and series that get their texts and poster at the same time. The client keeps the rate.
+const TITLES_AT_ONCE: usize = 8;
 
 /// Number of the next unfinished picture file.
 static PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

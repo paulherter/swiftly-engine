@@ -48,10 +48,10 @@ that comes later. How to update and go back: [README](../README.md#updating).
 
 ## Hidden in the beta
 
-Scrobbling, channel packs (watching Live TV stays), request override rules, the automatic request, incoming
+Channel packs (watching Live TV stays), request override rules, the automatic request, incoming
 webhooks and scheduled calls are off and hidden: no page in the settings, and their routes answer 404. The fixed limits for video conversion
 are hidden too; the server sets them by the hardware. All of them come back with Settings > System > Hidden features
-(see the [FAQ](FAQ.md#where-are-scrobbling-and-the-other-extras)). An install
+(see the [FAQ](FAQ.md#where-are-the-extras)). An install
 that already used one keeps it. The rows above that name one of them describe the code, not what the beta shows.
 
 Soulseek, Usenet for music and music import are not part of this beta, and that switch does not bring them back. They are off as a whole; a start with
@@ -61,6 +61,7 @@ and music requests through Lidarr do not need any of that.
 ## Known gaps
 
 - Music requests bring artists and whole albums, never single songs, and only through one Lidarr. They do not say when Lidarr searched and found nothing: the request then stays at "being fetched". The search asks MusicBrainz, so it pauses while MusicBrainz turns requests away. An album is recognised by the files Lidarr names; a requested artist whose files carry no MusicBrainz ids shows as there once MusicBrainz has answered.
+- Charts that stay by themselves (`GET`/`PUT /swiftly/v1/admin/music-charts`): only songs with a single or an EP, at most ten a day and ten on their way, none while the folder of Lidarr has less than 20 GB free. The quality profile counts for artists that are new in Lidarr; the others keep theirs.
 - No books, audiobooks or photos: Swiftly Engine is made for films, series, Live TV and music.
 
 **Libraries**

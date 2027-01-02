@@ -3,13 +3,14 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { admin, type OptimizedView } from '#lib/api/admin';
   import { v1 } from '#lib/api/client';
-  import { size } from '#lib/format';
+  import { percent, size } from '#lib/format';
   import { t } from '#lib/i18n';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import Sign from '#lib/parts/Sign.svelte';
   import { toast } from '#lib/parts/toast';
-  import { heights } from '#lib/settings/convert-rules';
+  import Choice from '#lib/settings/Choice.svelte';
+  import { heights, numbers } from '#lib/settings/convert-rules';
   import Wait from '#lib/settings/Wait.svelte';
   import { loading, settle, type Load } from '#lib/state/load';
 
@@ -23,6 +24,13 @@
   }
   onMount(() => void load());
 
+  async function cap(capPercent: number) {
+    try {
+      view = { kind: 'ready', data: await admin.patchOptimized({ capPercent }) };
+    } catch {
+      toast(t('Das hat nicht geklappt'), 'warn');
+    }
+  }
   async function drop(fileId: string) {
     try {
       await admin.optimizedDelete(fileId);
@@ -35,6 +43,7 @@
 
 <Wait {view} again={() => void load()}>
   {#snippet children(o)}
+    <Cells><Choice n="drives" title={t('Speicherplatz höchstens')} sub={t('{n} von {total}', { n: size(o.usedBytes), total: size(o.capBytes) })} level list={numbers([5, 10, 20, 30, 50], o.capPercent, percent)} value={o.capPercent} change={(n) => void cap(n)} /></Cells>
     <Cells>
       {#each o.versions as x (x.fileId)}
         {@const title = titles.get(x.itemId) ?? t('Film')}

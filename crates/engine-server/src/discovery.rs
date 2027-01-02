@@ -17,7 +17,8 @@ pub const PORT: u16 = 7359;
 /// What the answer says about this server.
 #[derive(Clone)]
 pub struct Info {
-    pub id: String,
+    /// Asked for with every answer: an import may take over the id of the old server.
+    pub id: std::sync::Arc<dyn Fn() -> String + Send + Sync>,
     /// Asked for with every answer: an administrator may rename the server while it runs.
     pub name: std::sync::Arc<dyn Fn() -> String + Send + Sync>,
     pub port: u16,
@@ -67,7 +68,7 @@ pub fn reply(info: &Info, peer: SocketAddr, net: &Network) -> Option<Value> {
     };
     Some(json!({
         "Address": address,
-        "Id": info.id,
+        "Id": (info.id)(),
         "Name": (info.name)(),
         "EndpointAddress": null,
         "Product": "swiftly-engine",
@@ -104,9 +105,11 @@ pub fn spawn(app: &App) {
     let (Some(core), Some(d)) = (&app.core, &app.discovery) else {
         return;
     };
-    let cc = core.config();
     let info = Info {
-        id: cc.server_id.to_string(),
+        id: {
+            let core = core.clone();
+            std::sync::Arc::new(move || core.server_id().to_string())
+        },
         name: {
             let core = core.clone();
             std::sync::Arc::new(move || core.server_name())
@@ -132,7 +135,7 @@ mod tests {
 
     fn info(published: Option<&str>) -> Info {
         Info {
-            id: "0123456789abcdef0123456789abcdef".into(),
+            id: std::sync::Arc::new(|| "0123456789abcdef0123456789abcdef".into()),
             name: std::sync::Arc::new(|| "Home".into()),
             port: 8096,
             published_url: published.map(Into::into),

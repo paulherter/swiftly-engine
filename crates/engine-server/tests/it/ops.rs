@@ -390,7 +390,7 @@ fn only_the_two_newest_broken_files_are_kept_and_they_are_private() {
     drop(w.wd);
     w.store.db().close();
     drop(w.store);
-    for stamp in ["20270101-000000", "20270102-000000", "20270103-000000"] {
+    for stamp in ["20200101-000000", "20200102-000000", "20200103-000000"] {
         let f = w.cfg.config_dir.join(format!("engine.db.broken-{stamp}"));
         std::fs::write(&f, b"old").unwrap();
         std::fs::write(format!("{}-wal", f.display()), b"w").unwrap();
@@ -405,13 +405,13 @@ fn only_the_two_newest_broken_files_are_kept_and_they_are_private() {
     let main: Vec<_> = left.iter().filter(|n| !n.ends_with("-wal")).collect();
     assert_eq!(main.len(), 2, "{left:?}");
     // The new one (this clock) stays, plus the newest old one; the two older ones are gone.
-    assert!(!left.iter().any(|n| n.contains("20270101")), "{left:?}");
-    assert!(!left.iter().any(|n| n.contains("20270102")), "{left:?}");
-    assert!(left.iter().any(|n| n.contains("20270103")), "{left:?}");
+    assert!(!left.iter().any(|n| n.contains("20200101")), "{left:?}");
+    assert!(!left.iter().any(|n| n.contains("20200102")), "{left:?}");
+    assert!(left.iter().any(|n| n.contains("20200103")), "{left:?}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for n in main.iter().filter(|n| !n.contains("20270")) {
+        for n in main.iter().filter(|n| !n.contains("20200")) {
             let m = std::fs::metadata(w.cfg.config_dir.join(n)).unwrap();
             assert_eq!(m.permissions().mode() & 0o777, 0o600, "{n}");
         }
@@ -1102,4 +1102,39 @@ fn a_clock_that_ran_ahead_does_not_end_the_backups() {
         "seven days: {:?}",
         engine_backups(&w.cfg)
     );
+}
+
+/// A full disk or a folder without rights at the start: the server says so, and starts by itself once that has passed.
+#[test]
+fn a_server_that_can_not_write_starts_by_itself_once_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("config");
+    std::fs::create_dir(&dir).unwrap();
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let cfg = engine_server::Config {
+        config_dir: dir.clone(),
+        cache_dir: tmp.path().join("cache"),
+        media_dir: tmp.path().to_owned(),
+        min_free_mb: 0,
+        discovery: false,
+        ..engine_server::Config::default()
+    };
+    let seen = std::sync::Mutex::new(Vec::new());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _in = rt.enter();
+    let again = Some(std::time::Duration::from_millis(50));
+    let app = engine_server::boot_until_it_works(&cfg, again, |app| {
+        seen.lock().unwrap().push(app.works());
+        mode(0o700);
+    });
+    assert!(app.works());
+    assert_eq!(*seen.lock().unwrap(), [false, true]);
+    app.close();
+    // Without the wait, as in an update, it gives up at once.
+    mode(0o500);
+    let app = engine_server::boot_until_it_works(&cfg, None, |_| ());
+    mode(0o700);
+    assert!(!app.works() && app.trouble_passes());
 }

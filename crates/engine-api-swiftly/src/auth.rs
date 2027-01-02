@@ -24,6 +24,7 @@ async fn me(a: Authed) -> Json<w::Me> {
             id: s.user.id,
             name: s.user.name.clone(),
             is_admin: s.is_admin(),
+            can_download: s.user.policy.enable_content_downloading,
         },
         device_id: s.device.device_id.clone(),
         device_name: s.device.name.clone(),

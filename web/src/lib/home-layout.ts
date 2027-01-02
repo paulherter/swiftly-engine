@@ -8,6 +8,8 @@ export interface Row extends Section { hidden: boolean }
 
 export const CONTINUE = 'continue';
 export const NEXT_UP = 'nextUp';
+/** "Weil du … gesehen hast" */
+export const BECAUSE = 'because';
 /** The rows of requests, by the names the Player gives them. */
 export const ARRIVED = 'seerr:arrival';
 export const MINE = 'seerr:requests';

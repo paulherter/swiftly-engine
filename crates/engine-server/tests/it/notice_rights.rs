@@ -35,12 +35,12 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A server with an administrator, a second person whose phone takes pushes, and the relay's list.
-struct Lab {
-    app: App,
-    admin: String,
-    kid: Id,
+pub(super) struct Lab {
+    pub(super) app: App,
+    pub(super) admin: String,
+    pub(super) kid: Id,
     /// The kid's sign-in, its phone and that phone's token.
-    session: String,
+    pub(super) session: String,
     phone: String,
     token: String,
     engine: [u8; 32],
@@ -48,7 +48,7 @@ struct Lab {
     _tmp: tempfile::TempDir,
 }
 
-async fn lab() -> Lab {
+pub(super) async fn lab() -> Lab {
     lab_from(|c| c).await
 }
 
@@ -56,6 +56,7 @@ async fn lab_from(change: impl FnOnce(Config) -> Config) -> Lab {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = change(config(tmp.path()));
     let app = boot_with_key(&cfg, default_scanner(), None);
+    app.store().unwrap().nothing_unread();
     app.start_background();
     let (_, admin) = login(&app.router).await;
     let (url, seen) = stand_in().await;
@@ -98,14 +99,14 @@ async fn lab_from(change: impl FnOnce(Config) -> Config) -> Lab {
 }
 
 impl Lab {
-    fn policy(&self, f: impl FnOnce(&mut Policy)) {
+    pub(super) fn policy(&self, f: impl FnOnce(&mut Policy)) {
         let s = self.app.store().unwrap();
         let mut p = UserRepo::get(s, self.kid).unwrap().unwrap().policy;
         f(&mut p);
         UserRepo::set_policy(s, self.kid, p).unwrap();
     }
 
-    fn library(&self, name: &str, kind: LibraryKind) -> Id {
+    pub(super) fn library(&self, name: &str, kind: LibraryKind) -> Id {
         let root = self._tmp.path().join("shelves").join(name);
         std::fs::create_dir_all(&root).unwrap();
         LibraryRepo::create(
@@ -125,7 +126,14 @@ impl Lab {
     }
 
     /// A title of the library; `tmdb` ties it to the request of the same number.
-    fn title(&self, library: Id, kind: ItemKind, name: &str, parent: Option<Id>, tmdb: u8) -> Id {
+    pub(super) fn title(
+        &self,
+        library: Id,
+        kind: ItemKind,
+        name: &str,
+        parent: Option<Id>,
+        tmdb: u8,
+    ) -> Id {
         ItemRepo::upsert_batch(
             self.app.store().unwrap(),
             vec![ItemUpsert {
@@ -153,7 +161,48 @@ impl Lab {
         .unwrap()[0]
     }
 
-    fn meta(&self, item: Id, rating: &str, tag: Option<&str>) {
+    /// A song with a file that is on no disk.
+    pub(super) fn song(&self, library: Id, name: &str) -> Id {
+        ItemRepo::upsert_batch(
+            self.app.store().unwrap(),
+            vec![ItemUpsert {
+                library,
+                kind: ItemKind::Track,
+                parent: None,
+                existing: None,
+                logical_key: format!("song:{name}"),
+                content_key: format!("song:{name}"),
+                title: name.into(),
+                original_title: None,
+                sort_title: name.to_lowercase(),
+                year: None,
+                premiere_at: None,
+                numbers: None,
+                confidence: Confidence::Strict,
+                provider_ids: vec![],
+                files: vec![engine_domain::FileUpsert {
+                    dir: engine_domain::DirRef {
+                        library,
+                        abs_path: format!("/nowhere/{name}").into(),
+                    },
+                    name: format!("{name}.flac"),
+                    size: 10,
+                    mtime_ns: 20,
+                    created_ms: None,
+                    inode: None,
+                    kind: engine_domain::FileKind::Audio,
+                    part_no: None,
+                    version_label: None,
+                    probe_tier: 0,
+                    media: None,
+                    existing_file: None,
+                }],
+            }],
+        )
+        .unwrap()[0]
+    }
+
+    pub(super) fn meta(&self, item: Id, rating: &str, tag: Option<&str>) {
         let patch = MetaPatch {
             official_rating: (!rating.is_empty()).then(|| rating.to_owned()),
             tags: tag.map(|t| vec![t.to_owned()]),
@@ -234,7 +283,7 @@ impl Lab {
     }
 
     /// The ids of the bell, checked against the count and the catching up with `after`.
-    async fn bell(&self) -> Vec<i64> {
+    pub(super) async fn bell(&self) -> Vec<i64> {
         let ids = |v: &Value| -> Vec<i64> {
             let rows = v["notices"].as_array().unwrap();
             rows.iter().map(|n| n["id"].as_i64().unwrap()).collect()
@@ -406,6 +455,33 @@ async fn the_events_socket_says_nothing_about_a_closed_title() {
         .map(|n| n.id);
     assert_eq!(said, json!({"type": "notice_added", "id": open}));
     assert_eq!(next(&mut socket, 1).await, None);
+    l.app.close();
+}
+
+/// Nobody read the NFO file of the film yet: a person with limits hears of it once that is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_about_an_unread_title_waits_for_people_with_limits() {
+    let l = lab().await;
+    let lib = l.library("Films", LibraryKind::Movies);
+    let film = l.title(lib, ItemKind::Movie, "Film 1", None, 1);
+    let store = l.app.store().unwrap();
+    let raw = film.as_bytes().to_vec();
+    store
+        .db()
+        .write_blocking(move |tx| {
+            tx.conn()
+                .execute("INSERT INTO item_unread(item_id) VALUES (?1)", [raw])
+                .map_err(engine_db::sql::map_sql)
+        })
+        .unwrap();
+    film_is_there(&l.app, &l.admin, l.kid, 1).await;
+    until("the row", || (l.rows() == 1).then_some(())).await;
+    assert_eq!(l.bell().await.len(), 1, "no limits");
+    l.policy(|p| p.blocked_tags = vec!["horror".into()]);
+    assert_eq!(l.bell().await, [0i64; 0]);
+    let read = vec![(film, engine_domain::FirstRead::default())];
+    MetaRepo::first_read(store, read).unwrap();
+    assert_eq!(l.bell().await.len(), 1);
     l.app.close();
 }
 

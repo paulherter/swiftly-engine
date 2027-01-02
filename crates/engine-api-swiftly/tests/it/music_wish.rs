@@ -11,6 +11,7 @@ use engine_db::Store;
 use engine_domain::music_requests::{
     AlbumTrackLine, CatalogAnswer, CatalogFut, MusicAlbumDetail, MusicAlbumHit, MusicArtistDetail,
     MusicArtistHit, MusicAvailabilityRepo, MusicCatalog, MusicSearchResult, MusicTrackHit,
+    SearchSoFar,
 };
 use engine_domain::{Id, LibraryKind, LibraryRepo, NewLibrary};
 use engine_requests::{MusicRequests, MusicRequestsConfig};
@@ -53,6 +54,21 @@ impl MusicCatalog for Catalog {
             Ok(MusicSearchResult {
                 artists: vec![artist_hit()],
                 albums: vec![album_hit()],
+            })
+        })
+    }
+    /// Half of it, and the other half is on its way.
+    fn search_so_far(&self, _: &str) -> CatalogAnswer<'_, SearchSoFar> {
+        let mut other = artist_hit();
+        other.mbid = SONG_B.into();
+        Box::pin(async {
+            Ok(SearchSoFar {
+                found: MusicSearchResult {
+                    artists: vec![other, artist_hit()],
+                    albums: vec![],
+                },
+                whole: false,
+                reading: true,
             })
         })
     }
@@ -115,6 +131,9 @@ impl MusicCatalog for Catalog {
 /// The library holds the first song and the artist (the album as a whole is not there).
 struct Have(Id);
 impl MusicAvailabilityRepo for Have {
+    fn songs_missed(&self) -> engine_domain::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
+    }
     fn album_in_library(&self, _: &str) -> engine_domain::Result<bool> {
         Ok(false)
     }
@@ -172,6 +191,32 @@ fn wish_world_with(on: bool, songs: bool) -> World {
         .layer(Extension(music))
         .layer(Extension(catalog));
     w
+}
+
+#[tokio::test]
+async fn who_asks_for_parts_gets_the_first_half_and_when_to_ask_again() {
+    let w = wish_world(true);
+    let bob = w.login("bob").await;
+    let read = async |q: &str| {
+        let path = format!("/music-requests/search?q=radiohead{q}");
+        w.send(get(&path).token(&bob)).await.json()
+    };
+    let now = read("&parts=true").await;
+    assert_eq!(
+        (&now["partial"], &now["retryAfterSecs"]),
+        (&json!(true), &json!(2))
+    );
+    assert_eq!(
+        now["artists"][0]["mbid"], ARTIST,
+        "the one in the library first"
+    );
+    assert_eq!(now["artists"][1]["inLibrary"], false);
+    let all = read("").await;
+    assert!(all.get("partial").is_none() && all.get("retryAfterSecs").is_none());
+    assert_eq!(
+        all["albums"][0]["mbid"], ALBUM,
+        "and everybody else everything"
+    );
 }
 
 #[tokio::test]

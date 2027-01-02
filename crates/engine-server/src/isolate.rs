@@ -62,7 +62,7 @@ fn add_security_headers(res: &mut Response) {
 }
 
 /// `503` + `Retry-After: 1` for a request the server has no room for right now.
-fn overloaded() -> Response {
+pub(crate) fn overloaded() -> Response {
     let mut r = (
         StatusCode::SERVICE_UNAVAILABLE,
         [

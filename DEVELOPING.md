@@ -165,8 +165,18 @@ the public half; the private half signs releases and never enters the repository
    It is public, so it is a variable and not a secret.
 4. Keep a copy of the private file offline. When it is lost, installed servers accept no update any more until they get a newer image by hand.
 
-The next tag builds it in. Not built yet: the step that signs `manifest.json` and adds it, `manifest.json.sig` and one program per platform to the
-release page. Until then servers show a new version and people pull the image.
+The next tag builds it in. Servers that run an image from before need one last update by hand.
+
+With every release, when the workflow is green, on the owner's computer (`gh` signed in, OpenSSL 3):
+
+`scripts/sign-update.sh <version> <path to swiftly-engine-update.key>`
+
+The workflow puts the program of each platform and `manifest.json` on the release page. The script fetches them, checks them against each other,
+signs and adds `manifest.json.sig`. Until then servers show the new version without a button. `deploy/update-min-image` names the oldest image a
+program runs on: raise it to the new version in the same commit that changes what the image brings besides the program (ffmpeg, system libraries,
+the launcher). Servers with an older image are then told to get the new image.
+
+The whole way without a container, against an imitated release server on 127.0.0.1: `scripts/lab/self-update-local.py`.
 
 ## Tests
 

@@ -76,6 +76,17 @@ fn quota_error(days: i64, what: &str, free_in: Option<Duration>) -> EngineError 
     }
 }
 
+/// What is left of the limits of a person; `None`: there is no such limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct QuotaLeft {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub movies: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seasons: Option<u32>,
+}
+
 impl Requests {
     // ---- global auto-approve ----
 
@@ -152,6 +163,30 @@ impl Requests {
             self.check_season_quota(user, rights, n_seasons, now)?;
         }
         Ok(())
+    }
+
+    /// How much this person may still ask for, by the same count as [`Self::check_quota`]. Without a limit there is nothing to say.
+    pub fn quota_left(&self, a: &Actor) -> Result<QuotaLeft> {
+        let rights = self.rights(a)?;
+        if a.admin || rights.manage() {
+            return Ok(QuotaLeft::default());
+        }
+        let since = self.now() - i64::from(rights.quota_days.max(1)) * 86_400_000;
+        let left = |limit: Option<u32>, used: Result<u32>| match limit {
+            Some(n) => used.map(|u| Some(n.saturating_sub(u))),
+            None => Ok(None),
+        };
+        Ok(QuotaLeft {
+            movies: left(
+                rights.quota_movies,
+                self.quota_used(a.id, RequestKind::Movie, since),
+            )?,
+            series: left(
+                rights.quota_series,
+                self.quota_used(a.id, RequestKind::Tv, since),
+            )?,
+            seasons: left(rights.quota_seasons, self.seasons_used(a.id, since))?,
+        })
     }
 
     /// The season limit alone, for `n_seasons` more.

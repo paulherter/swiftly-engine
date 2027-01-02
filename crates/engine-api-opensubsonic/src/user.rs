@@ -2,9 +2,7 @@
 //! passwords.
 
 use axum::http::HeaderMap;
-use engine_core::{
-    Core, DataPatch, PlayExtra, PlaylistItem, ProgressKind, ProgressReport, Session,
-};
+use engine_core::{Core, DataPatch, PlaylistItem, ProgressKind, ProgressReport, Session};
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, PlaylistMedia};
 use serde_json::{Value, json};
 
@@ -26,12 +24,15 @@ pub(crate) async fn scrobble(call: &Call) -> Result<Out, Fail> {
     let submission = call.p.flag("submission", true);
     let s = call.s.clone();
     blocking(&call.core, move |c| {
+        // One song that is gone must not hold back the others of an offline day.
+        let mut refused = None;
+        let mut taken = 0;
         for (i, id) in ids.iter().enumerate() {
-            let v = c.item(&s, *id)?;
-            if v.row.kind != ItemKind::Track {
-                return Err(EngineError::NotFound);
-            }
-            if !submission {
+            let done = if submission {
+                // `time` is when it was heard: apps send the plays of an offline day in one go,
+                // and again when our answer got lost.
+                c.heard(&s, *id, times.get(i).copied()).map(drop)
+            } else if c.item(&s, *id)?.row.kind == ItemKind::Track {
                 // "Now playing".
                 c.report_progress(
                     &s,
@@ -40,25 +41,18 @@ pub(crate) async fn scrobble(call: &Call) -> Result<Out, Fail> {
                         item: *id,
                         position_ms: Some(0),
                     },
-                )?;
-            } else if let Some(runtime) = v.row.runtime_ms.filter(|r| *r > 0) {
-                // A finished play, counted like any other end of a track. `time` is when it was
-                // heard: apps send the plays of an offline day in one go.
-                c.report_progress_ex(
-                    &s,
-                    ProgressReport {
-                        kind: ProgressKind::Stop,
-                        item: *id,
-                        position_ms: Some(runtime),
-                    },
-                    PlayExtra {
-                        heard_at: Some(times.get(i).copied().unwrap_or_else(|| c.now())),
-                        ..PlayExtra::default()
-                    },
-                )?;
+                )
             } else {
-                c.set_played(&s, *id, true, times.get(i).copied())?;
+                Err(EngineError::NotFound)
+            };
+            match done {
+                Ok(()) => taken += 1,
+                Err(EngineError::NotFound) => refused = Some(EngineError::NotFound),
+                Err(e) => return Err(e),
             }
+        }
+        if let Some(e) = refused.filter(|_| taken == 0) {
+            return Err(e);
         }
         Ok(())
     })
@@ -147,10 +141,7 @@ pub(crate) async fn playlists(call: &Call) -> Result<Out, Fail> {
     let s = call.s.clone();
     let list = blocking(&call.core, move |c| {
         let mut out = Vec::new();
-        for p in c.playlists(&s)? {
-            if p.media != PlaylistMedia::Audio {
-                continue;
-            }
+        for p in c.music_playlists(&s)? {
             let items = all_entries(c, &s, p.id)?;
             let secs: i64 = items
                 .iter()

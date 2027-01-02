@@ -297,7 +297,7 @@ fn name_id(scope: &str, name: &str) -> Id {
 
 /// The id of a performing artist (a name from track tags, no item of its own).
 pub fn performing_artist_id(name: &str) -> Id {
-    name_id("artist", &engine_core::artist_key(name))
+    name_id("artist", &engine_core::artist_id_key(name))
 }
 
 /// A performing artist as a `MusicArtist` item: a person named on tracks, never an album artist.
@@ -1080,7 +1080,7 @@ fn display_title(s: &StreamRow, kind: MediaStreamType) -> String {
 
 /// `user_dto` plus the avatar tag: `PrimaryImageTag` is set only while an avatar file exists.
 pub fn user_dto_for(core: &engine_core::Core, u: &User) -> UserDto {
-    let mut d = user_dto(core.config().server_id, u);
+    let mut d = user_dto(core.server_id(), u);
     d.id = core.public_user_id(u.id);
     d.primary_image_tag = core.avatar_tag(u.id);
     d
@@ -1160,7 +1160,7 @@ pub fn user_dto(server: Id, u: &User) -> UserDto {
             .collect(),
         authentication_provider_id: "Swiftly.Engine.Auth".to_owned(),
         password_reset_provider_id: "Swiftly.Engine.Reset".to_owned(),
-        sync_play_access: crate::syncplay::ACCESS.to_owned(),
+        sync_play_access: p.sync_play_access.name().to_owned(),
     };
     UserDto {
         name: u.name.clone(),
@@ -1178,6 +1178,9 @@ pub fn user_dto(server: Id, u: &User) -> UserDto {
                 o.remove(engine_core::DISPLAY_PREFS_KEY);
                 o.remove(engine_core::HOME_LAYOUT_KEY);
                 o.remove(engine_core::ARRIVALS_KEY);
+                for key in engine_core::APP_CARD_KEYS {
+                    o.remove(key);
+                }
                 o.remove(engine_core::TRACKS_KEY);
             }
             serde_json::from_value(c).unwrap_or_default()

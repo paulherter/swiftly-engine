@@ -57,7 +57,7 @@ pub struct TrackWish {
     subtitle_memory: Option<SubtitleMemory>,
 }
 
-fn undefined(language: Option<&str>) -> bool {
+pub(crate) fn undefined(language: Option<&str>) -> bool {
     language.is_none_or(|l| {
         matches!(
             l.trim().to_ascii_lowercase().as_str(),

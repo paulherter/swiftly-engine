@@ -149,7 +149,7 @@ fn channel_dto(st: &AppState, c: &Channel, now: Option<&ProgramDto>, favorite: b
         "Type": "TvChannel",
         "MediaType": "Video",
         "ChannelType": "TV",
-        "ServerId": st.core.config().server_id,
+        "ServerId": st.core.server_id(),
         "IsFolder": false,
         "ImageTags": {},
         "BackdropImageTags": [],
@@ -187,7 +187,7 @@ fn program_dto(st: &AppState, p: &ProgramRow, ch: &Channel) -> ProgramDto {
         "Id": p.id,
         "ChannelId": ch.id,
         "ChannelName": ch.name,
-        "ServerId": st.core.config().server_id,
+        "ServerId": st.core.server_id(),
         "Name": p.title,
         "Type": "Program",
         "StartDate": format_unix_ms(p.start),
@@ -242,7 +242,7 @@ pub(crate) fn view(
 ) -> engine_domain::Result<Option<swiftly_proto::item::BaseItemDto>> {
     let any = !c.livetv_channels(s)?.is_empty();
     Ok(any
-        .then(|| crate::dto::live_tv_view_dto(c.config().server_id))
+        .then(|| crate::dto::live_tv_view_dto(c.server_id()))
         .flatten())
 }
 

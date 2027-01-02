@@ -397,3 +397,28 @@ async fn two_administrators_who_take_it_from_each_other_leave_one() {
     let left = left.iter().filter(|u| u.policy.is_administrator).count();
     assert_eq!(left, 1);
 }
+
+#[tokio::test]
+async fn the_admin_patch_sets_the_syncplay_right() {
+    let w = world();
+    let (root, bob) = (w.login("root").await, w.login("bob").await);
+    assert_eq!(
+        bob_row(&w, &root).await["syncPlayAccess"],
+        "CreateAndJoinGroups"
+    );
+    for v in ["JoinGroups", "None", "CreateAndJoinGroups"] {
+        assert_eq!(
+            patch(&w, &root, json!({"syncPlayAccess": v})).await,
+            StatusCode::OK
+        );
+        assert_eq!(bob_row(&w, &root).await["syncPlayAccess"], v);
+    }
+    assert_eq!(
+        patch(&w, &root, json!({"syncPlayAccess": "Everyone"})).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        patch(&w, &bob, json!({"syncPlayAccess": "None"})).await,
+        StatusCode::FORBIDDEN
+    );
+}

@@ -29,12 +29,17 @@ use crate::lidarr::{
 use crate::mask_key;
 use crate::net::parse_base_url;
 
+pub(super) mod alone;
+mod name_tags;
+use alone::One;
+
 const KEY: &str = "music_requests.lidarr";
 const STATE_KEY: &str = "music_requests.lidarr.state";
 const AAD: &[u8] = b"music-lidarr";
 pub(super) const NOTE_MAX: usize = 300;
 /// So many requests one read brings, and Lidarr is asked about in one round.
 const BATCH: u32 = 200;
+const AWAY_TEXT: &str = "Lidarr ist nicht erreichbar. Es wird später noch mal versucht.";
 /// A request that was just sent is not called "dropped by Lidarr" before this much time passed.
 const GONE_GRACE_MS: i64 = 5 * 60_000;
 /// First and longest pause after a failed call (Unix ms), doubled each time.
@@ -55,6 +60,8 @@ pub(super) struct LidarrWiring {
     pub avail: Arc<dyn MusicAvailabilityRepo>,
     /// (consecutive failures, no new call before this Unix ms)
     pub backoff: Arc<Mutex<(u32, i64)>>,
+    /// What keeps everything waiting, in the words of the request that met it.
+    pub why: Arc<Mutex<String>>,
     /// The same for one request Lidarr has trouble with while it answers otherwise.
     pub waits: Arc<Mutex<HashMap<engine_domain::Id, (u32, i64)>>>,
     /// When Lidarr was last asked whether an album is one to wait for (`stuck`).
@@ -65,6 +72,8 @@ pub(super) struct LidarrWiring {
     pub singles: Arc<Mutex<HashMap<engine_domain::Id, Single>>>,
     /// Whose turn it is when more requests are open than Lidarr is asked about in one round.
     pub turn: Arc<AtomicUsize>,
+    /// The tags with who asked could not be set: failures in a row, and no new try before this Unix ms (`name_tags`).
+    pub tags_rest: Arc<Mutex<(u32, i64)>>,
     /// Serializes read-modify-write of the job state.
     pub lock: Arc<Mutex<()>>,
 }
@@ -132,6 +141,9 @@ struct Job {
     /// The song may be in the library already: nothing is searched before that was looked at. Since when (Unix ms).
     #[serde(default)]
     look: Option<i64>,
+    /// One song was asked for, and this album is the way to it (`alone`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    one: Option<One>,
 }
 
 impl Job {
@@ -154,6 +166,17 @@ impl Job {
                 _ => None,
             };
         }
+    }
+
+    /// The downloads that came for it.
+    fn downloads(&self) -> Vec<String> {
+        let mut l = self.grabs.clone().unwrap_or_default();
+        for d in self.one.iter().flat_map(|o| &o.loads) {
+            if !l.contains(d) {
+                l.push(d.clone());
+            }
+        }
+        l
     }
 
     /// Lidarr's id of the artist, of an album request too.
@@ -207,6 +230,9 @@ struct State {
     /// By request id: told to Lidarr to add, no answer yet.
     #[serde(default)]
     adding: BTreeMap<String, Adding>,
+    /// By release group: where only the edition with a song may come, and what Lidarr went by before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pins: BTreeMap<String, alone::Was>,
 }
 
 /// Something new Lidarr was told to add. Until it answers nobody knows whether it did.
@@ -234,6 +260,9 @@ impl State {
         let key = id.to_string();
         if let Some(old) = self.jobs.get(&key) {
             job.take_over(old);
+            if job.url == old.url && job.mbid == old.mbid {
+                job.one = job.one.take().or_else(|| old.one.clone());
+            }
         }
         // Lidarr has it, and we know its number.
         self.adding.retain(|_, a| !a.is(&job.url, &job.mbid));
@@ -247,12 +276,15 @@ pub(super) struct Stored {
     pub(super) url: String,
     /// Sealed API key, hex.
     key: String,
-    quality_profile_id: i64,
+    pub(super) quality_profile_id: i64,
     metadata_profile_id: i64,
     pub(super) root_folder: String,
     monitor: String,
     monitor_new_items: String,
     enabled: bool,
+    /// Who asked goes onto the artist as a tag.
+    #[serde(default)]
+    tag_requests: bool,
 }
 
 /// The saved connection as an admin sees it: the key only masked.
@@ -267,6 +299,7 @@ pub struct LidarrView {
     pub monitor: String,
     pub monitor_new_items: String,
     pub enabled: bool,
+    pub tag_requests: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -283,6 +316,8 @@ pub struct LidarrInput {
     /// What happens to albums the artist releases later (`all`, `new`, `none`). Default `all`.
     pub monitor_new_items: Option<String>,
     pub enabled: Option<bool>,
+    /// Left out: as it is.
+    pub tag_requests: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -375,11 +410,13 @@ impl MusicRequests {
             seal,
             avail,
             backoff: Arc::new(Mutex::new((0, 0))),
+            why: Arc::default(),
             waits: Arc::default(),
             looked: Arc::default(),
             sorted: Arc::default(),
             singles: Arc::default(),
             turn: Arc::default(),
+            tags_rest: Arc::default(),
             lock: Arc::default(),
         });
         self
@@ -419,6 +456,7 @@ impl MusicRequests {
             monitor: s.monitor.clone(),
             monitor_new_items: s.monitor_new_items.clone(),
             enabled: s.enabled,
+            tag_requests: s.tag_requests,
         }
     }
 
@@ -468,6 +506,9 @@ impl MusicRequests {
             monitor: pick(i.monitor, &MONITOR_OPTIONS, "monitor")?,
             monitor_new_items: pick(i.monitor_new_items, &MONITOR_NEW_OPTIONS, "monitorNewItems")?,
             enabled: i.enabled.unwrap_or(true),
+            tag_requests: i
+                .tag_requests
+                .unwrap_or_else(|| old.as_ref().is_some_and(|o| o.tag_requests)),
         };
         let v = serde_json::to_value(&s).map_err(|e| EngineError::Io(e.to_string()))?;
         self.c.settings.set(KEY, v, self.now())?;
@@ -603,6 +644,20 @@ impl MusicRequests {
         api.artist_wide(mbid).await.map_err(|_| away())
     }
 
+    /// Free bytes in the folder new music goes to, as Lidarr says. `Err`: why nobody can tell.
+    pub(super) async fn lidarr_free(&self) -> std::result::Result<Option<i64>, String> {
+        let w = self.lidarr.as_ref().ok_or("")?;
+        let (cfg, key) = self.live_config(w)?;
+        let api = w.connector.connect(&cfg.url, &key);
+        let api = api.map_err(|e| user_text(&e))?;
+        let folders = api.root_folders().await.map_err(|e| user_text(&e))?;
+        let here = cfg.root_folder.trim_end_matches('/');
+        let mine = folders
+            .into_iter()
+            .find(|f| f.path.trim_end_matches('/') == here);
+        Ok(mine.and_then(|f| f.free_space))
+    }
+
     fn hold(&self, mut r: MusicRequest, note: &str) -> Result<MusicRequest> {
         if r.error.as_deref() != Some(note) {
             r.error = Some(note.chars().take(NOTE_MAX).collect());
@@ -678,24 +733,38 @@ impl MusicRequests {
         }
         // With nothing connected it waits like the others, below. slskd wakes it up when it is
         // connected later (`songs_again`).
-        if r.kind == MusicRequestKind::Track && self.connected() {
+        if r.kind == MusicRequestKind::Track && self.connected() && !self.lidarr_songs() {
             return ok(self.fail(r, super::NO_SINGLE_SONGS)?);
         }
         if self.slskd_holds(&r)? || self.usenet_holds(&r)? {
             return ok(self.c.repo.get(id)?);
         }
         let (cfg, key) = match self.live_config(&w) {
-            Ok(c) => c,
+            Ok((cfg, key)) => (self.charts_quality(cfg, id), key),
             Err(note) => return ok(self.hold(r, note)?),
         };
-        if Self::blocked(&w, self.now()) || Self::waits(&w, id, self.now()) {
+        if Self::blocked(&w, self.now()) {
+            let why = w.why.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            return ok(if r.error.is_none() && !why.is_empty() {
+                self.hold(r, &why)?
+            } else {
+                r
+            });
+        }
+        if Self::waits(&w, id, self.now()) {
             return ok(r);
         }
         let api = match w.connector.connect(&cfg.url, &key) {
             Ok(a) => a,
             Err(e) => return ok(self.fail(r, &user_text(&e))?),
         };
+        if r.kind == MusicRequestKind::Track {
+            return self.send_song(&w, r, &cfg, api.as_ref()).await;
+        }
         let whole = r.kind != MusicRequestKind::Album;
+        if !whole && let Err(e) = self.whole_again(&w, api.as_ref(), &cfg.url, &r.mbid).await {
+            return self.sent_badly(&w, api.as_ref(), r, e).await;
+        }
         let look = (!whole && self.song_may_be_here(&w, &r)).then(|| self.now());
         let opens = self.opens(&w, id, &cfg.url, &r.mbid, whole);
         // Also by a request that is gone by now.
@@ -764,6 +833,7 @@ impl MusicRequests {
                     why: None,
                     turned: 0,
                     look,
+                    one: None,
                 };
                 self.l_edit(&w, |s| s.note(id, job))?;
                 let mut r = r;
@@ -775,35 +845,62 @@ impl MusicRequests {
                 self.emit(id);
                 ok(r)
             }
-            Err(e) if e == busy() => {
-                self.note_trouble(&w, api.as_ref(), id).await;
+            Err(e) => self.sent_badly(&w, api.as_ref(), r, e).await,
+        }
+    }
+
+    /// Lidarr did not take a request: what becomes of it, and whether Lidarr had trouble.
+    async fn sent_badly(
+        &self,
+        w: &LidarrWiring,
+        api: &dyn LidarrApi,
+        r: MusicRequest,
+        e: ArrError,
+    ) -> Result<(MusicRequest, bool)> {
+        let out = self.after_trouble(w, api, r, e).await?;
+        if let (r, true) = &out {
+            *w.why.lock().unwrap_or_else(|e| e.into_inner()) = r.error.clone().unwrap_or_default();
+        }
+        Ok(out)
+    }
+
+    async fn after_trouble(
+        &self,
+        w: &LidarrWiring,
+        api: &dyn LidarrApi,
+        r: MusicRequest,
+        e: ArrError,
+    ) -> Result<(MusicRequest, bool)> {
+        let id = r.id;
+        match e {
+            e if e == busy() => {
+                self.note_trouble(w, api, id).await;
                 Ok((self.hold(r, BUSY_TEXT)?, true))
             }
-            Err(e @ ArrError::Network(_)) => {
+            e if matches!(e, ArrError::Network(_))
+                || e.may_be_a_proxy() && api.status().await.is_err() =>
+            {
                 tracing::warn!(error = %e, "sending a music request failed");
-                self.note_trouble(&w, api.as_ref(), id).await;
-                let r = self.hold(
-                    r,
-                    "Lidarr ist nicht erreichbar. Es wird später noch mal versucht.",
-                )?;
+                self.note_trouble(w, api, id).await;
+                let r = self.hold(r, AWAY_TEXT)?;
                 Ok((r, true))
             }
-            Err(ArrError::Http(code, m)) if code == 429 || code >= 500 => {
-                self.note_trouble(&w, api.as_ref(), id).await;
+            ArrError::Http(code, m) if code == 429 || code >= 500 => {
+                self.note_trouble(w, api, id).await;
                 let r = self.hold(r, &format!("Lidarr antwortet mit Fehler {code}. Es wird später noch mal versucht. ({m})"))?;
                 Ok((r, true))
             }
             // The key was changed in Lidarr: everything waits for the new one, as films do.
-            Err(e @ ArrError::Unauthorized) => {
-                self.note_trouble(&w, api.as_ref(), id).await;
+            e @ ArrError::Unauthorized => {
+                self.note_trouble(w, api, id).await;
                 Ok((self.hold(r, &user_text(&e))?, true))
             }
-            Err(e) => {
+            e => {
                 let text = match &e {
                     ArrError::Invalid(m) => m.clone(),
                     o => user_text(o),
                 };
-                ok(self.fail(r, &text)?)
+                Ok((self.fail(r, &text)?, false))
             }
         }
     }
@@ -860,6 +957,7 @@ impl MusicRequests {
                 why: None,
                 turned: 0,
                 look: None,
+                one: None,
             };
             me.l_edit(&w, |s| s.note(id, job)).is_ok()
         })
@@ -931,7 +1029,8 @@ impl MusicRequests {
         let mut changed = 0;
         let sent: Vec<_> = open
             .iter()
-            .filter(|r| r.state == RequestState::Processing)
+            // A single song has its own way (`alone`).
+            .filter(|r| r.state == RequestState::Processing && r.kind != MusicRequestKind::Track)
             .map(|r| r.id)
             .collect();
         // Lidarr is asked about those only now and then.
@@ -958,6 +1057,10 @@ impl MusicRequests {
         if let Some(api) = api.as_deref()
             && !(sent.is_empty() && given_up.is_empty())
         {
+            let given_up: Vec<_> = given_up
+                .into_iter()
+                .filter(|id| !matches!(self.lidarr_part(*id), Ok(Some(p)) if p.album <= 0 && p.artist.is_none()))
+                .collect();
             changed += self.judge_waiting(&w, api, &sent, &given_up).await?;
         }
         Ok(changed)
@@ -1028,7 +1131,7 @@ impl MusicRequests {
                     (None, self.artist_gone(w, api, &r).await)
                 }
             }
-            MusicRequestKind::Track => return Ok(false),
+            MusicRequestKind::Track => return self.sync_song(w, api, r).await,
         };
         if let Some(h) = have {
             let next = engine_domain::requests::transition(r.state, &RequestEvent::Library(h))
@@ -1159,6 +1262,7 @@ impl MusicRequests {
     pub(super) fn sync_failed(&self, w: &LidarrWiring, e: &ArrError) {
         if matches!(e, ArrError::Network(_)) {
             Self::note_fail(w, self.now());
+            *w.why.lock().unwrap_or_else(|e| e.into_inner()) = AWAY_TEXT.into();
         }
     }
 
@@ -1171,6 +1275,9 @@ impl MusicRequests {
             sent: self.dispatch_approved().await?,
             finished: self.sync_open().await?,
         };
+        if let Some(w) = &self.lidarr {
+            self.tag_artists(w).await?;
+        }
         self.lidarr_follow().await?;
         Ok(run)
     }
@@ -1317,6 +1424,14 @@ impl MusicRequests {
         api.song_at(release, track).await.ok().flatten()
     }
 
+    /// When Lidarr was last told to search for each request.
+    pub(super) fn searched_again(&self) -> Result<HashMap<String, i64>> {
+        let jobs = self.l_state()?.jobs.into_iter();
+        Ok(jobs
+            .filter_map(|(k, j)| Some((k, j.again.map(|(_, at)| at).or(j.one.map(|o| o.since))?)))
+            .collect())
+    }
+
     /// We searched once more: what this search brings is ours too.
     pub(super) fn lidarr_again(
         &self,
@@ -1350,7 +1465,11 @@ impl MusicRequests {
         let open =
             |r: &MusicRequest| !matches!(r.state, RequestState::Pending | RequestState::Declined);
         let all = self.every(None)?.into_iter();
-        Ok(all.filter(open).map(|r| r.mbid).collect())
+        let mut all: Vec<String> = all.filter(open).map(|r| r.mbid).collect();
+        // The albums single songs come from were asked for too.
+        let jobs = self.l_state()?.jobs.into_values();
+        all.extend(jobs.filter(|j| j.one.is_some()).map(|j| j.mbid));
+        Ok(all)
     }
 
     /// Every request in a state (or in any), newest first.
@@ -1453,7 +1572,10 @@ impl MusicRequests {
                 Ok(Err(e)) => return Err(e),
             };
             match req {
-                None => self.l_edit(&w, |s| Self::l_to_stop(s, key))?,
+                None => {
+                    self.l_edit(&w, |s| Self::l_to_stop(s, key))?;
+                    self.let_go_of(key);
+                }
                 // Some of an artist is here, the rest is still on its way.
                 Some(r)
                     // One that failed is still watched there: taking it away ends that too. One
@@ -1553,6 +1675,7 @@ impl MusicRequests {
             why: None,
             turned: 0,
             look: None,
+            one: None,
         });
         self.l_edit(w, |s| {
             // Asked for again and answered meanwhile: then it belongs to that one.
@@ -1632,7 +1755,7 @@ impl MusicRequests {
                 let stop = AlbumStop {
                     id: job.album,
                     mbid: job.mbid.clone(),
-                    downloads: job.grabs.clone().unwrap_or_default(),
+                    downloads: job.downloads(),
                     artists: self
                         .l_state()?
                         .jobs
@@ -1685,6 +1808,7 @@ impl MusicRequests {
             Self::l_to_stop(s, &key);
             had
         });
+        self.let_go_of(&key);
         if !matches!(had, Ok(true)) {
             return;
         }

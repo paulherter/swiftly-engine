@@ -37,3 +37,25 @@ export function infoChoices(type: 'language' | 'region', saved: string | undefin
   const codes = saved && !offered.includes(saved) ? [...offered, saved] : offered;
   return [['', t('Automatisch')], ...codes.map((c): [string, string] => [c, known(type, c)])];
 }
+
+type Files = { nfoRead: boolean; nfoWrite: boolean };
+/** The files with infos beside the films as one choice. "Nur schreiben" is offered only where it was set before. */
+export type Nfo = 'read' | 'both' | 'write' | 'off';
+export const nfoOf = (o: Files): Nfo => (o.nfoRead ? (o.nfoWrite ? 'both' : 'read') : o.nfoWrite ? 'write' : 'off');
+export const nfoPatch = (v: Nfo): Files => ({ nfoRead: v === 'read' || v === 'both', nfoWrite: v === 'write' || v === 'both' });
+export const nfoChoices = (o: Files): [Nfo, string][] => [['read', t('Lesen')], ['both', t('Lesen und schreiben')], ...(nfoOf(o) === 'write' ? [['write', t('Nur schreiben')] as [Nfo, string]] : []), ['off', t('Aus')]];
+
+/** What is made ahead for playing. */
+export const PREPARED = ['trickplay', 'chapterImages', 'introDetection'] as const;
+export type Prepared = (typeof PREPARED)[number];
+const AHEAD: Record<Prepared, () => string> = { trickplay: () => t('Vorschau beim Spulen'), chapterImages: () => t('Kapitelbilder'), introDetection: () => t('Intro und Abspann') };
+export const preparedList = (): [Prepared, string][] => PREPARED.map((k) => [k, AHEAD[k]()]);
+export function preparedWord(o: Record<Prepared, boolean>): string {
+  const on = PREPARED.filter((k) => o[k]);
+  return on.length === PREPARED.length ? t('Alles') : on.length === 0 ? t('Nichts') : on.length === 1 ? AHEAD[on[0]!]() : t('{n} von {total}', { n: on.length, total: PREPARED.length });
+}
+/** Only what was flipped. */
+export const preparedPatch = (o: Record<Prepared, boolean>, now: Prepared[]): Partial<Record<Prepared, boolean>> => Object.fromEntries(PREPARED.filter((k) => o[k] !== now.includes(k)).map((k) => [k, now.includes(k)]));
+
+/** The set values behind "Genauer einstellen"; null = automatic. */
+export const libraryDetails = (o: { watch: boolean; country?: string }): (string | false | null)[] => [o.watch ? null : false, o.country || null];

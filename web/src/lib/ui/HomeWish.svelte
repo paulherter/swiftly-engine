@@ -8,15 +8,14 @@
   import Cell from '../parts/Cell.svelte';
   import Sign from '../parts/Sign.svelte';
   import { toast } from '../parts/toast';
-  import { titleKey } from '../request-cards';
   import { homeWish } from '../state/home-wish.svelte';
   import { play } from '../title-menu';
-  import OutTile from './OutTile.svelte';
+  import AskedCard from './AskedCard.svelte';
   import { poster } from './poster';
   import Rail from './Rail.svelte';
 
   // What requests add to the start page, as in the Player (SeerrHomeBlock.swift): "… ist da" with the line of a manager,
-  // and the row "Meine Anfragen". With nothing to say nothing is drawn.
+  // and the row of what is under way: one's own requests, for who manages them everybody's. With nothing to say nothing is drawn.
   let { part }: { part: 'arrived' | 'mine' } = $props();
 
   const cards = $derived(homeWish.arrivals);
@@ -83,7 +82,7 @@
     {/if}
   </section>
 {:else if part === 'mine' && homeWish.rail.length}
-  <Rail title={t('Meine Anfragen')}>{#each homeWish.rail as r (titleKey(r))}<OutTile title={r} request={r} />{/each}</Rail>
+  <Rail title={homeWish.others ? t('Anfragen') : t('Meine Anfragen')} shape="land">{#each homeWish.rail as card (card.key)}<AskedCard {card} names={homeWish.others} />{/each}</Rail>
 {/if}
 
 <style>

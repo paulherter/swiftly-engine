@@ -12,7 +12,7 @@ Related, not repeated here:
 - Item detail fields, streams, "recently added": [API-V1-DETAIL.md](API-V1-DETAIL.md).
 - Feature notes per area (notices, issues, music plan details):
   `crates/engine-api-swiftly/API.md`.
-- Remote control: [API.md](API.md).
+- Remote control and SyncPlay: [API.md](API.md).
 - Machine-readable: `GET /swiftly/v1/openapi.json` (anonymous, when the binary has the `openapi` feature; the
   shipped `engine-server` does). Frozen copy: `tests/openapi/swiftly-v1.json`.
 
@@ -58,7 +58,7 @@ list, no texts). Use it for the "server reachable" check only.
 {"name":"Swiftly","serverId":"6f2a…","version":"0.9.1","product":"swiftly-engine","apiVersion":"1.0",
  "features":["play-plan","play-plan-segments","play-plan-trickplay","play-plan-chapters","ladder","transcode-levels","bandwidth-test",
   "quick-connect","invites","notifications","requests","playlists","import","events-socket","sync","livetv",
-  "remote-control","unknown-enum-fallback","music-import","music-api","music-pages","openapi"],
+  "remote-control","syncplay","unknown-enum-fallback","music-import","music-api","music-pages","openapi"],
  "setupRequired":false,"setupPending":false,"requestsEnabled":true,"requestsSource":"builtin",
  "startedAt":1764950000000,"status":"ok","problems":[]}
 ```
@@ -70,7 +70,7 @@ list, no texts). Use it for the "server reachable" check only.
   `quick_connect_enabled`), `requests` (the same moment `requestsEnabled` is false) and `music-requests` (there while an
   administrator has a Lidarr connected and on, and requests are not switched off).
   `music-pages` is always there (the music half of the web interface; an older engine names it only with its hidden features).
-  `scrobbling` and other extras are named only when the administrator brings them back. An app that sees no `quick-connect` shows no QR.
+  `scrobbling` is always there since Beta 7; other extras are named only when the administrator brings them back. An app that sees no `quick-connect` shows no QR.
 - `requestsSource`: who answers requests: `"builtin"` (Swiftly Wish; the shapes of section 13), `"seerr"` (a
   proxied Seerr; its own shapes) or `"off"` (whenever `requestsEnabled` is false). Show the Wish page only for
   `"builtin"`.
@@ -336,7 +336,8 @@ Neighbours of the list:
 (`discover.rows[].title` or `titleKey`). The rows are `DiscoverRow {id, title?, titleKey?, kind, media?,
 items?:[DiscoverItem]}`; a player that has no "Swiftly Wish" page skips them. `?discover=false` leaves them out, so the
 answer never waits for TMDB. `series` is `{"<episode id>": {id, title, rev, images}}`: the series of every episode in
-`continueWatching` and `nextUp` (absent when there is none, and from servers before Beta 4).
+`continueWatching` and `nextUp` (absent when there is none, and from servers before Beta 4). `because` is
+`{id, title, items:[Item]}`, the row "Because you watched {title}" (since Beta 7; absent when too little is like it).
 
 ### `GET /search?q=&kinds=&limit=` (Bearer)
 
@@ -411,6 +412,7 @@ One socket per client, upgrade on `/swiftly/v1/events`. No `Origin` header is ne
      which are theirs. `id` goes into `/sessions/{id}/…`, `current` is the asking device, `controllable` says it is
      connected and takes commands, `takesPlay` that a film sent to it starts (a browser says no).
    - `{"type":"request_removed","id":"…"}` (topic `requests`): that request, for a film, a show or music, was taken back or deleted; take it off your lists.
+   - `{"type":"delete_request","id":"…","state":"…"}` (topic `requests`): somebody asked for a title to be deleted, or that was decided or taken back; read it with `GET /requests/deletions` (docs/API.md).
    - `{"type":"request","request":{…}}` (topic `requests`): a request was created or changed; `request` is the
      same object as `GET /requests/{id}` (`requests.rs` `request_json_for`). It goes to the owner and to everybody who
      may read that request (managers and the default REQUEST_VIEW right), built per socket, so a person never
@@ -449,7 +451,9 @@ Registers the device profile once per app start and returns an id to reuse (prof
 ```
 
 → `{"capabilitiesId":"…"}`. `mse`, `swVideo`, `wasmAudio`, `maxSwHeight` are browser fields (default
-false/null); a native player leaves them out. Names follow ffmpeg (`h264`, `hevc`, `av1`, `aac`, `eac3`,
+false/null); a native player leaves them out. All of these may be left out too: `eightBitCodecs` (codecs of `videoCodecs` that play only in 8 bit),
+`mkvAudioCodecs`, `streamAudioCodecs`, `streamVideoCodecs` (what plays inside Matroska or in the pieces of a stream, where that is less than
+the general lists), `displayWidth` and `displayHeight` (the screen in real pixels: a picture that is converted anyway is made no larger). Names follow ffmpeg (`h264`, `hevc`, `av1`, `aac`, `eac3`,
 `truehd`, `subrip`, `ass`, `pgssub`, …; **open**: the exact accepted spellings are those the core's probe
 writes; the web's `player/caps.ts` is the reference list).
 
@@ -460,6 +464,8 @@ writes; the web's `player/caps.ts` is the reference list).
  "startMs":0,"audioIndex":null,"subtitleIndex":null,"burnSubtitle":false,"maxBitrateKbps":25000}
 ```
 
+- `failed` (optional): the methods of this title that did not start on this device, e.g. `["direct_play"]`. The answer is the next way that
+  works, with the reason `playback_failed`.
 - Send `capabilities` inline **or** `capabilitiesId` (400 without either). `fileId` picks a version
   (`Item.files[]`), default the first. `playSessionId` reuses a session (for a new plan with another audio or
   subtitle track; 400 when it belongs to another item). `audioIndex`/`subtitleIndex` are the `index` values of
@@ -496,7 +502,7 @@ Answer:
 - `method`: `direct_play | direct_stream | remux_audio | transcode | needs_player | unknown`. `reasons[]`:
   `container_unsupported, video_codec_unsupported, audio_codec_unsupported, resolution_too_high,
   bitrate_too_high, hdr_unsupported, no_transcoder, transcoding_off, transcoding_not_allowed, audio_track_selected,
-  subtitle_extraction, subtitle_burn_in, not_probed, bitrate_unknown, dolby_vision_unconvertible, unknown`.
+  subtitle_extraction, subtitle_burn_in, not_probed, bitrate_unknown, dolby_vision_unconvertible, unknown, playback_failed`.
   With a limit (`maxBitrateKbps`) an answer that is not converted although the file is too heavy, or its weight is
   unknown (`bitrate_unknown`), always names why: `transcoding_off`, `transcoding_not_allowed`, `no_transcoder` or
   `dolby_vision_unconvertible`.
@@ -519,6 +525,16 @@ Answer:
   playlist changes nothing; the first part of another quality moves the conversion there. Fetch the parts of one
   quality at a time: two at once make the server start over again and again. Going back to the file as it is needs a
   new plan without `maxBitrateKbps`.
+- **All qualities of a film in one list** (feature `play-plan-levels`): send `levels: true`, and `automatic: true` when the person chose no
+  quality (then `maxBitrateKbps` is what the line carries and no limit). The answer has `levels[]` (`{id, kind, name, width?, height?,
+  bitrateKbps, hdr?, fileId?}`, best first) and `levelsUrl`, a signed HLS master with the same levels. `kind`: `original` = the file of the
+  plan, `file` = another file of the same film, `prepared` = a copy the server made before, `live` = converted while it plays. `live` is last
+  and only below the smallest file, when the server and the person may convert. Files in another language, edition or cut are never in it.
+  With `followLine: true` play `levelsUrl`; without it play `url`. HDR and SDR are never in one list. All levels begin at the same zero, so
+  place, sound and subtitles stay; their cuts lie at different places, which an HLS player handles. Fetch the parts of one level at a time.
+  For a fixed quality hold the player on that level, or play its own address out of the master.
+- **The line:** `lineKbps` in the plan is what this person's line carried from this network the last time. Measure from the parts of the
+  film and send it as `lineKbps` with `progress`; it is kept for the next start.
 - **Choosing another quality with a new plan:** a new play session for the same film from the same device takes the
   place of the one before, even when that was not stopped. Another device of the same person keeps its own.
 - `message`: a German sentence to show when transcoding is off, this account may not convert or no ffmpeg exists
@@ -561,7 +577,7 @@ Signed urls may be opened from any origin (CORS `*`): a cast receiver or AVPlaye
 - `DELETE /playback/{session}/encoding` → always `204`: ends a running HLS encode before planning again with
   another track.
 - `GET /playback/bandwidth?size=400000` (Bearer) → `size` bytes to time a download; the web keeps the result
-  2 min and sends it as `maxBitrateKbps`. `GET /playback/bandwidth/last` → `{kbps}` (the last measured).
+  2 min and sends it as `maxBitrateKbps`. `GET /playback/bandwidth/last` → `{kbps, here?}` (the last measured; `here: true` = on the network that asks).
 - `POST /playback/prepare` `{itemId, fileId?}` → `{playSessionId, fileId}` exists, but the plan does the same
   implicitly; a client does not need it.
 
@@ -595,6 +611,10 @@ Lists page with `cursor` (`o<offset>`) and `limit` (1..200, default 50) and answ
 | `GET /music/search?q&limit` | `{artists:[ArtistCard], albums:[AlbumCard], tracks:[TrackRow], playlists:[PlaylistCard]}`, `limit` 1..50; `playlists` = the person's own audio playlists whose name contains `q`. Accents do not matter (`gerausch` finds "Geräusch", not `ae` for `ä`); guests stand in `artists` after the album artists (`albumCount` and `trackCount` are 0 there, the page has them) and their songs in `tracks` |
 | `GET /music/playlists` | `{playlists:[PlaylistCard]}`, the person's audio playlists |
 | `GET /music/playlists/{id}` | `{playlist:PlaylistCard, tracks:[TrackRow], entryIds:[id]}`; `tracks[i]` is the place `entryIds[i]` names, the id `POST /playlists/{id}/items/remove` and `.../items/{entry}/move` take. Long ones in parts: `?limit=500`, then `?limit=500&after={nextAfter}` until `nextAfter` is missing (without `limit` all of it). `playlist` always counts the whole list; play and shuffle take all songs, not only the ones shown. A video or a foreign playlist, or an `after` that is gone = `404` |
+| `POST /playlists/import/preview` (feature `playlist-import`) | `{fileName, text, list?}`: the text of a song list of another service (at most 12 MB, 20,000 songs); changes nothing. `{lists:[{name,count}], list, name, total, found, missing, uncertain:[{index, title, artist, album?, durationMs?, isNew, likely, options:[{id,title,artist,album,durationMs?}]}], before?:{playlistId,name,found,missing}}`. `before` = the file was imported already; its numbers are what is new. Refused: `file_too_big`, `too_many_songs`, `no_song_list`. One file per person at a time (this and the import): `429` with `Retry-After` while another one is being read |
+| `POST /playlists/import` | the same body with `name`, `picks` (`index` of an uncertain song → id of an option, `missing` or `out`; without a word it is missing) and `into?` (the playlist of `before`: only what is new is added). 201 `{playlistId, found, missing}`. Refused with `playlist_imports_full` when the imports of the person together would hold more than 50,000 songs, 32 MB of text or 500 playlists |
+| `GET /playlists/{id}/missing` | `{songs:[{id, title, artist, album?, durationMs?, state, before}], mayRequest, group?}`: the songs of an imported playlist that are not there. `before` = so many songs of the playlist stand before it. `state`: `missing`, `waiting`, `coming`, `notFound`, `failed`. Every other list of the playlist has real songs only. `POST …/missing/remove` `{ids}` takes some out, `POST …/missing/request` asks for all of them and answers the group |
+| `GET /music/request-groups` | `{groups:[{id, name, playlistId?, userId, userName?, state, held?, total, here, coming, waiting, undecided, failed, notFound, requestedAt, mayDecide, mayCancel}]}`, `state` `pending`, `running`, `declined`; `held` `limit` or `service` = why it rests. `undecided` = of `waiting`, the songs nobody approved yet: songs added later need their own yes, approved ones go on also while the group is `pending` or `declined`. `GET …/{id}` adds `songs`, `DELETE …/{id}` takes it back, `POST …/{id}/approve` and `…/decline` decide; `approve?requestedAt=` with the value the person saw answers 409 `playlist_request_changed` when songs were added since, then load the group again. Their songs are left out of `GET /music/requests`; `grouped=true` lists them too |
 | `GET\|PUT\|PATCH\|DELETE /music/queue`, `POST /music/queue/append` | the server-side play queue, below |
 | `GET /music/radio?seed=<id>\|genre=<name>&exclude=<ids,>&limit=40&offset=0` | `{tracks:[TrackRow]}`, endless mix; `limit` 1..100, `exclude` = what played lately, `offset` = tracks the autoplay already took (the same-artist lift fades with it); the web uses this route |
 | `GET /Items/{id}/InstantMix?Limit=50&ExcludeItemIds=<ids,>&Offset=<n>` (Jellyfin API) | the route the music apps use for autoplay with similar music (seed = song, album, artist, genre id or playlist; same ranking as `/music/radio`). Extension keys `ExcludeItemIds` (at most 1000) and `Offset`; real Jellyfin ignores them. Refill when fewer than 5 tracks are left: ask `Limit=50` seeded by the last played track, with the last queue ids as `ExcludeItemIds`. 200 with `Items: []` when nothing fits, 404 unknown seed, 400 bad id or `Limit`, 403 without the playback right |
@@ -641,6 +661,7 @@ routes with this `playSessionId`, exactly like video: `POST /playback/{id}/progr
 playing (and once on pause) and `POST /playback/{id}/stop` at the end or on track change (the web's
 `music-player.svelte.ts` does both). Scrobbling (Last.fm/ListenBrainz) counts **listened time** from the
 progress calls (`engine-scrobble/src/tracker.rs`); a client that sends only `/stop` gets a clock-bounded guess.
+Songs heard offline follow with `POST /me/plays` `{plays:[{itemId, at}]}`; sending them again is safe.
 
 ### Queue (one per person, kept on the server)
 
@@ -1042,6 +1063,10 @@ playing never depend on it. Ask again on every start and when the app comes back
 - Search: `GET /music-requests/search?q=&kinds=artist,album,track` -> `{artists: [{mbid, name, …}], albums: [{mbid, title, artist?, primaryType?,
   year?, coverUrl, …}], tracks?: […]}`, from MusicBrainz, no album twice. `tracks` stands there only when `kinds` names `track`, and is **empty where only
   whole albums can come**, which is every server of this beta: leave the section away then.
+  The closest to the typed words comes first, of equally close ones the one in the library. With `parts=true` the answer does not wait for the slower source:
+  `partial: true` and `retryAfterSecs` say that more is coming, ask again then. MusicBrainz knows no lyrics: do not offer a search for them.
+- The songs of an artist (`/music-requests/artists/{mbid}/songs`) take `parts=true` too: the first ones at once, or those of the library while there are none, with
+  `partial` and `retryAfterSecs`. `coverUrl` is the cover of the album a song first came on; `coverFallbackUrl` stands in when that one answers 404.
 - Beside the own music (`/music-requests/charts`, `/suggestions`, `/songs?q=`, `/artists/{mbid}/songs`, `/artists/{mbid}/similar`, fields in API.md): a song with
   `track` plays; one without opens a page or sheet, where the button sends its `ask` as it stands and **names it** ("Request single", "Request album").
   `coming` `{title, state}`: another release with the song was asked for already, say so. `libraryAlbumId` only where the person may open it. An account
@@ -1092,7 +1117,7 @@ drops a notice it already has by its `id`:
 
 ### One notice
 
-`{id, event, titleKey, args, text: {title, sub}, itemId, about, requestId, issueId, createdAt, readAt, alert}`
+`{id, event, titleKey, args, text: {title, sub}, itemId, about, requestId, deleteRequestId, issueId, createdAt, readAt, alert}`
 
 `about` is what the notice is about right now, for old ones too; absent on an older server, `null` for one about no title:
 `{kind, itemId, imageTag, tmdbId, mbid, poster, pictureUrl}` (`imageTag`: the mark for the address of the library's picture), `kind` = `movie`, `series`, `artist`, `album` or `track`. Picture: `itemId` in the
@@ -1124,7 +1149,7 @@ below the cursor. The stream and `GET /me/notices?after=` with the device token 
 without `after` is taken away from the app's list.
 `POST /me/notices/remove` `{ids}` or `{all: true, upto?}` answers `{unread}` and takes notices out of the person's list for good, on every
 device; `upto` is the newest `id` on the screen, so nothing goes that came since.
-`new_album` names `args.albumId`, `itemId` is the artist. `password_needed` (administrators, no setting of its own) names `args.count` and `args.names`: people who moved here and need an invite link.
+`new_album` names `args.albumId`, `itemId` is the artist. `password_needed` (administrators, no setting of its own) names `args.count` and `args.names`: people who moved here and need an invite link. `account_refused` names `args.service` ("Last.fm", "ListenBrainz", "Simkl"): the person's link ended there and has to be made again.
 `plugin_message` (no setting of its own) is a plugin speaking: `args.plugin` is its name, `args.text` what it says; `itemId` may be there.
 
 ### Register (after every sign-in)

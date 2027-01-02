@@ -114,8 +114,128 @@ fn push_tag_rules(b: &mut Built, v: &engine_domain::Visibility) {
     }
 }
 
-/// The age, "unrated" and tag rules of a person, for the row `i`.
-fn push_age_and_tags(b: &mut Built, v: &engine_domain::Visibility) {
+/// A title, season or series whose NFO file or rating was not looked up yet: see
+/// `engine_domain::NFO_UNREAD`.
+fn push_unread(b: &mut Built, v: &engine_domain::Visibility) {
+    if !is_limited(v) {
+        return;
+    }
+    const OF_ITEM: &str = "(i.id, i.parent_id, \
+        (SELECT up.parent_id FROM item up WHERE up.id = i.parent_id))) ";
+    b.push("AND NOT EXISTS (SELECT 1 FROM item_unread h WHERE h.nfo = 1 AND h.item_id IN ");
+    b.push(OF_ITEM);
+    if v.max_age.is_some() {
+        b.push(concat!(
+            "AND (",
+            inherited_rating_sql!(),
+            " IS NOT NULL OR NOT EXISTS (SELECT 1 FROM item_unread h WHERE h.rating = 1 AND h.item_id IN "
+        ));
+        b.push(OF_ITEM);
+        b.push(") ");
+    }
+}
+
+/// The kinds of what stands above `kinds` when that is known for all of them (album and artist above a
+/// song), else nothing.
+fn kinds_above(kinds: &[engine_domain::ItemKind]) -> Vec<engine_domain::ItemKind> {
+    use engine_domain::ItemKind as K;
+    let mut out = Vec::new();
+    for k in kinds {
+        let above: &[K] = match k {
+            K::Track => &[K::Album, K::Artist],
+            K::Album => &[K::Artist],
+            K::Episode => &[K::Season, K::Series],
+            K::Season => &[K::Series],
+            _ => return Vec::new(),
+        };
+        out.extend(above.iter().filter(|a| !kinds.contains(a)));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn push_kinds(b: &mut Built, kinds: &[engine_domain::ItemKind]) {
+    b.placeholders(kinds.len());
+    for k in kinds {
+        b.bind(k.as_str().to_owned());
+    }
+}
+
+/// The age, "unrated" and tag rules of a person, for the row `i`. `above`: see [`kinds_above`]. Few
+/// albums and seasons have a rating of their own or are unread, so those few are read once, and a
+/// song or an episode outside them is decided without a look at what stands above it.
+fn push_age_and_tags(
+    b: &mut Built,
+    v: &engine_domain::Visibility,
+    above: &[engine_domain::ItemKind],
+) {
+    if above.is_empty() {
+        push_rating(b, v);
+        push_tag_rules(b, v);
+        push_unread(b, v);
+        return;
+    }
+    if v.max_age.is_some() || !v.block_unrated.is_empty() {
+        // What stands above with its rating, judged once each: thousands of songs or episodes share it.
+        let rated = |b: &mut Built, rule: &'static str| {
+            b.push(
+                "i.parent_id IN (SELECT r.id FROM (SELECT r.id AS id, COALESCE(NULLIF(r.official_rating, ''), \
+                 (SELECT NULLIF(g.official_rating, '') FROM item g WHERE g.id = r.parent_id)) AS rating \
+                 FROM item r WHERE r.kind IN ",
+            );
+            push_kinds(b, above);
+            b.push(") r WHERE ");
+            b.push(rule);
+            b.push(") ");
+        };
+        b.push("AND CASE WHEN i.official_rating <> '' THEN (1 = 1 ");
+        push_rating(b, v);
+        b.push(") WHEN ");
+        rated(b, "r.rating IS NOT NULL");
+        b.push("THEN (1 = 1 ");
+        if let Some(max) = v.max_age {
+            b.push("AND ");
+            rated(b, "COALESCE(rating_age(r.rating) <= ?, ?)");
+            b.bind(i64::from(max));
+            b.bind(i64::from(v.unrated_by_list));
+        }
+        if !v.block_unrated.is_empty() {
+            b.push("AND (i.kind NOT IN ");
+            push_kinds(b, &v.block_unrated);
+            b.push(" OR ");
+            rated(b, "rating_age(r.rating) IS NOT NULL");
+            b.push(") ");
+        }
+        b.push(") ELSE ");
+        if v.max_age.is_some() && !v.unrated_by_list {
+            b.push("0 END ");
+        } else if v.block_unrated.is_empty() {
+            b.push("1 END ");
+        } else {
+            b.push("i.kind NOT IN ");
+            push_kinds(b, &v.block_unrated);
+            b.push(" END ");
+        }
+    }
+    push_tag_rules(b, v);
+    if is_limited(v) {
+        b.push(
+            "AND CASE WHEN i.id IN (SELECT item_id FROM item_unread) \
+             OR i.parent_id IN (SELECT r.id FROM item r WHERE r.kind IN ",
+        );
+        push_kinds(b, above);
+        b.push(
+            " AND (r.id IN (SELECT item_id FROM item_unread) OR r.parent_id IN (SELECT item_id FROM item_unread))) \
+             THEN (1 = 1 ",
+        );
+        push_unread(b, v);
+        b.push(") ELSE 1 END ");
+    }
+}
+
+/// The age and "unrated" rules alone.
+fn push_rating(b: &mut Built, v: &engine_domain::Visibility) {
     if let Some(max) = v.max_age {
         b.push(concat!(
             "AND COALESCE(rating_age(",
@@ -126,7 +246,6 @@ fn push_age_and_tags(b: &mut Built, v: &engine_domain::Visibility) {
         b.bind(i64::from(v.unrated_by_list));
     }
     push_block_unrated(b, &v.block_unrated);
-    push_tag_rules(b, v);
 }
 
 /// The played mark of `i` itself: one on a series, season, album or artist does not count
@@ -159,7 +278,8 @@ fn push_has_episode(b: &mut Built, v: &engine_domain::Visibility, user: Id, open
              AND i2.missing_since IS NULL)) ",
         );
     }
-    push_age_and_tags(b, v);
+    // Few episodes are looked at: each is judged by itself.
+    push_age_and_tags(b, v, &[]);
     b.push(") ");
 }
 
@@ -185,6 +305,10 @@ fn push_newest_episode_seen(b: &mut Built, v: &engine_domain::Visibility) {
              WHERE e.kind = 'episode' AND e.official_rating <> '' \
              UNION SELECT n.parent_id FROM item_value t JOIN item n ON n.id = t.item_id \
              WHERE t.kind = 'tag' AND n.kind = 'season' \
+             UNION SELECT n.parent_id FROM item_unread t JOIN item n ON n.id = t.item_id \
+             WHERE n.kind = 'season' \
+             UNION SELECT n.parent_id FROM item_unread t JOIN item e ON e.id = t.item_id \
+             JOIN item n ON n.id = e.parent_id WHERE e.kind = 'episode' \
              UNION SELECT n.parent_id FROM item_value t JOIN item e ON e.id = t.item_id \
              JOIN item n ON n.id = e.parent_id WHERE t.kind = 'tag' AND e.kind = 'episode') ",
         );
@@ -193,7 +317,7 @@ fn push_newest_episode_seen(b: &mut Built, v: &engine_domain::Visibility) {
         "THEN (SELECT MAX(i.added_at) FROM (SELECT i.id AS id) s CROSS JOIN item n ON n.parent_id = s.id \
          CROSS JOIN item i ON i.parent_id = n.id WHERE i.kind = 'episode' AND i.missing_since IS NULL ",
     );
-    push_age_and_tags(b, v);
+    push_age_and_tags(b, v, &[ItemKind::Season, ItemKind::Series]);
     b.push(") ELSE i.newest_episode_at END");
 }
 
@@ -207,7 +331,8 @@ fn push_touched_episode(b: &mut Built, v: &engine_domain::Visibility, user: Id) 
          AND n.parent_id IS NOT NULL AND +i.kind = 'episode' AND i.missing_since IS NULL ",
     );
     b.bind(idb(&user).to_vec());
-    push_age_and_tags(b, v);
+    // Few episodes are looked at: each is judged by itself.
+    push_age_and_tags(b, v, &[]);
     b.push(") ");
 }
 
@@ -253,7 +378,8 @@ pub fn titles_like_at_most(
         let mut b = Built::new();
         b.push(TITLE_COLUMNS);
         b.push(
-            "NULLIF(item_fts.artist, '') \
+            // Only a song has guests, and the text of a title is long.
+            "CASE WHEN i.kind = 'track' THEN NULLIF(item_fts.artist, '') END \
              FROM item_fts CROSS JOIN item i ON i.rowid = item_fts.rowid ",
         );
         b.push(TITLE_ABOVE);
@@ -380,8 +506,26 @@ fn resolve_ids(conn: &Connection, ids: &[Id]) -> Result<Vec<Id>> {
     Ok(out)
 }
 
+/// Opens "a file of the title has a track that ...", up to what is asked of the track `ms`.
+fn push_track(b: &mut Built, by_episodes: bool) {
+    b.push(
+        "AND EXISTS (SELECT 1 FROM file sf JOIN media_stream ms ON ms.file_id = sf.id \
+         WHERE sf.item_id IN (SELECT i.id ",
+    );
+    // A series asked for by its kind has no file of its own: one episode is enough. One list of ids, not an OR:
+    // that read all episodes again for every file.
+    if by_episodes {
+        b.push(
+            "UNION ALL SELECT re.id FROM item re WHERE i.kind = 'series' AND re.kind = 'episode' AND \
+             (re.parent_id = i.id OR re.parent_id IN (SELECT rs.id FROM item rs WHERE rs.parent_id = i.id)) ",
+        );
+    }
+    b.push(") AND sf.missing_since IS NULL ");
+}
+
 /// The finer filters of `/Items` ([`engine_domain::ItemFilter`]).
-fn push_filter(b: &mut Built, f: &engine_domain::ItemFilter) {
+/// `by_episodes`: the list asks for series, so a series goes by the files of its episodes.
+fn push_filter(b: &mut Built, f: &engine_domain::ItemFilter, by_episodes: bool) {
     if !f.exclude_kinds.is_empty() {
         b.push("AND i.kind NOT IN ");
         b.placeholders(f.exclude_kinds.len());
@@ -503,15 +647,24 @@ fn push_filter(b: &mut Built, f: &engine_domain::ItemFilter) {
              WHERE sf.item_id = i.id AND sf.missing_since IS NULL AND ms.kind = 'subtitle') ",
         );
     }
+    if !f.audio.is_empty() {
+        push_track(b, by_episodes);
+        b.push("AND ms.kind = 'audio' AND LOWER(ms.language) IN (");
+        for (i, code) in f.audio.iter().enumerate() {
+            b.push(if i == 0 { "?" } else { ", ?" });
+            b.bind(code.clone());
+        }
+        b.push(")) ");
+    }
     if !f.resolutions.is_empty() {
-        b.push(
-            "AND EXISTS (SELECT 1 FROM file sf JOIN media_stream ms ON ms.file_id = sf.id \
-             WHERE sf.item_id = i.id AND sf.missing_since IS NULL AND ms.kind = 'video' AND (0",
-        );
+        push_track(b, by_episodes);
+        b.push("AND ms.kind = 'video' AND (0");
         for r in &f.resolutions {
             // The limits of `Resolution::of`.
             b.push(match r {
-                engine_domain::Resolution::Sd => " OR (ms.width < 1200 AND ms.height < 2100)",
+                engine_domain::Resolution::Sd => {
+                    " OR (ms.width > 0 AND ms.width < 1200 AND ms.height < 2100)"
+                }
                 engine_domain::Resolution::Hd => {
                     " OR (ms.width >= 1200 AND ms.width < 3800 AND ms.height < 2100)"
                 }
@@ -585,7 +738,8 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
     if q.start > MAX_START {
         return Err(EngineError::invalid("start", "too far into the list"));
     }
-    let join_user = q.user.is_some();
+    // A plain count says the same without the person's data.
+    let join_user = q.user.is_some() && (needs_user || !count_only || !roots.is_empty());
     let mut b = Built::new();
     if !roots.is_empty() {
         // `at` finds the row again without the index of the ids, and `CROSS JOIN` keeps the order (roots, then what
@@ -679,7 +833,14 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
     b.push(
         "AND (i.kind <> 'artist' OR EXISTS (SELECT 1 FROM item ch WHERE ch.parent_id = i.id AND ch.kind <> 'extra')) ",
     );
-    push_age_and_tags(&mut b, &q.visibility);
+    // For a few known titles the plain rule is quicker than looking up what carries a rating.
+    let many = roots.is_empty() || roots.len() >= 16;
+    let above = if ids.is_empty() && many && q.parent.is_none() {
+        kinds_above(&q.kinds)
+    } else {
+        Vec::new()
+    };
+    push_age_and_tags(&mut b, &q.visibility, &above);
     if q.kinds.is_empty() {
         // Extras (trailers, featurettes) belong to their movie or series: only a query that names
         // the kind sees them.
@@ -695,7 +856,11 @@ fn build(q: &ItemQuery, ids: &[Id], count_only: bool, roots: &[Id]) -> Result<Bu
             b.bind(k.as_str().to_owned());
         }
     }
-    push_filter(&mut b, &q.filter);
+    push_filter(
+        &mut b,
+        &q.filter,
+        q.kinds.contains(&engine_domain::ItemKind::Series),
+    );
     if !q.ids.is_empty() {
         b.push("AND i.id IN ");
         if ids.len() > MAX_LIST {
@@ -971,11 +1136,24 @@ fn push_page(b: &mut Built, q: &ItemQuery, join_user: bool) {
             }
             SortField::PlayCount if join_user => "u.play_count",
             SortField::DatePlayed if join_user => "u.last_played_at",
+            SortField::DateSeen if join_user => {
+                b.push(
+                    "CASE i.kind WHEN 'series' THEN (SELECT MAX(du.last_played_at) FROM item de \
+                     JOIN user_item_data du ON du.content_key = de.content_key AND du.user_id = ? \
+                     WHERE de.kind = 'episode' AND (de.parent_id = i.id OR de.parent_id IN \
+                     (SELECT ds.id FROM item ds WHERE ds.parent_id = i.id))) ELSE u.last_played_at END",
+                );
+                if let Some(u) = q.user {
+                    b.bind(idb(&u).to_vec());
+                }
+                ""
+            }
             SortField::DateFavorited if join_user => "u.favorited_at",
             SortField::Played if join_user => own_played!(),
             SortField::Favorite if join_user => "COALESCE(u.is_favorite, 0)",
             SortField::PlayCount
             | SortField::DatePlayed
+            | SortField::DateSeen
             | SortField::DateFavorited
             | SortField::Played
             | SortField::Favorite => "NULL",
@@ -1007,18 +1185,80 @@ fn push_page(b: &mut Built, q: &ItemQuery, join_user: bool) {
         b.push(column);
         let may_lack = matches!(
             field,
-            SortField::Year | SortField::CommunityRating | SortField::CriticRating
+            SortField::Year
+                | SortField::CommunityRating
+                | SortField::CriticRating
+                | SortField::DateSeen
         );
         b.push(match order {
-            // Without a year or a score a title comes last in both directions.
+            // Without a year, a score or a day it was watched a title comes last in both directions.
             SortOrder::Ascending if may_lack => " ASC NULLS LAST, ",
             SortOrder::Ascending => " ASC, ",
             SortOrder::Descending => " DESC, ",
         });
     }
     b.push("i.id ASC LIMIT ? OFFSET ?");
-    b.bind(i64::from(q.limit.min(ItemQuery::MAX_LIMIT)));
+    b.bind(i64::from(q.limit.min(q.most())));
     b.bind(i64::from(q.start));
+}
+
+/// What a person has seen, begun or liked is a few rows of their own: the search starts there, not at
+/// every title of the library.
+fn from_own(q: &ItemQuery, b: &mut Built) {
+    const ALL: &str = "FROM item i LEFT JOIN user_item_data u ON u.user_id = ? AND u.content_key = i.content_key \
+         WHERE 1 = 1 ";
+    const OWN: &str = "FROM user_item_data u CROSS JOIN item i ON i.content_key = u.content_key WHERE u.user_id = ? ";
+    // A series is seen through its episodes, and a few known titles are found faster by their ids.
+    let wide = q.ids.is_empty()
+        && q.parent.is_none()
+        && q.filter.among.is_none()
+        && q.filter.below.is_empty()
+        && !q.kinds.contains(&engine_domain::ItemKind::Series);
+    let own = [
+        q.is_played,
+        q.is_favorite,
+        q.is_resumable,
+        q.filter.is_liked,
+    ]
+    .contains(&Some(true));
+    if wide && own && b.sql.starts_with("SELECT") {
+        b.sql = b.sql.replacen(ALL, OWN, 1);
+    }
+}
+
+/// A list by name of titles that all lie in one library is a list of that library: there an index has
+/// them in this order, and the page is read without sorting everything.
+fn only_shelf(conn: &Connection, q: &ItemQuery) -> Result<Option<ItemQuery>> {
+    use engine_domain::ItemKind;
+    let by_name = matches!(q.effective_sort().first(), Some((SortField::SortName, _)));
+    let [kind] = q.kinds[..] else {
+        return Ok(None);
+    };
+    // A library of photos asked for by itself shows its top level only.
+    let photos = matches!(
+        kind,
+        ItemKind::Photo | ItemKind::PhotoAlbum | ItemKind::Folder
+    );
+    if !by_name || photos || q.library.is_some() || q.parent.is_some() || !q.ids.is_empty() {
+        return Ok(None);
+    }
+    let holders: Vec<Id> = conn
+        .prepare_cached(
+            "SELECT l.id FROM library l WHERE EXISTS \
+             (SELECT 1 FROM item i WHERE i.library_id = l.id AND i.kind = ?1)",
+        )
+        .db()?
+        .query_map([kind.as_str()], |r| get_id(r, 0))
+        .db()?
+        .collect::<std::result::Result<_, _>>()
+        .db()?;
+    Ok(match holders[..] {
+        [one] => Some(ItemQuery {
+            library: Some(one),
+            ..q.clone()
+        }),
+        _ => None,
+    })
 }
 
 /// The ids of one page and the total number of matches.
@@ -1033,18 +1273,31 @@ pub fn run(conn: &Connection, q: &ItemQuery) -> Result<(Vec<Id>, u64)> {
     if !q.ids.is_empty() && ids.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let page = build_listing(q, &ids, false)?;
-    let mut stmt = conn.prepare_cached(&page.sql).db()?;
-    let found: Vec<Id> = stmt
-        .query_map(params_from_iter(page.params.iter()), |r| get_id(r, 0))
-        .db()?
-        .collect::<std::result::Result<_, _>>()
-        .db()?;
+    let shelf = only_shelf(conn, q)?;
+    let q = shelf.as_ref().unwrap_or(q);
+    let mut found: Vec<Id> = Vec::new();
+    if q.limit > 0 {
+        let mut page = build_listing(q, &ids, false)?;
+        from_own(q, &mut page);
+        let mut stmt = conn.prepare_cached(&page.sql).db()?;
+        found = stmt
+            .query_map(params_from_iter(page.params.iter()), |r| get_id(r, 0))
+            .db()?
+            .collect::<std::result::Result<_, _>>()
+            .db()?;
+    }
     if q.skip_total {
         let n = found.len() as u64;
         return Ok((found, n));
     }
-    let count = build_listing(q, &ids, true)?;
+    // The list ends on this page: nothing is left to count.
+    let most = q.limit.min(q.most());
+    let n = u32::try_from(found.len()).unwrap_or(u32::MAX);
+    if n < most && (n > 0 || q.start == 0) {
+        return Ok((found, u64::from(q.start) + u64::from(n)));
+    }
+    let mut count = build_listing(q, &ids, true)?;
+    from_own(q, &mut count);
     let total: i64 = conn
         .prepare_cached(&count.sql)
         .db()?
@@ -1132,8 +1385,9 @@ pub fn track_genres(conn: &Connection, q: &ItemQuery) -> Result<Vec<(String, u64
     if !built.sql.contains(COUNT) {
         return Err(EngineError::Db("genre query".into()));
     }
+    // A song has each of its genres once: counted by album first, nothing has to be told apart.
     let sql = format!(
-        "SELECT g, COUNT(DISTINCT t), COUNT(DISTINCT a) FROM ({}) GROUP BY g",
+        "SELECT g, SUM(n), COUNT(a) FROM (SELECT g, a, COUNT(*) AS n FROM ({}) GROUP BY g, a) GROUP BY g",
         built.sql.replacen(COUNT, GENRES, 1)
     );
     let mut stmt = conn.prepare_cached(&sql).db()?;
@@ -1292,7 +1546,7 @@ pub fn similar(
         }
     }
     push_hidden_libraries(&mut b, &visibility.hidden_libraries);
-    push_age_and_tags(&mut b, visibility);
+    push_age_and_tags(&mut b, visibility, &[]);
     b.push(") GROUP BY content_key ORDER BY s DESC, id ASC LIMIT ?");
     b.bind(i64::from(limit.min(ItemQuery::MAX_LIMIT)));
     let mut stmt = conn.prepare_cached(&b.sql).db()?;

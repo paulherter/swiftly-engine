@@ -132,10 +132,11 @@ impl BackupHost for Backups {
         let guard = self.tasks.begin("backup").ok_or(BackupError::Busy)?;
         self.maintenance.manual_backup(guard);
         // The run that just ended recorded its own result; the file tells whether it worked.
-        self.tasks
-            .last_run("backup")
-            .filter(|r| r.ok)
-            .ok_or_else(|| BackupError::Failed("backup failed".into()))?;
+        let run = self.tasks.last_run("backup");
+        if let Some(r) = run.filter(|r| !r.ok) {
+            let why = r.error.unwrap_or_else(|| "backup failed".into());
+            return Err(BackupError::Failed(why));
+        }
         dbsafe::list_backups(&self.cfg)
             .into_iter()
             .find(|b| b.reason == "manual")

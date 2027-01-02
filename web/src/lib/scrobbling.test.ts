@@ -16,6 +16,7 @@ describe('scrobbling state', () => {
   it('hides Last.fm without a key, never ListenBrainz', () => {
     const all = [link({ available: false }), link({ service: 'lastfm', available: false })];
     expect(visibleLinks(all).map((l) => l.service)).toEqual(['listenbrainz']);
+    expect(visibleLinks(all, true).map((l) => l.service)).toEqual(['listenbrainz', 'lastfm']);
     expect(visibleLinks([link({ service: 'lastfm' })]).map((l) => l.service)).toEqual(['lastfm']);
   });
   it('cleans a pasted token', () => {

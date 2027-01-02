@@ -11,7 +11,6 @@ export const tasksEn: Record<string, string> = {
   '{n} Sek.': '{n} s',
   'als Nächstes': 'next',
   'Noch nie gelaufen': 'Never ran',
-  'Jetzt starten': 'Start now',
   'Keine Aufgaben': 'No tasks',
   // Task names and descriptions (crates/engine-server/src/taskdefs.rs)
   'Mediatheken durchsuchen': 'Scan libraries',

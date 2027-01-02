@@ -74,6 +74,9 @@ export async function renew<T>(src: Source<T>, id: string): Promise<void> {
 /** The page has moved on: what is kept of it must not come back. */
 export const drop = <T>(src: Source<T>, id: string): void => void kept.delete(`${src.name}:${id}`);
 
+/** The page changed what it shows: on the way back it still does. */
+export const hold = <T>(src: Source<T>, id: string, data: T): void => keep(`${src.name}:${id}`, { kind: 'ready', data });
+
 /** What was fetched ahead for a page that keeps its own state. */
 export const taken = <T>(src: Source<T>, id: string): Load<T> | undefined => {
   const k = kept.get(`${src.name}:${id}`) as { state: Load<T>; at: number } | undefined;

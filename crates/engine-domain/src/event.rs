@@ -54,6 +54,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<Id>,
     },
+    /// Somebody asked for a title to be deleted, took it back, or it was decided.
+    DeleteAskChanged {
+        ask: Id,
+    },
     /// One activity line. `kind` is the line's Jellyfin-style type name (`VideoPlayback`,
     /// `AuthenticationFailed`, `HealthProblem`, …); the notification worker reads it. Sockets
     /// never forward this event.

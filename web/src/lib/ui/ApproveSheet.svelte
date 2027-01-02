@@ -75,8 +75,8 @@
     {#if request.is4k}<p class="s-say">{request.title} · {kindWord(request)}</p>{/if}
     <SeasonRows {list} bind:picked />
     {#if servers.length === 0}<p class="s-say">{t('Radarr und Sonarr antworten gerade nicht. Du kannst trotzdem freigeben, der Server nimmt seine Standardwerte.')}</p>{:else}<PickRow title={t('Server')} value={server} list={servers.map((s): [string, string] => [s.id, s.name])} change={pickServer} />{/if}
-    {#if svc?.profiles.length}<PickRow title={t('Qualitätsprofil')} value={profile} list={[[null, usual.profile], ...svc.profiles.map((p): [number, string] => [p.id, p.name])]} change={(v) => (profile = v)} />{/if}
-    {#if svc?.rootFolders.length}<PickRow title={t('Zielordner')} value={root} list={[[null, usual.root], ...svc.rootFolders.map((r): [string, string] => [r.path, r.path])]} change={(v) => (root = v)} />{/if}
+    {#if svc?.profiles.length}<PickRow title={t('Qualität')} value={profile} list={[[null, usual.profile], ...svc.profiles.map((p): [number, string] => [p.id, p.name])]} change={(v) => (profile = v)} />{/if}
+    {#if svc?.rootFolders.length}<PickRow title={t('Ordner')} value={root} list={[[null, usual.root], ...svc.rootFolders.map((r): [string, string] => [r.path, r.path])]} change={(v) => (root = v)} />{/if}
     {#if svc?.languageProfiles.length}<PickRow title={t('Sprachprofil')} value={language} list={[[null, usual.language], ...svc.languageProfiles.map((p): [number, string] => [p.id, p.name])]} change={(v) => (language = v)} />{/if}
     {#if svc?.tags.length}
       {@const all = svc.tags}

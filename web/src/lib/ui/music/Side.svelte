@@ -11,12 +11,12 @@
   import { sideLibrary as lib } from '../../state/music-library.svelte';
   import Cover from './Cover.svelte';
   import Heart from './Heart.svelte';
-  import { newPlaylist } from './new-playlist';
+  import { addPlaylist } from './new-playlist';
   import Waves from './Waves.svelte';
 
   // The library in the side bar (app: WideSidebar.swift): its order and a new playlist in the heading, three filters, then one list.
   onMount(() => void lib.load());
-  const kinds: [LibKind, string][] = [['playlist', t('Playlists')], ['album', t('Alben')], ['artist', t('Künstler')]];
+  const kinds: [LibKind, string][] = [['playlist', t('Playlists')], ['album', t('Alben')], ['artist', t('Künstler|Viele')]];
   const href = (r: LibRow) => (r.kind === 'playlist' ? resolve('/music/playlist/[id]', { id: r.id }) : r.kind === 'album' ? resolve('/music/album/[id]', { id: r.id }) : resolve('/music/artist/[id]', { id: r.id }));
   const plays = (r: LibRow) => (music.source ? music.source === `${r.kind}:${r.id}` : r.kind === 'album' && music.now?.album?.id === r.id);
   const here = $derived(page.route.id?.startsWith('/music/') ? page.params.id : undefined);
@@ -52,7 +52,7 @@
   <div class="s-libhead">
     <a href={resolve('/music/library')} aria-current={page.route.id === '/music/library' ? 'page' : undefined}>{t('Bibliothek')}</a>
     {#if !lib.bare}<button type="button" aria-label={t('Sortieren')} aria-haspopup="menu" aria-expanded="false" onclick={(e) => sort(e.currentTarget)}><Sign n="sort" s={18} /></button>{/if}
-    <button type="button" aria-label={t('Neue Playlist')} onclick={newPlaylist}><Sign n="plus" s={18} /></button>
+    <button type="button" aria-label={t('Neue Playlist')} aria-haspopup="menu" aria-expanded="false" onclick={(e) => addPlaylist(e.currentTarget)}><Sign n="plus" s={18} /></button>
   </div>
   {#if !lib.bare}
     <div class="s-libchips">{#each kinds as [k, name] (k)}<button type="button" class="s-flat" aria-pressed={lib.filter === k} onclick={(e) => pick(e.currentTarget, k)}>{name}</button>{/each}</div>

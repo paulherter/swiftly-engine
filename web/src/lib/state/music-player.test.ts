@@ -37,6 +37,7 @@ class FakeAudio {
   }
 }
 
+vi.mock('../parts/toast', () => ({ toast: vi.fn() }));
 const calls: string[] = [];
 vi.mock('../api/client', () => ({
   engineUrl: (u: string) => u,
@@ -107,6 +108,56 @@ describe('music player handover', () => {
     music.setEq({ preset: 'off', custom: [0, 0, 0, 0, 0] });
     await flush();
     expect(made.filter((m) => m === 'ctx')).toHaveLength(1);
+  });
+
+  it('a press on play answers at once, and the same press again does not start anything anew', async () => {
+    const { music } = await import('./music-player.svelte');
+    let here: (l: TrackRow[]) => void = () => {};
+    const get = vi.fn(() => new Promise<TrackRow[]>((r) => (here = r)));
+    const first = music.playWhenHere(get, { source: 'artist:x' });
+    expect(music.starting('artist:x')).toBe(true);
+    void music.playWhenHere(get, { source: 'artist:x' });
+    void music.playWhenHere(get, { source: 'artist:x' });
+    expect(get).toHaveBeenCalledTimes(1);
+    here([tr('a1', 'L'), tr('a2', 'L')]);
+    expect(await first).toBe('started');
+    void music.playWhenHere(get, { source: 'artist:x' });
+    await flush();
+    void music.playWhenHere(get, { source: 'artist:x' });
+    await flush();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['a1']);
+    expect(music.starting('artist:x')).toBe(false);
+  });
+
+  it('of two lists on their way the one pressed last plays, whichever comes first', async () => {
+    const { music } = await import('./music-player.svelte');
+    let slow: (l: TrackRow[]) => void = () => {};
+    const one = music.playWhenHere(() => new Promise<TrackRow[]>((r) => (slow = r)), { source: 'album:1' });
+    expect(await music.playWhenHere(async () => [tr('b1', 'M')], { source: 'album:2' })).toBe('started');
+    slow([tr('a1', 'L')]);
+    expect(await one).toBe('left');
+    expect(music.now?.id).toBe('b1');
+    expect(music.starting('album:1')).toBe(false);
+  });
+
+  it('a list with nothing in it says so, and one that fails does not stay busy', async () => {
+    const { music } = await import('./music-player.svelte');
+    expect(await music.playWhenHere(async () => [], { source: 'album:1' })).toBe('nothing');
+    expect(music.starting('album:1')).toBe(false);
+    await expect(music.playWhenHere(async () => Promise.reject(new Error('away')), { source: 'album:1' })).rejects.toThrow('away');
+    expect(music.starting('album:1')).toBe(false);
+  });
+
+  it('a browser that refuses to play says it in words', async () => {
+    const { toast } = await import('../parts/toast');
+    const { music } = await import('./music-player.svelte');
+    const play = vi.spyOn(FakeAudio.prototype, 'play').mockRejectedValue(Object.assign(new Error('no'), { name: 'NotAllowedError' }));
+    music.playTracks([tr('a1', 'L')], 0);
+    await flush();
+    expect(music.status).toBe('paused');
+    expect(toast).toHaveBeenCalledTimes(1);
+    play.mockRestore();
   });
 
   it('an album goes on gapless: the next song loads on the second element and starts at the end of the first', async () => {

@@ -6,7 +6,7 @@ import { reload } from './reload';
 export type Load<T> =
   | { kind: 'loading' }
   | { kind: 'empty' }
-  | { kind: 'error'; message: string; /** The thing is gone for good (404): no retry. */ missing?: boolean; /** `E512`, to look up */ number?: ErrorNumber }
+  | { kind: 'error'; message: string; /** The thing is gone for good (404): no retry. */ missing?: boolean; /** Somebody is busy or away: the same question may work in a moment. */ passing?: boolean; /** `E512`, to look up */ number?: ErrorNumber }
   | { kind: 'offline' }
   | { kind: 'ready'; data: T };
 
@@ -35,6 +35,7 @@ export async function settle<T>(run: () => Promise<T>, isEmpty: (d: T) => boolea
   } catch (e) {
     if (e instanceof ApiError && e.kind === 'offline') return { kind: 'offline' };
     if (e instanceof ApiError && e.code === 'not_found') return { kind: 'error', message: errorText(e), missing: true, number: numberOf(e) };
-    return { kind: 'error', message: errorText(e), number: numberOf(e) };
+    const passing = e instanceof ApiError && (e.status === 429 || e.status >= 500);
+    return { kind: 'error', message: errorText(e), number: numberOf(e), ...(passing && { passing }) };
   }
 }

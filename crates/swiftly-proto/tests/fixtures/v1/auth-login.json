@@ -2,6 +2,7 @@
   "serverId": "abababababababababababababababab",
   "token": "fixture-token",
   "user": {
+    "canDownload": true,
     "id": "00000000000000000000000000001011",
     "isAdmin": false,
     "name": "alice"

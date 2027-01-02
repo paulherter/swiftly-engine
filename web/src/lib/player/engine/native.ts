@@ -10,6 +10,7 @@ import type { SubPosition } from '../sublook';
 import { guardSlowFrags } from './abr-guard';
 import { liveAbr, steadyLevels } from './live-abr';
 import { startKbps } from '../live-ladder';
+import { levelId } from '../levels';
 import type { EngineEvent, PlaybackEngine, QualityLevel, SubtitleSpec } from './types';
 
 /** Safari (and every browser on an iPhone) plays HLS best with its own player. Chrome says it can as well, but its player offers no
@@ -45,6 +46,9 @@ export class NativeEngine implements PlaybackEngine {
   private subGen = 0;
   private gapTimer: ReturnType<typeof setInterval> | undefined;
 
+  /** What the line carries, from the pieces of the film that runs; undefined while that is not known. */
+  lineKbps: number | undefined;
+
   constructor(private video: HTMLVideoElement) {}
 
   get currentTime() {
@@ -64,11 +68,13 @@ export class NativeEngine implements PlaybackEngine {
 
   async load(url: string, startS: number, lineKbps?: number): Promise<void> {
     // A list of qualities the server converts to while the film plays.
-    const converted = url.includes('/transcode/master.m3u8');
+    const listed = url.includes('/levels/master.m3u8');
+    const converted = listed || url.includes('/transcode/master.m3u8');
     const my = ++this.gen;
     clearInterval(this.gapTimer);
     this.stopHls?.();
     this.stopHls = null;
+    this.lineKbps = undefined;
     const v = this.video;
     this.path = isHls(url) ? 'hls' : 'direct';
     if (this.path === 'hls' && !ownHlsPlayer(v)) {
@@ -96,7 +102,9 @@ export class NativeEngine implements PlaybackEngine {
         maxBufferLength: 15,
         maxMaxBufferLength: 30,
         ...(lineKbps && lineKbps > 0 ? { abrEwmaDefaultEstimate: lineKbps * 1000 } : {}),
-        ...(converted ? { abrController: liveAbr(Hls), abrEwmaDefaultEstimate: startKbps(lineKbps) * 1000 } : {})
+        ...(converted ? { abrController: liveAbr(Hls, listed), abrEwmaDefaultEstimate: startKbps(lineKbps) * 1000 } : {}),
+        // Most levels of this list lie there: it starts on the best one the line carries, as the server names it.
+        ...(listed ? { abrEwmaDefaultEstimate: (lineKbps || 5000) * 800 } : {})
       });
       this.hls = h;
       this.converted = converted;
@@ -105,7 +113,7 @@ export class NativeEngine implements PlaybackEngine {
         const b = v.buffered;
         return b.length ? Math.max(0, b.end(b.length - 1) - v.currentTime) : 0;
       };
-      guardSlowFrags(h, Hls, ahead);
+      guardSlowFrags(h, Hls, ahead, listed);
       if (converted) steadyLevels(h, Hls, ahead);
       // Lab runs (G9) attach a probe here to log level switches and stalls; nothing sets it in normal use.
       (globalThis as { __hlsProbe?: (h: unknown, H: unknown) => void }).__hlsProbe?.(h, Hls);
@@ -113,6 +121,7 @@ export class NativeEngine implements PlaybackEngine {
         const levels: QualityLevel[] = h.levels.map((l) => ({
           height: l.height,
           bitrateKbps: Math.round(l.bitrate / 1000),
+          id: l.url.map(levelId).find(Boolean),
           original: l.url.some((u) => u.includes('main.m3u8') && !u.includes('/transcode/'))
         }));
         this.emit({ type: 'quality', levels, current: h.currentLevel, auto: h.autoLevelEnabled });
@@ -124,6 +133,11 @@ export class NativeEngine implements PlaybackEngine {
       h.attachMedia(v);
       h.on(Hls.Events.ERROR, (_e, d) => {
         if (d.fatal) this.emit({ type: 'fatal', message: d.type === Hls.ErrorTypes.NETWORK_ERROR ? 'network' : 'media' });
+      });
+      let pieces = 0;
+      h.on(Hls.Events.FRAG_LOADED, (_e, d) => {
+        // The first ones still carry the guess it started with.
+        if (d.frag.type === 'main' && ++pieces >= 3) this.lineKbps = Math.round(h.bandwidthEstimate / 1000);
       });
       this.stopHls = () => {
         h.destroy();

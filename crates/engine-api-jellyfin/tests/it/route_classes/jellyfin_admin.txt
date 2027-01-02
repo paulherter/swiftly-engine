@@ -2,7 +2,7 @@
 # Compared with Jellyfin 10.11: ELEVATED is its `RequiresElevation` policy (administrators only).
 #   ELEVATED  METHOD path   a person without administrator rights gets 403, an administrator is let in
 #   RIGHT     METHOD path   needs a right ("Live TV management") that the plain test person lacks: 403
-#   STATE     METHOD path   not decided by the role (a user's own content...):
+#   STATE     METHOD path   not decided by the role (a user's own content, a SyncPlay group member...):
 #                           only listed so that the route has a decision; the other tests judge it
 # Every method of every ADMIN route in jellyfin_routes.txt must have a line here.
 ELEVATED POST /items/{id}
@@ -34,6 +34,7 @@ ELEVATED POST /notifications/admin
 ELEVATED GET /system/activitylog/entries
 ELEVATED GET /library/virtualfolders
 ELEVATED POST /library/virtualfolders/libraryoptions
+ELEVATED GET /jellytwiggy/libraryresolutions
 ELEVATED GET /scheduledtasks
 ELEVATED GET /scheduledtasks/{id}
 ELEVATED POST /scheduledtasks/running/{id}
@@ -42,6 +43,15 @@ ELEVATED GET /system/logs
 ELEVATED GET /system/logs/log
 ELEVATED GET /system/info/storage
 ELEVATED POST /system/restart
+STATE POST /syncplay/leave
+STATE POST /syncplay/setnewqueue
+STATE POST /syncplay/removefromplaylist
+STATE POST /syncplay/queue
+STATE POST /syncplay/unpause
+STATE POST /syncplay/pause
+STATE POST /syncplay/stop
+STATE POST /syncplay/seek
+STATE POST /syncplay/setignorewait
 RIGHT POST /collections/{id}/items
 RIGHT DELETE /collections/{id}/items
 RIGHT POST /collections

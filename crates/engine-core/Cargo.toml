@@ -26,6 +26,9 @@ serde_json.workspace = true
 tracing.workspace = true
 tz-rs = "0.7"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "system"] }
+
 [dev-dependencies]
 engine-testkit.workspace = true
 tempfile = "3"

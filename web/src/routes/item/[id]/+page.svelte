@@ -11,14 +11,15 @@
   import { session } from '#lib/state/session.svelte';
   import { resolve } from '$app/paths';
   import { placeFile, placeRunMs, resumeMs } from '#lib/player/logic';
-  import { infoLine, ageText, castRail, heroPicture, ratingText, uniqueById, type CastEntry } from '#lib/detail-rules';
+  import { infoLine, ageText, castRail, heroPicture, ownRating, ratingText, uniqueById, type CastEntry } from '#lib/detail-rules';
   import Rail from '#lib/ui/Rail.svelte';
   import Tile from '#lib/ui/Tile.svelte';
   import ExtraTile from '#lib/ui/ExtraTile.svelte';
   import { versionDetail, versionLabel } from '#lib/extras-rules';
   import StateView from '#lib/ui/StateView.svelte';
   import { posterUrl, v1 } from '#lib/api/client';
-  import type { DiscoverCard, Extra, Item, Person, RequestRow } from '#lib/api/types';
+  import { api } from '#lib/api/core';
+  import type { Deletion, DiscoverCard, Extra, Item, Person, RequestRow, SeasonEpisode } from '#lib/api/types';
   import { forget, loading, recall, remember, keepShown, type Load } from '#lib/state/load';
   import { progress, queryParam } from '#lib/format';
   import { section } from '#lib/state/section.svelte';
@@ -33,9 +34,11 @@
   import State from '#lib/parts/State.svelte';
   import SeriesTabs, { type SeriesTab } from '#lib/title/SeriesTabs.svelte';
   import SeasonAway from '#lib/title/SeasonAway.svelte';
+  import { knownSeason, missingOf, readSeason } from '#lib/title/season-list';
   import Asking from '#lib/title/Asking.svelte';
   import { Elsewhere, type Put } from '#lib/title/elsewhere.svelte';
   import RequestSheet from '#lib/ui/RequestSheet.svelte';
+  import RequestsOff from '#lib/ui/RequestsOff.svelte';
   import { aheadOf, hueOf, isOpen, isOpenRequest, isRead, mayAsk, outWord, requestWords, restComes, saysItself, seasonMark, seasonName as outsideName, seasonPicks, seasonRow, seasonState, stateLabel, TONES } from '#lib/requests';
   import { tonesOf } from '#lib/image-tone';
   import { outsideCast, outsideLine } from '#lib/outside-person';
@@ -46,6 +49,7 @@
   import type { MenuRow } from '#lib/parts/Menu.svelte';
   import { hold } from '#lib/parts/hold';
   import { openMenu } from '#lib/parts/menu';
+  import { saveFile } from '#lib/save-file';
   import { toast } from '#lib/parts/toast';
   import { addToPlaylist } from '#lib/title-menu';
   import { deviceMenu } from '#lib/device-menu';
@@ -54,6 +58,10 @@
   import { news } from '#lib/state/library-news.svelte';
   import DeleteSheet from '#lib/title/DeleteSheet.svelte';
   import { isFor4k, type About } from '#lib/title/delete-rules';
+  import { deletionWord } from '#lib/deletions';
+  import AskDeleteSheet from '#lib/title/AskDeleteSheet.svelte';
+  import DeletionSheet from '#lib/ui/DeletionSheet.svelte';
+  import { events } from '#lib/state/events';
   import { removalOf, type Removal } from '#lib/title/removal.svelte';
   import { marks } from '#lib/state/marks.svelte';
   import { answer, drop, taken } from '#lib/state/visit.svelte';
@@ -194,6 +202,22 @@
     const of = mayDelete;
     if (of) void v1.deleteOffer(of).catch(() => false).then((yes) => (yes ? (deletable = of) : deletable === of && (deletable = '')));
   });
+  // Who may not delete asks an administrator for it, and sees here how that stands.
+  let wish = $state.raw<{ of: string; allowed: boolean; request: Deletion | null } | null>(null);
+  let wishing = $state<'' | 'ask' | 'state'>('');
+  $effect(() => {
+    if (session.user && !session.user.isAdmin) void features.known();
+  });
+  const mayWish = $derived(!!session.user && !session.user.isAdmin && features.deleteRequests && view.kind === 'ready' && !view.data.out && ['movie', 'series'].includes(view.data.item.kind) ? view.data.item.id : '');
+  const loadWish = (of: string) => v1.deletionOf(of).then((r) => of === mayWish && (wish = { of, ...r }), () => of === mayWish && (wish = null));
+  $effect(() => {
+    const of = mayWish;
+    wishing = '';
+    if (!of) return void (wish = null);
+    void loadWish(of);
+    return events.on('delete_request', () => void loadWish(of));
+  });
+  const wished = $derived(wish?.of === mayWish && wish.request?.own && ['open', 'declined'].includes(wish.request.state) ? wish.request : null);
   function remove(item: Item, about?: About) {
     removal = removalOf(item, about);
     removing = true;
@@ -448,6 +472,18 @@
   const openPart = $derived(!!outside.known && seasonPicks(outside.known.d).find((s) => s.number === openNo)?.mark === 'part');
   /** It came while it was open, and the page has not gone over to the season of the library yet. */
   const arriving = $derived(away !== null && (outside.lands(away) || (view.kind === 'ready' && view.data.seasons.some((s) => s.seasonNumber === away))));
+  /** The episodes the open season lacks, between the ones that are here. */
+  let gaps = $state.raw<{ of: string; list: SeasonEpisode[] }>({ of: '', list: [] });
+  const gapsOf = $derived(away === null && outsideNo && ownNo && outside.known && seasonPicks(outside.known.d).some((s) => s.number === ownNo && s.have > 0 && s.mark !== 'have') ? `${outsideNo} ${ownNo}` : '');
+  $effect(() => {
+    const of = gapsOf;
+    if (!of) return;
+    const [tmdbId, season] = of.split(' ').map(Number) as [number, number];
+    gaps = { of, list: knownSeason(tmdbId, season) ?? [] };
+    void readSeason(tmdbId, season).then((list) => list && of === gapsOf && (gaps = { of, list }));
+  });
+  // Read here and not in the list: the list of the season before is still asked while the next one loads.
+  const lacking = $derived(eps.kind === 'ready' && gapsOf && gaps.of === gapsOf && !selecting ? missingOf(eps.items, gaps.list) : []);
   const deeds = $derived(away !== null ? !out && (!arriving || openPart) : !!outside.known && ownNo !== undefined && restComes(outside.known.d, outside.requestOf(ownNo), ownNo, named));
   /** The room that took. It stays when the season is here, as long as that is open: nobody loses the line they read. */
   let room = $state<{ season: number; height: number } | null>(null);
@@ -531,30 +567,56 @@
     const { item, seasons, target } = view.data;
     const series = item.kind === 'series';
     const main = item.kind === 'movie' || series;
+    const mark = marks.of(item)?.rating;
     const rows: (MenuRow | false | null | undefined)[] = [
       goal && goal.at > 0 && { n: 'again', label: series ? t('Folge von vorn abspielen') : t('Von vorn abspielen'), href: goalHref(true) },
       !series && item.files.length > 1 && { n: 'queue', label: t('Fassung wählen'), pick: versions },
+      series && target && { n: 'shuffle', label: t('Zufällige Folge'), pick: () => void anyEpisode(item.id) },
       goal && remote.targets.length > 0 && { n: 'cast', label: t('Abspielen auf …'), pick: () => deviceMenu(b, () => goal && { id: goal.item.id, startMs: goal.at, file: goal.file }) },
+      main && { n: 'star', label: t('Bewerten'), dev: mark === undefined ? undefined : ownRating(mark), pick: () => rate(b, item) },
       (!series || target) && { n: 'listplus', label: t('Zur Wiedergabeliste'), pick: () => (series ? void allEpisodes(item.id).then((l) => addToPlaylist(l.map((e) => e.id)), () => toast(t('Das hat nicht geklappt'), 'warn')) : addToPlaylist([item.id])) },
       series && seasons.length > 0 && { n: 'checkC', label: t('Folgen wählen'), pick: () => ((tab = 'eps'), (away = null), (selecting = true)) },
       series && canAsk && { n: 'plus', label: t('Weitere Staffeln'), pick: () => (asking = true) },
       !series && canAskHd && { n: 'plus', label: t('In HD anfragen'), pick: () => (asking = true) },
+      mayKeep && !series && item.files.length > 0 && { n: 'down2', label: t('Herunterladen'), pick: () => keep(item, item.files.length > 1 ? versionId || placeFile(item)?.id : '') },
       isAdmin && !series && item.files.length > 0 && { n: 'captions', label: t('Untertitel suchen'), pick: () => (findSubs = item) },
       isAdmin && main && { n: 'mag', label: t('Neu zuordnen'), pick: () => (fix = 'identify') },
       isAdmin && main && { n: 'pencil', label: t('Bearbeiten'), pick: () => (fix = 'edit') },
       isAdmin && main && { n: 'image', label: t('Bild wählen'), pick: () => (fix = 'image') },
       isAdmin && main && { n: 'reload', label: t('Metadaten aktualisieren'), pick: () => (fix = 'refresh') },
       canReport && { n: 'report', label: t('Problem melden'), pick: () => (reporting = { season: series ? (seasons.find((x) => x.id === seasonId)?.seasonNumber ?? 0) : 0, episode: 0 }) },
-      isAdmin && main && features.deleteTitle && deletable === item.id && { n: 'trash', label: t('Löschen'), warn: true, pick: () => remove(item) }
+      isAdmin && main && features.deleteTitle && deletable === item.id && { n: 'trash', label: t('Löschen'), warn: true, pick: () => remove(item) },
+      wished ? { n: 'trash', label: wished.state === 'declined' ? t('Löschen abgelehnt') : t('Löschen angefragt'), pick: () => (wishing = 'state') } : wish?.of === item.id && wish.allowed && { n: 'trash', label: t('Löschen anfragen'), pick: () => (wishing = 'ask') }
     ];
     openMenu(b, { title: item.title, rows: rows.filter((r): r is MenuRow => !!r) });
   }
+  const main = (i: Item) => i.kind === 'movie' || i.kind === 'series';
+  /** What this person gives the title, from 10 down to 1. */
+  function rate(b: HTMLElement, item: Item) {
+    const mark = marks.of(item)?.rating;
+    const give = (rating: number | null) => void marks.set(item.id, { rating }).catch(() => toast(t('Das hat nicht geklappt'), 'warn'));
+    const rows: MenuRow[] = Array.from({ length: 10 }, (_, i) => 10 - i).map((n) => ({ label: `${n}`, on: mark === n, pick: () => give(n) }));
+    openMenu(b, { title: t('Deine Bewertung'), rows: mark === undefined ? rows : [...rows, 'line', { n: 'close', label: t('Entfernen'), pick: () => give(null) }] });
+  }
+  /** Some episode of the series; a special only when there is nothing else. */
+  async function anyEpisode(series: string) {
+    try {
+      const { items } = await v1.items({ parentId: series, kind: 'episode', recursive: true, sort: 'random', limit: 20 });
+      const e = items.find((i) => i.seasonNumber !== 0) ?? items[0];
+      if (e) await goto(playHref(e.id));
+    } catch {
+      toast(t('Das hat nicht geklappt'), 'warn');
+    }
+  }
+  const mayKeep = $derived(session.user?.canDownload === true);
+  const keep = (i: Item, file = '') => saveFile(api(`/items/${i.id}/download${file ? `?file=${file}` : ''}`));
   function episodeMenu(el: HTMLElement, e: Item) {
     const seen = !!marks.of(e)?.played;
     const rows: (MenuRow | false)[] = [
       { n: 'play', label: t('Abspielen'), href: playHref(e.id) },
       { n: seen ? 'close' : 'check', label: seen ? t('Als nicht gesehen') : t('Als gesehen'), pick: () => void marks.set(e.id, { played: !seen }).catch(() => toast(t('Das hat nicht geklappt'), 'warn')) },
       { n: 'listplus', label: t('Zur Wiedergabeliste'), pick: () => addToPlaylist([e.id]) },
+      mayKeep && e.files.length > 0 && { n: 'down2', label: t('Herunterladen'), pick: () => keep(e) },
       isAdmin && e.files.length > 0 && { n: 'captions', label: t('Untertitel suchen'), pick: () => (findSubs = e) },
       canReport && { n: 'report', label: t('Problem melden'), pick: () => (reporting = { season: e.seasonNumber ?? 0, episode: e.episodeNumber ?? 0 }) }
     ];
@@ -621,8 +683,8 @@
 
 {#if view.kind === 'ready' && view.data.none}
   <div class="mid">
-    {#if view.data.none === 'off'}<State n="requests" title={t('Anfragen sind aus')} text={t('Ein Verwalter kann sie einschalten.')} />
-    {:else}<State n="requests" title={t('Nicht auf deinem Server')} text={t('Du darfst nichts anfragen. Ein Verwalter kann es dir erlauben.')} />{/if}
+    {#if view.data.none === 'off'}<RequestsOff />
+    {:else}<State n="requests" title={t('Nicht auf deinem Server')} text={t('Du darfst nichts anfragen. Ein Administrator kann es dir erlauben.')} />{/if}
   </div>
 {:else if view.kind === 'ready'}
   {@const item = view.data.item}
@@ -632,7 +694,7 @@
   {@const series = item.kind === 'series'}
   {@const file = item.files.find((f) => f.id === versionId) ?? item.files[0]}
   {@const kind = heroPicture(item.images)}
-  {@const facts = [item.communityRating ? { n: 'star' as const, text: ratingText(item.communityRating) } : null, item.officialRating ? { text: ageText(item.officialRating) } : null, ...(k ? standing(k, mine) : [])].filter((x) => x !== null)}
+  {@const facts = [item.communityRating ? { n: 'star' as const, text: ratingText(item.communityRating) } : null, ud?.rating !== undefined && main(item) ? { text: t('Du: {n}', { n: ownRating(ud.rating) }) } : null, item.officialRating ? { text: ageText(item.officialRating) } : null, ...(k ? standing(k, mine) : [])].filter((x) => x !== null)}
   {@const said = !!mine && requestWords(mine, session.user).length > 0}
   {@const crew = directors.length > 0 && !series}
   {@const waits = castLoading && !series}
@@ -705,7 +767,7 @@
                 <Btn kind="word" quiet onclick={stopSelecting}>{t('Fertig')}</Btn>
               </div>
             {/if}
-            <Episodes items={all} chosen={selecting ? picked : null} pick={togglePick} menu={episodeMenu} />
+            <Episodes items={all} away={lacking} chosen={selecting ? picked : null} pick={togglePick} menu={episodeMenu} />
           {/if}
         {/if}
       {/snippet}
@@ -734,6 +796,8 @@
   <EpisodeBatch parentId={view.data.item.kind === 'series' ? seasonId : view.data.item.id} ids={picked} close={() => (batch = false)} saved={() => (toast(t('Gesichert')), stopSelecting(), void load())} />
 {/if}
 {#if fix && view.kind === 'ready'}<FixTitle mode={fix} item={fix === 'identify' ? matched(view.data.item, versionId) : view.data.item} close={() => (fix = '')} changed={() => void load()} />{/if}
+{#if wishing === 'ask' && view.kind === 'ready'}<AskDeleteSheet item={view.data.item} seasons={view.data.seasons.flatMap((s) => (s.seasonNumber === undefined ? [] : [{ number: s.seasonNumber, name: seasonName(s) }]))} done={(d) => ((wish = { of: d.itemId, allowed: true, request: d }), toast(t('Löschen angefragt')), void loadWish(id))} close={() => (wishing = '')} />{/if}
+{#if wishing === 'state' && wished}<DeletionSheet deletion={wished} link={false} again={wish?.allowed ? () => (wishing = 'ask') : undefined} changed={(d) => (d && toast(deletionWord(d).text), void loadWish(id))} close={() => (wishing = '')} />{/if}
 {#if removal && removing}<DeleteSheet {removal} close={() => (removing = false)} />{/if}
 {#if asking && outside.known}<RequestSheet card={outside.known.d.card} detail={outside.known.d} first={[away ?? ownNo ?? 0]} done={(r) => (asked({ request: r }, null), toast(t('Angefragt')), void outside.refresh())} late={() => void outside.refresh()} close={() => (asking = false)} />{/if}
 {#if findSubs}

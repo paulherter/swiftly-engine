@@ -59,10 +59,11 @@ did have is not among them. The note itself hides nothing and changes no rights.
 
 What comes over: people (admin flag, library access, age limit), passwords (checked once at first sign-in, then stored with a
 stronger hash), watched marks, play counts, resume points, favourites, ratings, the "date added" of every title,
-collections and playlists. Display preferences (sorting, views, home sections) do not come over. Each person's old Jellyfin user id keeps working, so apps and Seerr that stored it still
+collections and playlists, pictures, and what you wrote yourself and locked in Jellyfin (title, sort title, description, genres and the like of films
+and series; it stays locked here). Everybody keeps their languages for sound and subtitles, when subtitles show and whether the next episode starts by itself. Devices stay signed in and programs keep their key ([how](SWITCH-FROM-JELLYFIN.md)). Display preferences (sorting, views, home sections) do not come over. Each person's old Jellyfin user id keeps working, so apps and Seerr that stored it still
 find the person.
 
-Instead of a file, you can read a running Jellyfin with an API key. Enter its address and the key in the first-run setup or in Settings > Connections > Move from another server (there press "Search"), or use `POST /swiftly/v1/admin/import` (see [API.md](API.md)). Passwords do not come along this way. With an `http://` address the key travels unencrypted; at home that is common, over the internet use `https://`.
+Instead of a file, you can read a running Jellyfin with an API key. Enter its address and the key in the first-run setup or in Settings > Connections > Move from another server (there press "Search"), or use `POST /swiftly/v1/admin/import` (see [API.md](API.md)). The old server keeps the passwords and confirms them at the first sign-in (see below). With an `http://` address the key travels unencrypted; at home that is common, over the internet use `https://`.
 
 Books, audiobooks and photos do not come along: Swiftly Engine is made for films, series, Live TV and music. Their files are not touched.
 
@@ -72,7 +73,7 @@ Emby is read through its API with an API key (Emby: Dashboard > Advanced > API K
 the key in the first-run setup or in Settings > Connections > Move from another server (there press "Search"), or send them to `POST /swiftly/v1/admin/import`. People (with picture, age limit and library access), watched marks, resume points, favourites, ratings, collections and playlists, music playlists included, come over. Emby servers that
 require Emby Premiere for API access refuse the request; the report says so.
 
-Video conversion is off in a new Swiftly Engine. When the old Jellyfin converts video (hardware acceleration set up in its encoding settings; read through the API, or from `encoding.xml` next to the database copy or in the `config` folder beside its `data` folder), the import switches it on and the preview shows it. An import never switches it off.
+Video conversion is on in a new Swiftly Engine only when its graphics chip passed the test. When the old Jellyfin converts video (hardware acceleration set up in its encoding settings; read through the API, or from `encoding.xml` next to the database copy or in the `config` folder beside its `data` folder), the import switches it on and the preview shows it. An import never switches it off.
 
 ## From Plex
 
@@ -87,7 +88,11 @@ servers only, never with the real plex.tv.
 
 Music (audio) playlists are imported with both ways. The running server also brings the person's picture; with the plex.tv option it also reads home users' pictures, their age limit (a restricted profile or a content-rating filter becomes the engine's age limit) and the libraries shared with them (which become their library access). Plex keeps these at plex.tv, so the database copy cannot carry them: set them in Settings > People afterwards.
 
-Whoever arrives without a password, because it could not come along or because there was none, signs in nowhere until they set
+People who came over the address of a running Jellyfin keep their password: their first sign-in asks that server once whether it is
+right (`POST /Users/AuthenticateByName`, signed out again at once), then it is stored here with a new hash. This works for 90 days
+after the move and as long as the old server answers under the same address; it counts only for the account that came over.
+
+Whoever else arrives without a password, because it could not come along or because there was none, signs in nowhere until they set
 one: hand them an invite link (Settings > People > the person > "New invitation link"). An administrator who moved is no exception.
 If no administrator has a password afterwards, the command line is the way back: `swiftly-engine admin reset-password <name>` ([README](../README.md#backups-recovery-and-support)).
 
@@ -114,7 +119,7 @@ and 10 can be turned into favourites with an option. See [Limitations](LIMITATIO
   `SWIFTLY_SEERR_KEY_FILE` for the first start (they are copied into the settings once, then ignored).
 - **No Seerr.** Connect Radarr and Sonarr under Settings > Requests (with Swiftly Wish chosen); a move from Seerr brings them along. [Several of them, 4K and anime](FAQ.md#can-i-use-several-radarr-and-sonarr-4k-and-anime) are in the FAQ. The engine has its own requests: search TMDB, request a movie or a series by season, approve, send to Radarr or
   Sonarr, and watch the request turn available. Apps that already speak the Seerr API work against it.
-- **Radarr and Sonarr.** Add the engine as a Jellyfin connection (Settings > Connect) with an engine API key (Settings > Connections > Keys for programs; the key is shown once).
+- **Radarr and Sonarr.** Add the engine as a Jellyfin connection (Settings > Connect) with an engine API key (Settings > Connections > Keys for programs; the key is shown once). A key they already used for Jellyfin keeps working after the import.
   New files are picked up within seconds. Radarr and Sonarr may see your media under another path (`/movies` instead of `/media/Filme`):
   the engine matches the reported path to the library folder by its tail, so nothing needs configuring. If two folders fit equally well, nothing is
   scanned for that message and the log says so: mount the media under the same path in both apps then.

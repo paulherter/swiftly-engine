@@ -8,7 +8,7 @@ import { loading, settle, type Load } from '../state/load';
 import { changeWhole } from './whole';
 
 /** `rights` only where Swiftly Wish takes the requests and the person is no administrator. */
-export type One = { p: Person; zone: string; libraries: AdminLibrary[]; rights: WishRights | null; /** only where a Lidarr brings music */ music: MusicRightsView | null };
+export type One = { p: Person; zone: string; /** somebody chose it: by hand or with the first hours */ zoneChosen: boolean; libraries: AdminLibrary[]; rights: WishRights | null; /** only where a Lidarr brings music */ music: MusicRightsView | null };
 
 class ThePerson {
   id = '';
@@ -24,7 +24,7 @@ class ThePerson {
       if (!p) throw new Error('no such person');
       const rights = by?.source === 'builtin' && !p.isAdmin ? await admin.wishRights(id).catch(() => null) : null;
       const music = features.music && !p.isAdmin ? await admin.musicRights(id).catch(() => null) : null;
-      return { p, zone: all.timeZone, libraries, rights, music };
+      return { p, zone: all.timeZone, zoneChosen: all.timeZoneChosen !== false, libraries, rights, music };
     });
     // Another person was opened meanwhile.
     if (this.id === id) this.view = next;
@@ -54,6 +54,21 @@ class ThePerson {
       return false;
     }
   }
+  /** More hours the person may be here. The first of the server bring the zone of this browser along, unless somebody chose one. */
+  async addHours(more: Person['accessSchedules'][number]): Promise<boolean> {
+    if (this.view.kind !== 'ready') return false;
+    const { p, zone, zoneChosen } = this.view.data;
+    const accessSchedules = [...p.accessSchedules, more];
+    const here = zoneChosen ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (!(await this.set({ accessSchedules, ...(here ? { timeZone: here } : {}) }, { accessSchedules }))) return false;
+    if (here && here !== zone) await this.readZone();
+    return true;
+  }
+  /** What the server runs the hours in now. */
+  private async readZone() {
+    const all = await admin.people().catch(() => null);
+    if (all && this.view.kind === 'ready') this.view = { kind: 'ready', data: { ...this.view.data, zone: all.timeZone, zoneChosen: all.timeZoneChosen !== false } };
+  }
   /** The rights for requests are one number with the limit beside it: both go together, the limit unchanged. Only the bits flipped here change. */
   async setRights(part: Partial<WishRights>): Promise<boolean> {
     if (this.view.kind !== 'ready' || !this.view.data.rights) return false;
@@ -69,7 +84,7 @@ class ThePerson {
         () => admin.wishRights(id),
         async (now) => {
           const all = { ...now, ...part, perm: (now.perm ^ flipped) >>> 0 };
-          await admin.wishSetRights(id, all.quotaInherit ? { perm: all.perm, quotaInherit: true } : all);
+          await admin.wishSetRights(id, all.quotaInherit ? { perm: all.perm, quotaInherit: true, askDelete: all.askDelete } : all);
           if (this.id === id && this.view.kind === 'ready' && this.view.data.rights === shown) show(all);
         }
       );

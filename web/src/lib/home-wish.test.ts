@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RequestRow } from './api/types';
 import { arrange, arrangeHome, ARRIVED, CONTINUE, isCustom, MINE, NEXT_UP } from './home-layout';
 import { t } from './i18n';
-import { arrivals, attention, closing, underWay } from './home-wish';
+import { askedAhead, arrivals, attention, closing, underWay } from './home-wish';
 
 const NOW = 1_000_000_000;
 let n = 0;
@@ -79,4 +79,13 @@ describe('their place on the start page', () => {
   });
   it('once placed they stay there', () => expect(order(on('latest:1', MINE, CONTINUE, NEXT_UP, ARRIVED, 'latest:2'))).toEqual(['latest:1', MINE, CONTINUE, NEXT_UP, ARRIVED, 'latest:2']));
   it('without requests nothing changes', () => expect(arrangeHome(all.filter((s) => s.id !== ARRIVED && s.id !== MINE), on(NEXT_UP, CONTINUE)).map((r) => r.id)).toEqual([NEXT_UP, CONTINUE, 'latest:1', 'latest:2']));
+});
+
+describe('the cards of what is under way', () => {
+  it('one for each title, in the order of the row, with everybody who waits for it', () => {
+    const rows = [row('a', 'pending', { tmdbId: 1, userId: 'u1', userName: 'Ada' }), row('b', 'pending', { tmdbId: 1, userId: 'u2', userName: 'Ben' }), row('c', 'processing', { tmdbId: 2, userId: 'u2', userName: 'Ben' }), row('d', 'declined', { tmdbId: 3 })];
+    const cards = askedAhead(rows, NOW);
+    expect(cards.map((c) => c.lead.tmdbId)).toEqual([2, 1]);
+    expect(cards[1]!.people.map((p) => p.name).sort()).toEqual(['Ada', 'Ben']);
+  });
 });

@@ -4,7 +4,8 @@
   import { resolve } from '$app/paths';
   import { goto, afterNavigate } from '$app/navigation';
   import { session } from '../state/session.svelte';
-  import { t } from '../i18n';
+  import { lang, t } from '../i18n';
+  import { appName, appPlace } from '../links';
   import { queryParam } from '../format';
   import { search } from '../state/search.svelte';
   import { userImageUrl, v1 } from '../api/client';
@@ -107,7 +108,8 @@
   });
 
   // On a phone the areas that found no place in the bar at the bottom stand in the profile.
-  const more = $derived(navRows(false).slice(4));
+  // In the music half "Anfragen" stands in that bar and means music: not a second one that leads elsewhere.
+  const more = $derived(navRows(false).slice(4).filter((r) => !(music && musicFlag.wish && r.id === '/requests')));
   function profile(b: HTMLElement) {
     const phone = matchMedia('(max-width: 759px)').matches;
     const rows: (MenuRow | false)[] = [
@@ -115,6 +117,7 @@
       ...(phone ? more.map((r): MenuRow => ({ n: r.sign, label: r.label, href: r.href })) : []),
       requestsFlag.enabled && issuesAny(issueRights.access) && { n: 'report', label: t('Probleme'), href: resolve('/issues') },
       { n: 'tv', label: t('Gerät verbinden'), href: resolve('/connect') },
+      { n: 'external', label: appName(music), href: appPlace(music ? 'music' : 'player', navigator.userAgent, lang === 'de').href },
       { n: 'gear', label: t('Einstellungen'), href: resolve('/settings') },
       { n: 'people', label: t('Profil wechseln'), pick: () => void session.signOut() },
       { n: 'out', label: t('Abmelden'), pick: () => void leave() }

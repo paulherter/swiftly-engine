@@ -231,6 +231,7 @@ fn a_version_deleted_for_good_leaves_its_marks_and_places_to_the_other() {
             created_at: 1,
             updated_at: 1,
             entry_count: 0,
+            rule: None,
         },
         vec![entry],
     )

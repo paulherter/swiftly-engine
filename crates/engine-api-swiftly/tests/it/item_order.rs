@@ -224,3 +224,160 @@ async fn an_unknown_order_is_refused() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+/// "Zuletzt gesehen": what this person watched last comes first, a series by its episodes, the rest behind it both ways.
+#[tokio::test]
+async fn watched_orders_by_the_day_somebody_watched_it() {
+    let (w, ids) = shelf();
+    let t = w.login("alice").await;
+    for id in [ids[2], ids[0]] {
+        mark(&w, &t, id, json!({"played": true})).await;
+        w.clock
+            .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
+    }
+    let got = titles(&w, &t, &format!("{FILMS}&sort=watched")).await;
+    assert_eq!(got[..2], ["Zeta", "Alpha"]);
+    let back = titles(&w, &t, &format!("{FILMS}&sort=watched&order=asc")).await;
+    assert_eq!(back[..2], ["Alpha", "Zeta"]);
+    assert_eq!(got.len(), back.len());
+    // Somebody else has watched nothing.
+    let b = w.login("root").await;
+    let all = titles(&w, &b, &format!("{FILMS}&sort=watched")).await;
+    assert_eq!(all, titles(&w, &b, &format!("{FILMS}&sort=name")).await);
+}
+
+#[tokio::test]
+async fn random_keeps_its_order_from_page_to_page() {
+    let (w, _) = shelf();
+    let t = w.login("alice").await;
+    let count = titles(&w, &t, FILMS).await.len();
+    let mut paged = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let r = w
+            .send(get(&format!("{FILMS}&sort=random&limit=1&cursor={cursor}")).token(&t))
+            .await
+            .json();
+        paged.push(r["items"][0]["title"].as_str().unwrap().to_owned());
+        match r["nextCursor"].as_str() {
+            Some(c) => cursor = c.to_owned(),
+            None => break,
+        }
+    }
+    assert_eq!(paged.len(), count);
+    for film in ["Alpha", "Mitte", "Zeta"] {
+        assert_eq!(paged.iter().filter(|t| *t == film).count(), 1, "{paged:?}");
+    }
+    let fixed = async |seed: u32| titles(&w, &t, &format!("{FILMS}&sort=random&seed={seed}")).await;
+    assert_eq!(fixed(7).await, fixed(7).await);
+    let first = fixed(1).await;
+    let mut other = false;
+    for seed in 2..12 {
+        other |= fixed(seed).await != first;
+    }
+    assert!(other, "another number, another order");
+    for wrong in [
+        "&sort=random&cursor=o1",
+        "&sort=random&cursor=o1rzz",
+        "&resolution=8k",
+        "&audio=german",
+    ] {
+        let r = w.send(get(&format!("{FILMS}{wrong}")).token(&t)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{wrong}");
+    }
+}
+
+/// A list that fills itself follows what its owner watches and what the library gets; nobody edits it by hand.
+#[tokio::test]
+async fn a_list_with_a_rule_fills_itself() {
+    let (w, ids) = shelf();
+    let t = w.login("alice").await;
+    let make = async |name: &str, rule: serde_json::Value| {
+        let body = json!({"name": name, "rule": rule});
+        w.send(get("/playlists").method(Method::POST).token(&t).json(body))
+            .await
+    };
+    let r = make(
+        "Still to see",
+        json!({"kind": "movie", "played": false, "sort": "name"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.json());
+    let (list, auto) = (r.json()["id"].clone(), r.json()["auto"].clone());
+    assert_eq!(auto, true);
+    let list = list.as_str().unwrap().to_owned();
+    let shown = async || {
+        let r = w
+            .send(get(&format!("/playlists/{list}")).token(&t))
+            .await
+            .json();
+        let names: Vec<String> = r["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["item"]["title"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(r["playlist"]["itemCount"], names.len());
+        (names, r["items"][0]["entryId"].clone())
+    };
+    let (before, entry) = shown().await;
+    assert!(before.contains(&"Alpha".to_owned()) && before.contains(&"Zeta".to_owned()));
+    assert_eq!(
+        before,
+        titles(&w, &t, &format!("{FILMS}&played=false&sort=name")).await
+    );
+    mark(&w, &t, ids[0], json!({"played": true})).await;
+    let (after, _) = shown().await;
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(!after.contains(&"Zeta".to_owned()));
+    let all = w.send(get("/playlists").token(&t)).await.json();
+    assert_eq!(all["playlists"][0]["itemCount"], after.len());
+
+    for (path, body) in [
+        ("items".to_owned(), json!({"itemIds": [ids[0]]})),
+        ("items/remove".to_owned(), json!({"entryIds": [entry]})),
+        (
+            format!("items/{}/move", entry.as_str().unwrap()),
+            json!({"index": 1}),
+        ),
+    ] {
+        let r = w
+            .send(
+                get(&format!("/playlists/{list}/{path}"))
+                    .method(Method::POST)
+                    .token(&t)
+                    .json(body),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // Of series it holds the episodes, one after the other.
+    let r = make("Show", json!({"kind": "series", "played": false})).await;
+    assert_eq!(r.json()["itemCount"], 2, "{:?}", r.json());
+    mark(&w, &t, w.ep1, json!({"played": true})).await;
+    let show = r.json()["id"].as_str().unwrap().to_owned();
+    let r = w
+        .send(get(&format!("/playlists/{show}")).token(&t))
+        .await
+        .json();
+    assert_eq!(r["items"][0]["item"]["id"], w.ep2.to_string());
+    assert_eq!(r["total"], 1);
+    let r = make("Begun", json!({"kind": "series", "begun": true})).await;
+    assert_eq!(r.json()["itemCount"], 1, "{:?}", r.json());
+
+    for wrong in [
+        json!({"kind": "track"}),
+        json!({"kind": "movie", "sort": "size"}),
+        json!({"kind": "movie", "colour": "red"}),
+    ] {
+        let r = make("Wrong", wrong.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{wrong}");
+    }
+    // Somebody else has no such list.
+    let root = w.login("root").await;
+    let r = w
+        .send(get(&format!("/playlists/{list}")).token(&root))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}

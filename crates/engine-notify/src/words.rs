@@ -81,6 +81,24 @@ pub fn words(event: NotifyEvent, args: &Value, lang: Lang) -> Words {
         }
     };
     let t = or_untitled(text("title"));
+    let seasons = || {
+        let l: Vec<String> = args["seasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| Some(n.as_u64()?.to_string()))
+            .collect();
+        let all = l.join(", ");
+        match l.len() {
+            0 => None,
+            1 => Some(say(format!("Staffel {all}"), format!("Season {all}"))),
+            _ => Some(say(format!("Staffeln {all}"), format!("Seasons {all}"))),
+        }
+    };
+    let joined = |l: [Option<String>; 2]| {
+        let l = l.into_iter().flatten().filter(|s| !s.is_empty());
+        l.collect::<Vec<_>>().join(" · ")
+    };
     let artist = text("artist");
     let (title, sub) = match event {
         E::RequestApproved | E::MusicRequestApproved => (
@@ -168,6 +186,27 @@ pub fn words(event: NotifyEvent, args: &Value, lang: Lang) -> Words {
                 artist,
             ),
         },
+        E::DeleteRequestPending => (
+            say(
+                format!("Löschen angefragt: {t}"),
+                format!("Deletion requested: {t}"),
+            ),
+            joined([Some(text("actor")), seasons()]),
+        ),
+        E::DeleteRequestDone => (
+            say(
+                format!("„{t}“ wurde gelöscht"),
+                format!("“{t}” was deleted"),
+            ),
+            joined([seasons(), None]),
+        ),
+        E::DeleteRequestDeclined => (
+            say(
+                format!("„{t}“ wird nicht gelöscht"),
+                format!("“{t}” will not be deleted"),
+            ),
+            joined([seasons(), Some(text("reason"))]),
+        ),
         E::UpdateAvailable => {
             let v = text("version");
             (
@@ -190,6 +229,13 @@ pub fn words(event: NotifyEvent, args: &Value, lang: Lang) -> Words {
                 ),
             },
             text("names"),
+        ),
+        E::AccountRefused => (
+            say(
+                format!("{} ist nicht mehr verbunden", text("service")),
+                format!("{} is no longer connected", text("service")),
+            ),
+            String::new(),
         ),
         // Under its own name, so that it can not pass for the server.
         E::PluginMessage => (text("plugin"), text("text")),

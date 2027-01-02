@@ -1066,6 +1066,29 @@ async fn a_guest_has_a_page_their_songs_and_is_found_without_accents() {
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 0);
 }
 
+/// A song names its artist as its file writes the name. That is the album artist, not a second one.
+#[tokio::test]
+async fn an_artist_written_in_two_ways_is_found_once() {
+    let w = world();
+    let m = add_music(&w);
+    tag_artist(&w, m.t1, "B\u{e9}ta Choir");
+    tag_artist(&w, m.alac, "Beta-Choir");
+    let alice = w.login("alice").await;
+    for q in ["beta", "b%C3%A9ta", "choir"] {
+        let r = get(&format!("/music/search?q={q}")).token(&alice);
+        let v = w.send(r).await.json();
+        assert_eq!(titles(&v, "artists"), ["Beta Choir"], "{q}");
+        assert_eq!(v["artists"][0]["id"], m.artist_b.to_string());
+    }
+    let t = get(&format!("/music/tracks/{}", m.t1)).token(&alice);
+    let t = w.send(t).await.json();
+    // Their name on the song leads to the page of the album artist.
+    let id = t["track"]["artists"][0]["id"].as_str().unwrap();
+    let page = get(&format!("/music/artists/{id}")).token(&alice);
+    let page = w.send(page).await.json();
+    assert_eq!(page["artist"]["id"], m.artist_b.to_string());
+}
+
 fn put_queue(ids: &[Id], index: usize) -> Value {
     json!({"trackIds": ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
            "index": index, "positionMs": 1500, "shuffle": true, "repeat": "all"})

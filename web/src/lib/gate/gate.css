@@ -73,6 +73,11 @@
   margin-top: var(--p-24);
 }
 
+.gate-form .s-lab {
+  margin: 0;
+  text-align: left;
+}
+
 .gate-box .s-word {
   justify-self: center;
 }

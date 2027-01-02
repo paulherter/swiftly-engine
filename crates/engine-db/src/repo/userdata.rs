@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use engine_domain::{Id, Result, UserItemData};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -90,6 +92,18 @@ pub fn list_for_user(c: &Connection, user: Id) -> Result<Vec<UserItemData>> {
         .db()
 }
 
+/// See `UserItemDataRepo::note_heard`.
+pub fn note_heard(tx: &mut Tx<'_>, user: Id, key: &str, at: i64) -> Result<bool> {
+    Ok(tx
+        .conn()
+        .execute(
+            "INSERT OR IGNORE INTO heard_play(user_id, content_key, at) VALUES (?1, ?2, ?3)",
+            params![idb(&user), key, at],
+        )
+        .db()?
+        > 0)
+}
+
 pub fn set(tx: &mut Tx<'_>, d: &UserItemData) -> Result<()> {
     tx.conn()
         .execute(
@@ -121,4 +135,26 @@ pub fn set(tx: &mut Tx<'_>, d: &UserItemData) -> Result<()> {
         .db()?;
     tx.touch_user_data(d.user_id, &d.content_key);
     Ok(())
+}
+
+/// The series does not come as the next episode before something in it is watched after `at`.
+pub fn dismiss_next(tx: &mut Tx<'_>, user: Id, series_key: &str, at: i64) -> Result<()> {
+    tx.conn()
+        .execute(
+            "INSERT INTO next_dismissed(user_id, content_key, at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(user_id, content_key) DO UPDATE SET at = excluded.at",
+            params![idb(&user), series_key, at],
+        )
+        .db()?;
+    Ok(())
+}
+
+pub fn dismissed_next(c: &Connection, user: Id) -> Result<HashMap<String, i64>> {
+    let mut st = c
+        .prepare_cached("SELECT content_key, at FROM next_dismissed WHERE user_id = ?1")
+        .db()?;
+    st.query_map([idb(&user)], |r| Ok((r.get(0)?, r.get(1)?)))
+        .db()?
+        .collect::<std::result::Result<_, _>>()
+        .db()
 }

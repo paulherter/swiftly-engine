@@ -782,3 +782,136 @@ async fn old_shows_library_with_movie_folders_becomes_mixed_and_shows_the_movies
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+/// Until the NFO file of a title was read once, people with limits do not see the title, wherever
+/// they look. Everybody else sees it at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_whose_nfo_could_not_be_read_waits_for_people_with_limits() {
+    if !have_ffmpeg() {
+        eprintln!("skipped: ffmpeg/ffprobe not installed");
+        return;
+    }
+    let s = site(true);
+    let movies = s.cfg.media_dir.join("Movies");
+    let nfo = movies.join("Broken Film (2021)/movie.nfo");
+    clip(&movies.join("Broken Film (2021)/Broken Film (2021).mkv"));
+    clip(&movies.join("Plain Film (2022)/Plain Film (2022).mkv"));
+    // Cut off while it was written: nobody knows what comes after it.
+    std::fs::write(&nfo, "<movie><title>Broken Film</title><tag>Hor").unwrap();
+
+    let app = boot_with_key(&s.cfg, default_scanner(), None);
+    wait_scan(&app).await;
+    let r = &app.router;
+    let sign_in = |name: &'static str, pw: &'static str| async move {
+        let who =
+            format!(r#"MediaBrowser Client="Test", Device="Mac", DeviceId="{name}", Version="1""#);
+        let body = json!({"Username": name, "Pw": pw});
+        let head = [("authorization", who.as_str())];
+        let path = "/Users/AuthenticateByName";
+        let (_, _, b) = call(r, Method::POST, path, &head, Some(body), None).await;
+        let v = js(&b);
+        (
+            v["AccessToken"].as_str().unwrap_or_default().to_owned(),
+            v["User"]["Id"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let (root, _) = sign_in("alice", "correct horse").await;
+    let root_head = [("x-emby-token", root.as_str())];
+    let get = |token: String, uri: String| async move {
+        let bearer = format!("Bearer {token}");
+        let head = match uri.starts_with("/swiftly") {
+            true => [("authorization", bearer.as_str())],
+            false => [("x-emby-token", token.as_str())],
+        };
+        let (st, _, b) = call(r, Method::GET, &uri, &head, None, None).await;
+        (st, String::from_utf8_lossy(&b).into_owned())
+    };
+    let found = || async {
+        let uri = "/Items?Recursive=true&IncludeItemTypes=Movie".to_owned();
+        js(get(root.clone(), uri).await.1.as_bytes())
+    };
+    let t = Instant::now();
+    let all = loop {
+        let v = found().await;
+        if v["TotalRecordCount"] == 3 {
+            break v;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "not scanned: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let id_of = |name: &str| {
+        let l = all["Items"].as_array().unwrap();
+        let x = l.iter().find(|x| x["Name"] == name).unwrap();
+        x["Id"].as_str().unwrap().to_owned()
+    };
+    let broken = id_of("Broken Film");
+
+    let mut kids = Vec::new();
+    for (name, limits) in [
+        ("blocked", json!({"blockedTags": ["Horror"]})),
+        (
+            "aged",
+            json!({"parentalRating": "12", "blockUnratedItems": []}),
+        ),
+        ("free", json!({})),
+    ] {
+        let body = json!({"Name": name, "Password": "correct pony"});
+        let (st, _, b) = call(r, Method::POST, "/Users/New", &root_head, Some(body), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let uri = format!("/swiftly/v1/admin/users/{}", js(&b)["Id"].as_str().unwrap());
+        let bearer = format!("Bearer {root}");
+        let head = [("authorization", bearer.as_str())];
+        let (st, _, b) = call(r, Method::PATCH, &uri, &head, Some(limits), None).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let (token, user) = sign_in(name, "correct pony").await;
+        assert!(!token.is_empty(), "{name}");
+        kids.push((name, token, user));
+    }
+    // The metadata pass is through: nothing else is going to change by itself.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for (name, token, user) in &kids {
+        let sees = *name == "free";
+        for uri in [
+            "/Items?Recursive=true&IncludeItemTypes=Movie".to_owned(),
+            "/Items?Recursive=true&SearchTerm=Broken".to_owned(),
+            format!("/Users/{user}/Items/Latest?IncludeItemTypes=Movie"),
+            format!("/Items?Ids={broken}"),
+            "/swiftly/v1/items?kind=movie".to_owned(),
+            "/swiftly/v1/search?q=broken".to_owned(),
+        ] {
+            let (st, b) = get(token.clone(), uri.clone()).await;
+            assert_eq!(st, StatusCode::OK, "{name} {uri}: {b}");
+            assert_eq!(b.contains("Broken Film"), sees, "{name} {uri}: {b}");
+        }
+        for uri in [
+            format!("/Items/{broken}"),
+            format!("/swiftly/v1/items/{broken}"),
+            format!("/Videos/{broken}/stream?static=true"),
+        ] {
+            let (st, _) = get(token.clone(), uri.clone()).await;
+            assert_eq!(st == StatusCode::NOT_FOUND, !sees, "{name} {uri}: {st}");
+        }
+    }
+
+    // The administrator sees which one it is, and why.
+    let (_, b) = get(root.clone(), "/swiftly/v1/admin/tasks".to_owned()).await;
+    assert!(b.contains("Die NFO-Datei ist unvollständig."), "{b}");
+    assert!(b.contains("Broken Film"), "{b}");
+
+    // Whole again and harmless: the next look at the library opens it.
+    let whole = "<movie><title>Broken Film</title><mpaa>6</mpaa><tag>Comedy</tag></movie>";
+    std::fs::write(&nfo, whole).unwrap();
+    let (st, _, _) = call(r, Method::POST, "/Library/Refresh", &root_head, None, None).await;
+    assert!(st.is_success());
+    for (name, token, _) in &kids {
+        let t = Instant::now();
+        loop {
+            let (st, _) = get(token.clone(), format!("/Items/{broken}")).await;
+            if st == StatusCode::OK {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "{name}: {st}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}

@@ -48,10 +48,9 @@ impl Core {
         let mut out = HashSet::with_capacity(ids.len());
         for some in ids.chunks(1000) {
             let rows = self.r().items.by_ids(some)?;
-            let ok = rows
-                .iter()
-                .filter(|(_, r)| r.kind == ItemKind::Track && self.visible(s, r));
-            out.extend(ok.map(|(id, _)| *id));
+            let mut rows: Vec<_> = rows.into_values().collect();
+            rows.retain(|r| r.kind == ItemKind::Track);
+            out.extend(self.only_visible(s, rows)?.into_iter().map(|r| r.id));
         }
         Ok(out)
     }

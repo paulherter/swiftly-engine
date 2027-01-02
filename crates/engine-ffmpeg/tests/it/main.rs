@@ -9,5 +9,8 @@ mod ladder;
 mod ladder_real;
 mod manager;
 mod mkv_cues;
+mod soundprint;
+mod sounds;
 mod subs_fast;
+mod sync_real;
 mod tc3_real;

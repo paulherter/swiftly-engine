@@ -12,6 +12,8 @@
 //! - `IssueCreated`: the people who manage issues (not the reporter).
 //! - `IssueComment`: the reporter, or, when the reporter wrote it, the managers (never the author).
 //! - `IssueResolved`: the reporter (not when they resolved it themselves).
+//! - `DeleteRequestPending`: the people who manage requests (not who asked). `DeleteRequestDone`, `DeleteRequestDeclined`:
+//!   everybody who asked, but not whoever decided.
 //! - `NewEpisode`: users with the series as a favourite or in progress, for the episodes they may see.
 //! - `NewAlbum`: users who follow the album's artist (one notice per artist and scan), for the albums
 //!   they may see.
@@ -25,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use engine_domain::delete_asks::{DeleteAsk, DeleteAskState};
 use engine_domain::issues::IssueChange;
 use engine_domain::notice::{
     DevicePush, NOTICE_KEEP_MS, NewNotice, Notice, NoticeDevice, NoticePref, NoticeRepo,
@@ -73,6 +76,10 @@ pub trait NoticeFacts: Send + Sync {
     /// Of these titles the ones the person may see right now. An unknown title and a failed read are
     /// not among them.
     fn open_titles(&self, user: Id, titles: &[Id]) -> HashSet<Id>;
+    /// Of these new titles one is still to be read: who may hear of it is not known yet.
+    fn unread(&self, _titles: &[Id]) -> bool {
+        false
+    }
     /// For each of the person's notices: may they know of it right now? Not when its title is closed
     /// to them or gone, not when they lost the right it needs, not when that cannot be told. The one
     /// gate for the list, the count, the sockets and the way to the phone.
@@ -114,6 +121,10 @@ pub trait NoticeFacts: Send + Sync {
     fn music_request(&self, _id: Id) -> Option<MusicBrief> {
         None
     }
+    /// A title people want deleted, and the name of the first who asked.
+    fn delete_ask(&self, _id: Id) -> Option<(DeleteAsk, String)> {
+        None
+    }
     /// The user exists and is not disabled (a disabled user's devices get no stream).
     fn active_user(&self, _user: Id) -> bool {
         true
@@ -138,6 +149,9 @@ pub struct NewDevice {
 
 /// A person can send themselves a test notice this often ...
 pub const TEST_EVERY: Duration = Duration::from_secs(10);
+/// How often and how long new titles wait until they are read.
+const UNREAD_WAIT: Duration = Duration::from_millis(500);
+const UNREAD_WAITS: u32 = 600;
 /// ... this many times in 24 hours ...
 const TESTS_PER_DAY: usize = 5;
 /// ... and to this many phones whose app is closed. The relay takes 300 messages a day from the whole
@@ -400,6 +414,43 @@ impl Notices {
         }
     }
 
+    /// Somebody asked for a title to be deleted, or it was decided. Its id stands in `request_id`, so each state is told once.
+    pub fn on_delete_ask(&self, id: Id) {
+        let Some((ask, actor)) = self.c.facts.delete_ask(id) else {
+            return;
+        };
+        let args =
+            |seasons: &[u32]| json!({"title": ask.title, "year": ask.year, "seasons": seasons});
+        let event = match ask.state {
+            DeleteAskState::Open => {
+                let mut args = args(&ask.seasons());
+                args["actor"] = opt(&actor);
+                for user in self.c.facts.request_managers() {
+                    if ask.asked_by(user).is_some() {
+                        continue;
+                    }
+                    let mut n = self.base(user, NotifyEvent::DeleteRequestPending, args.clone());
+                    n.request_id = Some(id);
+                    self.put(n);
+                }
+                return;
+            }
+            DeleteAskState::Deleted => NotifyEvent::DeleteRequestDone,
+            DeleteAskState::Declined => NotifyEvent::DeleteRequestDeclined,
+            DeleteAskState::Withdrawn => return,
+        };
+        for p in &ask.people {
+            if ask.decided_by == Some(p.user_id) {
+                continue;
+            }
+            let mut args = args(&p.seasons);
+            args["reason"] = json!(ask.answer.as_deref().map(short));
+            let mut n = self.base(p.user_id, event, args);
+            n.request_id = Some(id);
+            self.put(n);
+        }
+    }
+
     /// New titles after a scan: for every series with new episodes, the people who follow it.
     pub fn on_added(&self, ids: &[Id]) {
         let l = &self.c.lookup;
@@ -508,6 +559,16 @@ impl Notices {
             n.item_id = item;
             self.write(&n, true);
         }
+    }
+
+    /// A service does not accept the person's link any more. The caller says it once per link.
+    pub fn on_account_refused(&self, user: Id, service: &str) {
+        let n = self.base(
+            user,
+            NotifyEvent::AccountRefused,
+            json!({"service": service}),
+        );
+        self.write(&n, false);
     }
 
     // ---- the person's own view ----
@@ -864,6 +925,7 @@ impl Notices {
         tokio::spawn(async move {
             let mut batch: Vec<Id> = Vec::new();
             let mut deadline: Option<Instant> = None;
+            let mut waited = 0;
             loop {
                 let wait = async {
                     match deadline {
@@ -879,12 +941,12 @@ impl Notices {
                         }
                         Ok(Event::ScanProgress { state: ScanState::Done { .. }, .. }) => {
                             if !batch.is_empty() {
-                                me.run(Job::Added(std::mem::take(&mut batch)));
-                                deadline = None;
+                                deadline = Some(Instant::now());
                             }
                         }
                         Ok(Event::RequestChanged { request }) => me.run(Job::Request(request)),
                         Ok(Event::MusicRequestChanged { request }) => me.run(Job::Music(request)),
+                        Ok(Event::DeleteAskChanged { ask }) => me.run(Job::DeleteAsk(ask)),
                         Ok(Event::IssueChanged { issue, change, comment }) => {
                             me.run(Job::Issue(issue, change, comment));
                         }
@@ -892,6 +954,12 @@ impl Notices {
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                     () = wait => {
+                        if waited < UNREAD_WAITS && me.unread(&batch).await {
+                            waited += 1;
+                            deadline = Some(Instant::now() + UNREAD_WAIT);
+                            continue;
+                        }
+                        waited = 0;
                         deadline = None;
                         me.run(Job::Added(std::mem::take(&mut batch)));
                     }
@@ -903,11 +971,19 @@ impl Notices {
         })
     }
 
+    async fn unread(&self, titles: &[Id]) -> bool {
+        let (me, titles) = (self.clone(), titles.to_vec());
+        tokio::task::spawn_blocking(move || me.c.facts.unread(&titles))
+            .await
+            .unwrap_or(false)
+    }
+
     fn run(&self, job: Job) {
         let me = self.clone();
         tokio::task::spawn_blocking(move || match job {
             Job::Request(id) => me.on_request(id),
             Job::Music(id) => me.on_music_request(id),
+            Job::DeleteAsk(id) => me.on_delete_ask(id),
             Job::Issue(i, c, k) => me.on_issue(i, c, k),
             Job::Added(ids) => me.on_added(&ids),
         });
@@ -917,6 +993,7 @@ impl Notices {
 enum Job {
     Request(Id),
     Music(Id),
+    DeleteAsk(Id),
     Issue(Id, IssueChange, Option<Id>),
     Added(Vec<Id>),
 }

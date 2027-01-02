@@ -9,7 +9,7 @@ use std::process::Command;
 
 use engine_ffmpeg::argv::{AudioMode, Hw, JobSpec, VideoMode, build_argv};
 
-use crate::common::have_ffmpeg;
+use crate::common::{can_burn_text, have_ffmpeg};
 
 /// One DVD subpicture: a box of 64 x 16 pixels, left half colour 1 (white), right half colour 2
 /// (red), shown at (100, 80) of the track's own 320 x 180 canvas.
@@ -172,10 +172,13 @@ fn spec(
         burn_sub: burn,
         burn_size,
         hw_decode: true,
+        hw_overlay: false,
+        hw_deinterlace: false,
         tone: None,
         low_power: false,
         ass: None,
         deinterlace: false,
+        cpu: Default::default(),
     }
 }
 
@@ -320,7 +323,7 @@ fn burned_text(secs: u32, cue: &str, n: u32) -> (tempfile::TempDir, PathBuf) {
 /// A text track of the file (SRT here, not only ASS) goes through the same `subtitles=` burn-in.
 #[test]
 fn a_text_track_inside_the_file_is_burned_in() {
-    if !have_ffmpeg() {
+    if !have_ffmpeg() || !can_burn_text() {
         return;
     }
     let (_dir, seg) = burned_text(4, "00:00:01,000 --> 00:00:03,000", 0);
@@ -335,7 +338,7 @@ fn a_text_track_inside_the_file_is_burned_in() {
 /// A film continued in the middle shows the lines of that place, not those of its beginning.
 #[test]
 fn a_burned_in_text_track_keeps_its_time_after_a_seek() {
-    if !have_ffmpeg() {
+    if !have_ffmpeg() || !can_burn_text() {
         return;
     }
     let (_dir, seg) = burned_text(12, "00:00:07,000 --> 00:00:09,000", 1);

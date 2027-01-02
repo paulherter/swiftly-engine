@@ -34,6 +34,7 @@
   const wait = $derived(Math.max(0, Math.ceil((until - now) / 1000)));
   const err = $derived(wait ? t('Zu viele Versuche. Nochmal in {time}.', { time: clock(wait) }) : problem);
   let field: HTMLInputElement | undefined = $state();
+  let again: HTMLInputElement | undefined = $state(); // the password beside the name: a refused try empties it
 
   async function ask() {
     at = 'asking';
@@ -91,7 +92,7 @@
       now = Date.now();
       until = no.wait ? now + no.wait * 1000 : 0;
       busy = false;
-      field?.focus({ preventScroll: true });
+      (way === 'name' ? again : field)?.focus({ preventScroll: true });
     }
   }
   const submit = (way: 'pin' | 'password' | 'name') => (e: SubmitEvent) => {
@@ -142,7 +143,7 @@
   {:else if at === 'name'}
     <form class="gate-form" onsubmit={submit('name')}>
       <Field bind:el={field} n="person" label={t('Name')} autocomplete="username" autocapitalize="none" spellcheck="false" readonly={busy} bind:value={() => name, (v) => ((name = v), (problem = ''))} />
-      <Field n="lock" label={t('Passwort')} type="password" autocomplete="current-password" disabled={wait > 0} readonly={busy} bind:value={() => secret, (v) => ((secret = v), (problem = ''))} />
+      <Field bind:el={again} n="lock" label={t('Passwort')} type="password" autocomplete="current-password" disabled={wait > 0} readonly={busy} bind:value={() => secret, (v) => ((secret = v), (problem = ''))} />
       {@render problemLine()}
       {@render byPhone()}
       <!-- Without a password too: an account may have none at home. -->

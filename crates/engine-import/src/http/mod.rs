@@ -204,6 +204,15 @@ pub fn probe_server(url: &str) -> Result<Probe> {
     })
 }
 
+/// Whose name and password these are on a running Jellyfin; `None` when it says no. Same address rules as the import.
+pub fn who_signs_in(url: &str, name: &str, password: &str) -> Result<Option<Id>> {
+    let api = Api::new(url, "", Flavor::Jellyfin, Progress::default())?;
+    let id = block_on(async { api.who(name, password).await })?;
+    Ok(id
+        .and_then(|t| crate::detect::normalize_id(&t))
+        .and_then(|t| Id::from_hex(&t).ok()))
+}
+
 fn count_of(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
@@ -227,6 +236,7 @@ async fn read_all(
     // The token is proven by this first call; a refusal here carries the Premiere / admin hint.
     let info = api.get("System/Info", &[]).await?;
     db.unique_ids = true;
+    db.answers_sign_in = flavor == Flavor::Jellyfin;
     db.server_id = info
         .get("Id")
         .and_then(Value::as_str)
@@ -237,6 +247,11 @@ async fn read_all(
         Value::Array(a) => a.iter().collect(),
         _ => map::items_of(&users).iter().collect(),
     };
+    for u in &list {
+        if let (Some(p), Some(c)) = (map::user(flavor, u), u.get("Configuration")) {
+            db.habits.insert(p.id, crate::habits::of_config(c));
+        }
+    }
     db.users = list
         .into_iter()
         .filter_map(|u| map::user(flavor, u))
@@ -251,6 +266,20 @@ async fn read_all(
             let url = api.user_image_url(&u.id.to_string());
             u.avatar_path = (!url.is_empty()).then_some(url);
         }
+    }
+
+    // The keys of other programs. Sign-ins are not given out over the address, only in the data folder.
+    if flavor == Flavor::Jellyfin
+        && !places
+        && let Ok(v) = api.get("Auth/Keys", &[]).await
+    {
+        db.keys = map::items_of(&v)
+            .iter()
+            .filter_map(|k| {
+                let text = |f: &str| k.get(f).and_then(Value::as_str);
+                crate::signins::key(text("AppName").unwrap_or_default(), text("AccessToken")?)
+            })
+            .collect();
     }
 
     // Video conversion setting: a server that does not answer (or an old Emby) just has none.
@@ -411,6 +440,9 @@ async fn read_all(
     };
     read_seen(api, flavor, &people, &mut db).await?;
     let lookers = lookers(flavor, &catalogue, &people, &db);
+    if flavor == Flavor::Jellyfin {
+        read_own(api, &catalogue, &mut db).await;
+    }
     read_collections(
         api, flavor, &catalogue, &source, &lookers, &mut known, &mut db,
     )
@@ -582,6 +614,28 @@ fn lookers<'a>(
             let known = |(_, id): &&(String, Id)| db.seen_by.contains_key(id);
             people.iter().filter(known).collect()
         }
+    }
+}
+
+/// The films and series somebody locked as a whole: what they wrote on them stays. Nobody waits for it
+/// and nothing fails for it; a server that does not know the question names no locked title.
+async fn read_own(api: &Api, catalogue: &str, db: &mut SrcDb) {
+    let query = q(&[
+        ("Recursive", "true"),
+        ("IncludeItemTypes", "Movie,Series"),
+        ("IsLocked", "true"),
+        ("Fields", "Settings,Overview,Genres,Studios,Tags"),
+        ("CollapseBoxSetItems", "false"),
+    ]);
+    let mut own = Vec::new();
+    let read = api.pages(catalogue, &query, PAGE, |v| {
+        if v.get("LockData").and_then(Value::as_bool) == Some(true) {
+            own.extend(map::own(v));
+        }
+    });
+    match read.await {
+        Ok(_) => db.own = own,
+        Err(e) => tracing::info!("import: what was written by hand was not read: {e}"),
     }
 }
 

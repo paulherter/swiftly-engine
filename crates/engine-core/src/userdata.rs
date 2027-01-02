@@ -15,6 +15,8 @@ pub struct DataPatch {
     pub play_count: Option<u32>,
     pub rating: Option<Option<f64>>,
     pub last_played_at: Option<Option<i64>>,
+    /// The series of this title does not come as the next episode until the person watches more of it.
+    pub dismissed: bool,
 }
 
 /// The home screen of one user (`GET /swiftly/v1/home`).
@@ -26,6 +28,8 @@ pub struct Home {
     pub latest: Vec<(engine_domain::Library, Vec<ItemView>)>,
     /// Every series an episode of the two lists above belongs to, once.
     pub series: Vec<ItemView>,
+    /// Titles like one the person watched lately.
+    pub because: Option<crate::Because>,
 }
 
 impl Core {
@@ -66,6 +70,7 @@ impl Core {
                 rewatching: false,
             },
         )?;
+        let because = self.because(s, limit)?;
         let mut of: Vec<Id> = continue_watching
             .iter()
             .chain(&next_up)
@@ -73,14 +78,15 @@ impl Core {
             .collect();
         of.sort();
         of.dedup();
-        let rows = self.r().items.by_ids(&of)?.into_values();
-        let rows = rows.filter(|r| self.visible(s, r)).collect();
+        let rows = self.r().items.by_ids(&of)?.into_values().collect();
+        let rows = self.only_visible(s, rows)?;
         let series = self.enrich(s, rows, false)?;
         Ok(Home {
             continue_watching,
             next_up,
             latest,
             series,
+            because,
         })
     }
 
@@ -151,7 +157,7 @@ impl Core {
                 ..ItemQuery::default()
             })?;
             let n = page.items.len();
-            out.extend(page.items.into_iter().filter(|r| self.visible(s, r)));
+            out.extend(self.only_visible(s, page.items)?);
             if n < ItemQuery::MAX_LIMIT as usize {
                 break;
             }
@@ -262,12 +268,33 @@ impl Core {
         )
     }
 
+    fn dismiss_next(&self, s: &Session, row: &engine_domain::ItemRow) -> Result<()> {
+        let mut show = Some(row.clone());
+        while let Some(r) = show {
+            if r.kind == engine_domain::ItemKind::Series {
+                self.r()
+                    .data
+                    .dismiss_next(s.user.id, &r.content_key, self.now())?;
+                self.forget_next_up(s.user.id);
+                break;
+            }
+            show = match r.parent_id {
+                Some(p) => self.r().items.by_id(p)?,
+                None => None,
+            };
+        }
+        Ok(())
+    }
+
     /// Writes the named fields of one item's data. `played` on a container cascades.
     pub fn patch_user_data(&self, s: &Session, id: Id, patch: DataPatch) -> Result<ItemView> {
         let row = self.visible_film(s, id)?;
         let id = row.id;
         if let Some(p) = patch.played {
             self.set_played(s, id, p, patch.last_played_at.flatten())?;
+        }
+        if patch.dismissed {
+            self.dismiss_next(s, &row)?;
         }
         let rest = DataPatch {
             played: None,

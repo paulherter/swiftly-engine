@@ -9,6 +9,7 @@ use engine_domain::*;
 fn open() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    store.nothing_unread();
     (dir, store)
 }
 

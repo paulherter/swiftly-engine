@@ -20,11 +20,11 @@ export async function loadPage(id: string): Promise<Stand['parts']> {
   if (had) return had;
   const steps = id.split('/').slice(1).map((_, i, all) => `../../routes/${all.slice(0, i + 1).join('/')}`);
   const names = [...steps.map((s) => `${s}/+layout.svelte`), `${steps.at(-1)}/+page.svelte`].filter((n) => n in files);
-  const [parts] = await Promise.all([Promise.all(names.map((n) => files[n]().then((m) => m.default))), id === '/settings/music' && musicKnown()]);
+  const [parts] = await Promise.all([Promise.all(names.map((n) => files[n]().then((m) => m.default))), id.startsWith('/settings/requests/music') && musicKnown()]);
   loaded.set(id, parts);
   return parts;
 }
-/** Whether there is music decides who may see the page (routes/settings/music/+page.ts). */
+/** Whether there is music decides who may see the page (routes/settings/requests/music/+page.ts). */
 async function musicKnown() {
   await features.known();
   if (features.musicFetch && !musicFlag.available) await musicFlag.refresh();
@@ -63,22 +63,6 @@ class Here {
     if (had) put(had);
     // The server has new files since this page was opened: the browser takes them by loading anew.
     else loadPage(next.id).then(put, () => loaded.size && location.reload());
-  }
-  /** The field of a form on the page itself that was typed into last; the ones in a sheet belong to the sheet. */
-  #typed: HTMLInputElement | null = null;
-  #sent = false;
-  typing(e: Event) {
-    const f = e.target;
-    if (!(f instanceof HTMLInputElement) || !f.form || f.type === 'search' || f.closest('dialog')) return;
-    [this.#typed, this.#sent] = [f, false];
-  }
-  sending() {
-    this.#sent = true;
-  }
-  /** What was typed is not saved yet: a press beside the window or Escape must not throw it away. */
-  get unsaved(): boolean {
-    const f = this.#typed;
-    return !!f?.isConnected && !!f.value && (!this.#sent || !!f.form?.querySelector('.ad-err'));
   }
   hide() {
     this.#turn++;

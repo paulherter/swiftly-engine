@@ -16,7 +16,7 @@
     <p>{t('Zeig Swiftly den Ordner mit deiner Musik. Künstler, Alben und Cover holt Swiftly selbst.')}</p>
     <a class="prim" href={resolve('/settings/libraries')}><Icon lucide="folder-plus" role="control" />{t('Musikordner hinzufügen')}</a>
   {:else}
-    <p>{why === 'none' ? t('Für dein Konto ist hier nichts freigegeben. Frag den Admin des Servers.') : t('Auf diesem Server liegt noch keine Musik. Der Admin kann in den Einstellungen einen Musikordner hinzufügen.')}</p>
+    <p>{why === 'none' ? t('Für dein Konto ist hier nichts freigegeben. Frag den Administrator des Servers.') : t('Ein Administrator kann Musik hinzufügen oder für dich freigeben.')}</p>
     <a class="prim" href={resolve('/')}>{t('Zurück zu Start')}</a>
   {/if}
 </div>

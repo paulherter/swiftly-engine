@@ -407,8 +407,8 @@ impl HookService {
             .collect()
     }
 
-    /// Handles one call. `Err(Unauthorized)` for a wrong secret; `Busy` once the caller's
-    /// address tried too many wrong ones.
+    /// Handles one call. `Err(Unauthorized)` for a wrong secret; `Busy` for one once the caller's
+    /// address tried too many of them.
     pub fn handle(
         &self,
         app: App,
@@ -416,14 +416,16 @@ impl HookService {
         body: &[u8],
         from: Option<std::net::IpAddr>,
     ) -> Result<Value, EngineError> {
-        let now = (self.steady)();
-        if let Some(wait) = self.fails.blocked(from, now) {
-            return Err(EngineError::Busy {
-                retry_after: std::time::Duration::from_secs(wait),
-            });
-        }
+        // The right secret always counts: an address may stand for more than one caller, and the
+        // wrong ones of somebody else must not hold up an import.
         let want = self.secret()?;
         if !same(&want, secret) {
+            let now = (self.steady)();
+            if let Some(wait) = self.fails.blocked(from, now) {
+                return Err(EngineError::Busy {
+                    retry_after: std::time::Duration::from_secs(wait),
+                });
+            }
             self.fails.failed(from, now);
             return Err(EngineError::Unauthenticated);
         }
@@ -514,18 +516,33 @@ struct HookAddress {
     secret: String,
 }
 
+/// The address a call really comes from (behind a trusted proxy the one it names).
+struct Caller(std::net::IpAddr);
+
+impl axum::extract::FromRequestParts<(Arc<HookService>, engine_core::Core)> for Caller {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        (_, core): &(Arc<HookService>, engine_core::Core),
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Caller(
+            engine_api_jellyfin::extract::client_addr(parts, core).ip,
+        ))
+    }
+}
+
 async fn hook(
-    State(svc): State<Arc<HookService>>,
+    State((svc, _)): State<(Arc<HookService>, engine_core::Core)>,
     UrlPath(addr): UrlPath<HookAddress>,
-    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    Caller(from): Caller,
     body: Bytes,
 ) -> Response {
-    let from = peer.map(|p| p.0.0.ip());
     let HookAddress { app, secret } = addr;
     let Some(app) = App::parse(&app) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let work = tokio::task::spawn_blocking(move || svc.handle(app, &secret, &body, from));
+    let work = tokio::task::spawn_blocking(move || svc.handle(app, &secret, &body, Some(from)));
     let out = match tokio::time::timeout(std::time::Duration::from_secs(30), work).await {
         Ok(out) => out,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -549,11 +566,11 @@ async fn hook(
 }
 
 /// The hook routes, to be merged into the server's router.
-pub fn router(svc: Arc<HookService>) -> Router {
+pub fn router(svc: Arc<HookService>, core: engine_core::Core) -> Router {
     Router::new()
         .route("/swiftly/v1/hooks/{app}/{secret}", post(hook))
         .layer(DefaultBodyLimit::max(512 * 1024))
-        .with_state(svc)
+        .with_state((svc, core))
 }
 
 #[cfg(test)]

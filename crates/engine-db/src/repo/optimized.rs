@@ -1,4 +1,4 @@
-use engine_domain::{EngineError, Id, OptimizedState, OptimizedVersion, Result};
+use engine_domain::{EngineError, Id, OptimizedState, OptimizedVersion, Result, SameCut};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::sql::{DbResult, get_id, idb};
@@ -128,6 +128,79 @@ pub fn touch(tx: &mut Tx<'_>, file: Id, now: i64) -> Result<()> {
         .execute(
             "UPDATE optimized_version SET last_used_at = MAX(last_used_at, ?1) WHERE file_id = ?2",
             params![now, idb(&file)],
+        )
+        .db()?;
+    Ok(())
+}
+
+/// Two files in the order they are stored in.
+fn pair(a: Id, b: Id) -> (Id, Id) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+pub fn same_cut(c: &Connection, a: Id, b: Id) -> Result<Option<SameCut>> {
+    let (a, b) = pair(a, b);
+    c.query_row(
+        "SELECT stamp, same, shift_ms, checked_at FROM same_cut WHERE file_a = ?1 AND file_b = ?2",
+        [idb(&a), idb(&b)],
+        |r| {
+            Ok(SameCut {
+                stamp: r.get(0)?,
+                same: r.get(1)?,
+                shift_ms: r.get(2)?,
+                checked_at: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .db()
+}
+
+pub fn set_same_cut(tx: &mut Tx<'_>, a: Id, b: Id, cut: &SameCut) -> Result<()> {
+    let (a, b) = pair(a, b);
+    tx.conn()
+        .execute(
+            "INSERT INTO same_cut(file_a, file_b, stamp, same, shift_ms, checked_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(file_a, file_b) DO UPDATE SET \
+             stamp = excluded.stamp, same = excluded.same, shift_ms = excluded.shift_ms, \
+             checked_at = excluded.checked_at",
+            params![
+                idb(&a),
+                idb(&b),
+                cut.stamp,
+                cut.same,
+                cut.shift_ms,
+                cut.checked_at
+            ],
+        )
+        .db()?;
+    Ok(())
+}
+
+pub fn line_speed(c: &Connection, user: Id, network: &str) -> Result<Option<(i64, u32)>> {
+    c.query_row(
+        "SELECT measured_at, kbps FROM line_speed WHERE user_id = ?1 AND network = ?2",
+        params![idb(&user), network],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .db()
+}
+
+pub fn set_line_speed(tx: &mut Tx<'_>, user: Id, network: &str, kbps: u32, now: i64) -> Result<()> {
+    tx.conn()
+        .execute(
+            "INSERT INTO line_speed(user_id, network, kbps, measured_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(user_id, network) DO UPDATE SET \
+             kbps = excluded.kbps, measured_at = excluded.measured_at",
+            params![idb(&user), network, kbps, now],
+        )
+        .db()?;
+    tx.conn()
+        .execute(
+            "DELETE FROM line_speed WHERE user_id = ?1 AND network NOT IN (SELECT network \
+             FROM line_speed WHERE user_id = ?1 ORDER BY measured_at DESC LIMIT 20)",
+            [idb(&user)],
         )
         .db()?;
     Ok(())

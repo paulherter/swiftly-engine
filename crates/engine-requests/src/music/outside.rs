@@ -1,9 +1,10 @@
 //! Looking up music that is not on this server. With a Lidarr connected its catalogue answers the
 //! search: it is the one the request goes to, and it holds when MusicBrainz is overloaded.
-//! MusicBrainz stands in for the search and comes first for the pages, because only it knows all
-//! albums of an artist and the songs of an album.
-//! A search does not wait for a slow Lidarr alone: after a moment MusicBrainz is asked as well, and
-//! a Lidarr that is gone gets the pause it has for everything else.
+//! MusicBrainz comes first for the pages, because only it knows all albums of an artist and the songs
+//! of an album.
+//! A search asks both side by side and shows whoever finds something first; what the other one finds
+//! joins it at the next look, the closest to the typed words first. A Lidarr that is gone gets the
+//! pause it has for everything else.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -11,10 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engine_domain::music_requests::{
-    ArtistSoFar, MusicAlbumDetail, MusicArtistDetail, MusicCatalog, MusicSearchResult,
+    ArtistSoFar, MusicAlbumDetail, MusicArtistDetail, MusicArtistHit, MusicCatalog,
+    MusicRequestKind, MusicSearchResult, SearchSoFar,
 };
+use engine_domain::outside_match::closeness;
 use engine_domain::{EngineError, Result};
-use futures_util::future::{Either, select};
 use tokio::sync::oneshot;
 
 use super::MusicRequests;
@@ -23,15 +25,18 @@ use crate::lidarr::LidarrApi;
 
 /// So long one source may take before the other one is asked.
 const PATIENCE: Duration = Duration::from_secs(8);
-/// So long Lidarr has a search to itself before MusicBrainz is asked as well.
+/// So long an artist's page waits before it asks Lidarr's slow catalogue as well.
 const HEAD_START: Duration = Duration::from_millis(1500);
+/// A Lidarr that knows the answer already spares MusicBrainz the question.
+const A_BLINK: Duration = Duration::from_millis(50);
 /// So long a Lidarr that gave no answer may take to say that it is there at all.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(3);
 /// The pause of a Lidarr that is gone (Unix ms), as after its first failed call elsewhere.
 const PAUSE_MS: i64 = 30_000;
-/// Typing the same word again asks nobody.
+/// Typing the same word again asks nobody; later the old answer stands while a new one is fetched.
 const KEEP: Duration = Duration::from_secs(10 * 60);
 const KEEP_MAX: usize = 200;
+const KEEP_AT_MOST: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// So long an answer that is kept takes; whoever is slower has to look for it.
 const AT_ONCE: Duration = Duration::from_millis(200);
@@ -44,6 +49,16 @@ const LATER: Duration = Duration::from_secs(20);
 pub struct ArtistNow {
     pub detail: MusicArtistDetail,
     /// These are only some of the albums.
+    pub partial: bool,
+    /// When to ask again for the rest.
+    pub again: Option<Duration>,
+}
+
+/// What a search found by now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchNow {
+    pub found: MusicSearchResult,
+    /// Somebody who was asked has not answered yet, or only half.
     pub partial: bool,
     /// When to ask again for the rest.
     pub again: Option<Duration>,
@@ -94,64 +109,103 @@ impl MusicRequests {
         Some((cfg.url, api))
     }
 
-    /// Artists and albums by free text.
+    /// Artists and albums by free text, from whoever finds something first.
     pub async fn search_outside(
         &self,
         cat: Option<&dyn MusicCatalog>,
         text: &str,
     ) -> Result<MusicSearchResult> {
+        Ok(self.look_outside(cat, text, false).await?.found)
+    }
+
+    /// The same without waiting for the slower half of a source, and with word of what is missing.
+    pub async fn search_now(
+        &self,
+        cat: Option<&dyn MusicCatalog>,
+        text: &str,
+    ) -> Result<SearchNow> {
+        self.look_outside(cat, text, true).await
+    }
+
+    async fn look_outside(
+        &self,
+        cat: Option<&dyn MusicCatalog>,
+        text: &str,
+        halves: bool,
+    ) -> Result<SearchNow> {
         let q = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if !(2..=100).contains(&q.chars().count()) {
             return Err(EngineError::invalid("q", "2 to 100 characters"));
         }
-        let (mut nothing, mut late) = (None, None);
+        let mut lidarr = None;
         if let Some((url, api)) = self.lidarr_open() {
             let key = (url, q.to_lowercase());
             let known = {
                 let c = self.found.lock().unwrap_or_else(|e| e.into_inner());
                 c.get(&key)
-                    .filter(|(at, _)| at.elapsed() < KEEP)
-                    .map(|(_, r)| r.clone())
+                    .filter(|(at, _)| at.elapsed() < KEEP_AT_MOST)
+                    .map(|(at, r)| (at.elapsed() < KEEP, r.clone()))
             };
-            if let Some(r) = known {
-                return Ok(r);
+            if let Some((young, r)) = known {
+                if !young {
+                    drop(self.ask_lidarr(api, key, q.clone()));
+                }
+                // What MusicBrainz was asked beside it joins in; it is not asked for more.
+                let more = cat.and_then(|c| c.search_kept(&q)).unwrap_or(SearchSoFar {
+                    whole: true,
+                    ..SearchSoFar::default()
+                });
+                return Ok(together(&q, Some(r), Some(more), false));
             }
-            let mut answer = self.ask_lidarr(api, key, q.clone());
-            let in_time = if cat.is_some() {
-                tokio::time::timeout(HEAD_START, &mut answer).await
-            } else {
-                Ok((&mut answer).await)
-            };
-            match in_time {
-                Ok(Ok(Some(r))) if any(&r) => return Ok(r),
-                Ok(r) => nothing = r.ok().flatten(),
-                Err(_) => late = Some(answer),
-            }
+            lidarr = Some(self.ask_lidarr(api, key, q.clone()));
         }
-        let Some(cat) = cat else {
-            return nothing.ok_or_else(silent);
-        };
-        let brainz = cat.search(&q);
-        // Whoever finds something first; what only one of them finds counts as well.
-        let found = match late {
-            None => brainz.await,
-            Some(late) => match select(brainz, late).await {
-                Either::Left((Ok(r), _)) if any(&r) => return Ok(r),
-                Either::Left((r, late)) => {
-                    nothing = late.await.ok().flatten();
-                    r
+        let mut pause = std::pin::pin!(tokio::time::sleep(if lidarr.is_some() {
+            A_BLINK
+        } else {
+            Duration::ZERO
+        }));
+        let mut brainz = std::pin::pin!(async {
+            pause.as_mut().await;
+            match cat {
+                Some(c) if halves => c.search_so_far(&q).await,
+                Some(c) => c.search(&q).await.map(|found| SearchSoFar {
+                    found,
+                    whole: true,
+                    reading: false,
+                }),
+                None => Err(silent()),
+            }
+        });
+        let from = tokio::time::Instant::now();
+        let (mut ours, mut theirs) = (None, None);
+        loop {
+            tokio::select! {
+                biased;
+                r = async { lidarr.as_mut()?.await.ok()? }, if lidarr.is_some() => {
+                    lidarr = None;
+                    ours = r;
+                    if ours.as_ref().is_some_and(any) {
+                        let asked = cat.is_some() && theirs.is_none() && from.elapsed() >= A_BLINK;
+                        let said = theirs.and_then(Result::ok);
+                        return Ok(together(&q, ours, said, asked));
+                    }
                 }
-                Either::Right((Ok(Some(r)), _)) if any(&r) => return Ok(r),
-                Either::Right((r, brainz)) => {
-                    nothing = r.ok().flatten();
-                    brainz.await
+                r = &mut brainz, if theirs.is_none() => {
+                    if r.as_ref().is_ok_and(|r| any(&r.found)) {
+                        return Ok(together(&q, None, r.ok(), lidarr.is_some()));
+                    }
+                    theirs = Some(r);
                 }
-            },
-        };
-        match (found, nothing) {
-            (_, Some(r)) if any(&r) => Ok(r),
-            (Err(_), Some(r)) => Ok(r),
-            (r, _) => r,
+            }
+            if lidarr.is_none()
+                && let Some(said) = theirs.take()
+            {
+                return match (said, ours) {
+                    // That one of them knows nothing does not say that there is nothing.
+                    (Err(e), ours) if !ours.as_ref().is_some_and(any) => Err(e),
+                    (said, ours) => Ok(together(&q, ours, said.ok(), false)),
+                };
+            }
         }
     }
 
@@ -266,7 +320,14 @@ impl MusicRequests {
             let r = tokio::time::timeout(PATIENCE, api.artist_kept(mbid)).await;
             r.ok()?.ok()?
         };
-        let moment = tokio::time::sleep(HEAD_START);
+        // With something to show nobody waits for the rest: it is on its way, and the page asks again.
+        let asked = if known.is_none() {
+            self.artist_asked_for(mbid)
+        } else {
+            None
+        };
+        let something = known.is_some() || asked.is_some();
+        let moment = tokio::time::sleep(if something { A_BLINK } else { HEAD_START });
         tokio::pin!(kept, moment);
         let mut looked = false;
         loop {
@@ -280,7 +341,7 @@ impl MusicRequests {
                 facts = self.ask_artist(k);
             }
             let over = said.is_some() && looked && facts.is_none();
-            if over || (known.is_some() && late) {
+            if over || ((known.is_some() || asked.is_some()) && late) {
                 break;
             }
             tokio::select! {
@@ -304,7 +365,7 @@ impl MusicRequests {
             Some(Err(EngineError::Busy { retry_after })) => (*retry_after).clamp(LATER, 6 * LATER),
             Some(_) => LATER,
         };
-        match (known, said) {
+        match (known.or(asked), said) {
             (Some(detail), _) => Ok(Some(ArtistNow {
                 detail,
                 partial: true,
@@ -313,6 +374,22 @@ impl MusicRequests {
             (None, Some(r)) => r.map(|_| None),
             (None, None) => Err(silent()),
         }
+    }
+
+    /// The name of an artist somebody asked for: known without any source.
+    fn artist_asked_for(&self, mbid: &str) -> Option<MusicArtistDetail> {
+        let all = self.every(None).ok()?;
+        let r = (all.into_iter())
+            .find(|r| r.kind == MusicRequestKind::Artist && r.mbid.eq_ignore_ascii_case(mbid))?;
+        Some(MusicArtistDetail {
+            artist: MusicArtistHit {
+                mbid: r.mbid,
+                name: r.title,
+                disambiguation: None,
+                country: None,
+            },
+            albums: Vec::new(),
+        })
     }
 
     fn artist_heard(&self, key: &(String, String)) -> Option<MusicArtistDetail> {
@@ -343,6 +420,43 @@ impl MusicRequests {
             let _ = tell.send(r);
         });
         Some(answer)
+    }
+}
+
+/// What both found, each once, the closest to the typed words first. `waiting`: one of them has not
+/// answered yet.
+fn together(
+    q: &str,
+    lidarr: Option<MusicSearchResult>,
+    brainz: Option<SearchSoFar>,
+    waiting: bool,
+) -> SearchNow {
+    let mut found = lidarr.unwrap_or_default();
+    let mut waiting = waiting;
+    let mut partial = waiting;
+    if let Some(more) = brainz {
+        waiting |= more.reading;
+        partial |= waiting || !more.whole;
+        for a in more.found.artists {
+            if !found.artists.iter().any(|b| b.mbid == a.mbid) {
+                found.artists.push(a);
+            }
+        }
+        for a in more.found.albums {
+            if !found.albums.iter().any(|b| b.mbid == a.mbid) {
+                found.albums.push(a);
+            }
+        }
+    }
+    let near =
+        |title: &str, by: Option<&str>| std::cmp::Reverse(closeness(q, title, by.as_slice()));
+    found.artists.sort_by_cached_key(|a| near(&a.name, None));
+    let by = |a: &engine_domain::music_requests::MusicAlbumHit| near(&a.title, a.artist.as_deref());
+    found.albums.sort_by_cached_key(by);
+    SearchNow {
+        found,
+        partial,
+        again: partial.then_some(if waiting { SOON } else { LATER }),
     }
 }
 

@@ -1,109 +1,89 @@
 <script lang="ts">
+  // What this person may do with requests. Every right keeps its own ring in the sheet of its row; only what was flipped is sent.
+  import { onMount } from 'svelte';
+  import { admin, type QuotaDefaults } from '#lib/api/admin';
   import { t } from '#lib/i18n';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import { openMenu } from '#lib/parts/menu';
   import type { SignName } from '#lib/parts/Sign.svelte';
-  import { onMount } from 'svelte';
-  import { admin, type WishRights } from '#lib/api/admin';
-  import Form from '#lib/settings/Form.svelte';
-  import { counts, spans } from '#lib/settings/quota';
-  import { one } from '#lib/settings/person.svelte';
-  import { place } from '#lib/settings/place.svelte';
-  import { RIGHTS, hasBits, limitWord, noLimit, withBits } from '#lib/settings/wish';
-  import { MUSIC, musicHas, musicLimitWord, musicWith, type MusicRightsView } from '#lib/music-rights';
   import { AUTO_SWITCHES } from '#lib/requests';
+  import Form, { type FormField } from '#lib/settings/Form.svelte';
+  import { AS_ALL, after, chosen, limitAfter, limitOf, options, twoSpans, word, type Row } from '#lib/settings/person-requests';
+  import { one } from '#lib/settings/person.svelte';
+  import PickSheet from '#lib/settings/PickSheet.svelte';
+  import { place } from '#lib/settings/place.svelte';
+  import { counts, spans } from '#lib/settings/quota';
+  import { RIGHTS, hasBits, withBits } from '#lib/settings/wish';
   import { features } from '#lib/state/features.svelte';
   $effect(() => void (place.title = t('Anfragen')));
 
-  let own = $state(false);
-  let ownMusic = $state(false);
-  /** What needs no approval from anybody, so this switch is not all there is to it. */
+  /** What needs no approval from anybody, so this row is not all there is to it. */
   let forAll = $state('');
-  onMount(() => void admin.wishAuto().then((a) => (forAll = AUTO_SWITCHES.filter((s) => a[s.id]).map((s) => t(s.label)).join(', ')), () => undefined));
-  type Right = (typeof RIGHTS)[number];
-  const right = (id: Right['id']) => RIGHTS.find((r) => r.id === id) as Right;
-  const menu = (b: HTMLElement, r: WishRights) =>
-    openMenu(b, {
-      title: t('Limit'),
-      rows: [
-        { label: t('Wie alle'), on: r.quotaInherit, pick: () => void one.setRights({ quotaInherit: true }) },
-        { label: t('Kein Limit'), on: !r.quotaInherit && noLimit(r), pick: () => void one.setRights({ quotaInherit: false, quotaMovies: null, quotaSeries: null, quotaSeasons: null }) },
-        { label: t('Eigenes …'), on: !r.quotaInherit && !noLimit(r), pick: () => void (own = true) }
-      ]
-    });
-  const num = (s: string) => (s === '' ? null : Number(s));
-  const musicMenu = (b: HTMLElement, r: MusicRightsView) =>
-    openMenu(b, {
-      title: t('Limit'),
-      rows: [
-        { label: t('Wie alle'), on: r.quotaInherit, pick: () => void one.setMusic({ quotaInherit: true }) },
-        { label: t('Kein Limit'), on: !r.quotaInherit && r.quotaAlbums == null, pick: () => void one.setMusic({ quotaInherit: false, quotaAlbums: null }) },
-        { label: t('Eigenes …'), on: !r.quotaInherit && r.quotaAlbums != null, pick: () => void (ownMusic = true) }
-      ]
-    });
-  async function saveMusic(v: Record<string, string>) {
-    if (!(await one.setMusic({ quotaInherit: false, quotaAlbums: num(v.albums), quotaDays: Number(v.days) }))) return t('Das hat nicht geklappt');
+  let base = $state<{ film: QuotaDefaults | null; music: { albums: number | null; days: number } | null }>({ film: null, music: null });
+  onMount(() => {
+    void admin.wishAuto().then((a) => (forAll = AUTO_SWITCHES.filter((s) => a[s.id]).map((s) => t(s.label)).join(', ')), () => undefined);
+    void admin.wishQuota().then((film) => (base = { ...base, film }), () => undefined);
+    if (features.music) void admin.musicQuota().then((music) => (base = { ...base, music }), () => undefined);
+  });
+  const film = $derived(one.view.kind === 'ready' ? one.view.data.rights : null);
+  const music = $derived(one.view.kind === 'ready' ? one.view.data.music : null);
+  const perms = $derived({ film: film?.perm ?? null, music: music?.perm ?? null });
+
+  let sheet = $state<Row | 'limit' | null>(null);
+  const NAMES: Record<Row, string> = { allowed: t('Erlaubt'), auto: t('Automatisch freigeben'), others: t('Anfragen anderer') };
+  function put(row: Row, now: string[]) {
+    sheet = null;
+    const next = after(row, perms, now);
+    if (next.film !== undefined) void one.setRights({ perm: next.film });
+    if (next.music !== undefined) void one.setMusic({ perm: next.music });
   }
+  const WISH = RIGHTS.find((r) => r.id === 'autoRequest')!.mask;
+
+  const limit = $derived(limitOf(film, music));
+  const LIMITS = { all: t('Wie alle'), none: t('Kein Limit'), own: t('Eigenes') };
+  const menu = (b: HTMLElement) =>
+    openMenu(b, {
+      title: t('Limit'),
+      rows: [
+        { label: LIMITS.all, on: limit === 'all', pick: () => void (film && one.setRights({ quotaInherit: true }), music && one.setMusic({ quotaInherit: true })) },
+        { label: LIMITS.none, on: limit === 'none', pick: () => void (film && one.setRights({ quotaInherit: false, quotaMovies: null, quotaSeries: null, quotaSeasons: null }), music && one.setMusic({ quotaInherit: false, quotaAlbums: null })) },
+        { label: t('Eigenes …'), on: limit === 'own', pick: () => void (sheet = 'limit') }
+      ]
+    });
+  const fields = $derived.by((): FormField[] => {
+    const many = (key: string, label: string, saved: number | null | undefined, follows: boolean): FormField => ({ key, label, list: [[AS_ALL, t('Wie alle')], ...counts(follows ? null : (saved ?? null))], value: follows ? AS_ALL : String(saved ?? '') });
+    const days = film && !film.quotaInherit ? film.quotaDays : music && !music.quotaInherit ? music.quotaDays : (base.film?.days ?? base.music?.days ?? 7);
+    return [
+      ...(film ? [many('movies', t('Filme'), film.quotaMovies, film.quotaInherit), many('series', t('Serien'), film.quotaSeries, film.quotaInherit), many('seasons', t('Staffeln'), film.quotaSeasons, film.quotaInherit)] : []),
+      ...(music ? [many('albums', t('Alben'), music.quotaAlbums, music.quotaInherit)] : []),
+      { key: 'days', label: t('Zeitraum'), list: spans(days || 7), value: String(days || 7) },
+      ...(music && twoSpans(film, music) ? [{ key: 'musicDays', label: t('Zeitraum für Musik'), list: spans(music.quotaDays), value: String(music.quotaDays) }] : [])
+    ];
+  });
   async function save(v: Record<string, string>) {
-    if (!(await one.setRights({ quotaInherit: false, quotaMovies: num(v.movies), quotaSeries: num(v.series), quotaSeasons: num(v.seasons), quotaDays: Number(v.days) }))) return t('Das hat nicht geklappt');
+    const next = limitAfter(v, film, music, base);
+    if (next.film && !(await one.setRights(next.film))) return t('Das hat nicht geklappt');
+    if (next.music && !(await one.setMusic(next.music))) return t('Das hat nicht geklappt');
   }
 </script>
 
-{#if one.view.kind === 'ready' && one.view.data.rights}
-  {@const r = one.view.data.rights}
-  {#snippet flag(id: Right['id'], n: SignName)}
-    {@const x = right(id)}
-    {@const on = hasBits(r.perm, x.mask)}
-    <Cell {n} title={t(x.label)} sub={id === 'autoApprove' && forAll ? t('Für alle schon an: {what}', { what: forAll }) : undefined} {on} onclick={() => void one.setRights({ perm: withBits(r.perm, x.mask, !on) })} />
-  {/snippet}
-  <Cells title={one.view.data.music ? t('Filme und Serien') : undefined}>
-    {@render flag('request', 'requests')}
-    {@render flag('request4k', 'requests')}
-    {@render flag('autoApprove', 'check')}
-    {#if features.on('wish-overrides')}{@render flag('autoRequest', 'bookmarkO')}{/if}
-    {@render flag('view', 'eye')}
-    {@render flag('manage', 'sliders')}
+{#snippet row(id: Row, n: SignName)}
+  {@const all = options(id, perms)}
+  {@const sub = id === 'auto' && forAll ? t('Für alle schon an: {what}', { what: forAll }) : undefined}
+  {#if all.length === 1}{@const on = chosen(id, perms).length > 0}<Cell {n} title={NAMES[id]} {sub} {on} onclick={() => put(id, on ? [] : [all[0]![0]])} />
+  {:else}<Cell {n} title={NAMES[id]} {sub} value={word(id, perms)} end="go" onclick={() => (sheet = id)} />{/if}
+{/snippet}
+
+{#if film || music}
+  <Cells>
+    {@render row('allowed', 'requests')}
+    {@render row('auto', 'check')}
+    {#if film && features.on('wish-overrides')}{@const on = hasBits(film.perm, WISH)}<Cell n="bookmarkO" title={t('Von der Merkliste anfragen')} {on} onclick={() => void one.setRights({ perm: withBits(film.perm, WISH, !on) })} />{/if}
+    {#if film && features.deleteRequests}{@const on = film.askDelete !== false}<Cell n="trash" title={t('Löschen anfragen')} {on} onclick={() => void one.setRights({ askDelete: !on })} />{/if}
+    {@render row('others', 'eye')}
+    <Cell n="gauge" title={t('Limit')} value={LIMITS[limit]} end="menu" onclick={(e) => menu(e.currentTarget)} />
   </Cells>
-  <Cells><Cell n="gauge" title={t('Limit')} value={limitWord(r)} end="menu" onclick={(e) => menu(e.currentTarget, r)} /></Cells>
-  {#if own}
-    <Form
-      title={t('Eigenes Limit')}
-      ok={t('Speichern')}
-      fields={[
-        { key: 'movies', label: t('Filme'), list: counts(r.quotaMovies), value: r.quotaInherit ? '5' : String(r.quotaMovies ?? '') },
-        { key: 'series', label: t('Serien'), list: counts(r.quotaSeries), value: r.quotaInherit ? '3' : String(r.quotaSeries ?? '') },
-        { key: 'seasons', label: t('Staffeln'), list: counts(r.quotaSeasons), value: r.quotaInherit ? '10' : String(r.quotaSeasons ?? '') },
-        { key: 'days', label: t('Zeitraum'), list: spans(r.quotaDays), value: String(r.quotaDays || 7) }
-      ]}
-      {save}
-      close={() => (own = false)}
-    />
-  {/if}
 {/if}
-{#if one.view.kind === 'ready' && one.view.data.music}
-  {@const m = one.view.data.music}
-  {#snippet flagMusic(bit: number, n: SignName, title: string)}
-    {@const on = musicHas(m.perm, bit)}
-    <Cell {n} {title} {on} onclick={() => void one.setMusic({ perm: musicWith(m.perm, bit, !on) })} />
-  {/snippet}
-  <Cells title={t('Musik')}>
-    {@render flagMusic(MUSIC.request, 'music', t('Musik anfragen'))}
-    {@render flagMusic(MUSIC.autoApprove, 'check', t('Automatisch freigeben'))}
-    {@render flagMusic(MUSIC.view, 'eye', t('Anfragen anderer sehen'))}
-    {@render flagMusic(MUSIC.manage, 'sliders', t('Anfragen verwalten'))}
-  </Cells>
-  <Cells><Cell n="gauge" title={t('Limit')} value={musicLimitWord(m)} end="menu" onclick={(e) => musicMenu(e.currentTarget, m)} /></Cells>
-  {#if ownMusic}
-    <Form
-      title={t('Eigenes Limit')}
-      ok={t('Speichern')}
-      fields={[
-        { key: 'albums', label: t('Alben'), list: counts(m.quotaAlbums), value: m.quotaInherit ? '5' : String(m.quotaAlbums ?? '') },
-        { key: 'days', label: t('Zeitraum'), list: spans(m.quotaDays), value: String(m.quotaDays || 7) }
-      ]}
-      save={saveMusic}
-      close={() => (ownMusic = false)}
-    />
-  {/if}
-{/if}
+{#if sheet === 'limit'}<Form title={t('Eigenes Limit')} ok={t('Speichern')} {fields} {save} close={() => (sheet = null)} />
+{:else if sheet}{@const id = sheet}<PickSheet title={NAMES[id]} list={options(id, perms)} chosen={chosen(id, perms)} done={(now) => put(id, now)} />{/if}

@@ -92,7 +92,6 @@ async fn tiles_playlist(
     let ms = source(&a)?;
     let s = a.session.clone();
     let set = blocking(&st.core, move |c| c.trickplay_set(&s, item, ms, width)).await?;
-    st.core.trickplay_touch(&set);
     let body = engine_ffmpeg::trickplay::playlist(&set.info, &suffix(&a, ms));
     let mut r = Response::new(Body::from(body));
     r.headers_mut()

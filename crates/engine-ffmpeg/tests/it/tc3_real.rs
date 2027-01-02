@@ -221,10 +221,13 @@ fn real_encodes() {
             burn_sub: None,
             burn_size: None,
             hw_decode: c.dec,
+            hw_overlay: false,
+            hw_deinterlace: false,
             tone: c.tone,
             low_power: false,
             ass: c.ass.map(|n| AssBurn { sub_pos: n }),
             deinterlace: false,
+            cpu: Default::default(),
         };
         let _ = c.height;
         let t0 = std::time::Instant::now();

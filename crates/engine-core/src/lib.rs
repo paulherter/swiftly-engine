@@ -9,18 +9,25 @@ pub mod advanced;
 mod appauth;
 pub mod audio_copy;
 pub mod audio_out;
+mod because;
 pub mod bookmarks;
 mod vault;
+pub use old_server::OldServer;
 pub use vault::PasswordVault;
 mod browse;
+mod called;
 mod collections;
 pub mod conditions;
+mod facts;
 mod find;
 mod fit;
 mod follow;
+pub mod groups;
 pub mod identity;
 mod invite;
+pub mod levels;
 mod library;
+pub mod list_rule;
 mod live;
 mod live_feed;
 pub mod livetv;
@@ -31,9 +38,11 @@ mod missing;
 pub mod music_affinity;
 pub mod music_mix;
 pub mod music_queue;
+pub mod music_sound;
 mod next;
 mod nfo_write;
 mod notice_relay;
+mod old_server;
 pub mod optimized;
 mod place;
 mod plan;
@@ -55,11 +64,13 @@ pub use stream_grant::{GRANT_CAP, GRANT_TTL_MS};
 pub mod settings;
 pub mod subs;
 pub mod subs_remote;
+pub mod syncplay;
 pub mod tcswitch;
 mod tracks;
 pub mod transcode;
 mod trickplay;
 mod userdata;
+mod watch_sync;
 
 use std::sync::Arc;
 
@@ -69,12 +80,15 @@ use engine_domain::{
     SettingRepo, SyncRepo, UserItemDataRepo, UserRepo,
 };
 
-pub use accounts::{ARRIVALS_KEY, DISPLAY_PREFS_KEY, HOME_LAYOUT_KEY};
+pub use accounts::{APP_CARD_KEYS, ARRIVALS_KEY, DISPLAY_PREFS_KEY, HOME_LAYOUT_KEY};
+pub use because::Because;
 pub use browse::Facets;
+pub use engine_ffmpeg::hw::Tuning;
+pub use facts::SongFacts;
 pub use invite::{InviteError, InviteInfo};
 pub use library::{
     ArtistSlot, BookChapter, BookPart, BookView, ItemView, MusicRefs, NextUpQuery, PartView,
-    SourceView, part_at,
+    SourceView, one_artist_named, part_at,
 };
 pub use library::{EpisodeQuery, LatestQuery, TitleSight, neighbours};
 pub use live::{DeviceCaps, NowPlaying, SessionView};
@@ -82,8 +96,8 @@ pub use live_feed::{LIVE_FORMAT_CODE, LIVE_FORMAT_TEXT, LiveRules, LiveWatch};
 pub use next::{NextMode, SEASON_AT_ONCE, SeriesNext};
 pub use place::Place;
 pub use plan::{
-    Decision, DirectPlayDecider, LadderDecider, PlanInput, PlayGrant, PlaySession, PlaybackDecider,
-    SIGNED_URL_EXTRA_MS, subtitle_need_for,
+    Decision, DirectPlayDecider, LadderDecider, PlanAsk, PlanInput, PlayGrant, PlaySession,
+    PlaybackDecider, SIGNED_URL_EXTRA_MS, subtitle_need_for,
 };
 pub use play::{
     ImageFile, MAX_IMAGE_BYTES, MAX_RESUME_PCT, MIN_RESUME_DURATION_MS, MIN_RESUME_PCT, PlayExtra,
@@ -92,10 +106,19 @@ pub use play::{
 };
 pub use playlists::PlaylistItem;
 pub use session::{HOME_UNSURE, LoginOk, LoginRequest, SEERR_APP, SEERR_DEVICE_PREFIX, Session};
-pub use swiftly_naming::{artist_key, split_artist_names};
+pub use swiftly_naming::{artist_key as artist_id_key, split_artist_names};
 pub use tracks::{TRACKS_KEY, TrackWish};
 pub use trickplay::TrickplaySet;
 pub use userdata::{DataPatch, Home};
+
+/// What two spellings of one artist's name share: the same the scanner goes by ("Beyoncé", "Beyonce";
+/// "AC/DC", "ACDC"). For comparing only; an id made of a name stays with [`artist_id_key`].
+pub fn artist_key(name: &str) -> String {
+    match engine_domain::namesakes::one_name(name) {
+        key if key.is_empty() => artist_id_key(name),
+        key => key,
+    }
+}
 
 /// All repositories the use cases need. Build it from one object that implements them all
 /// (`engine-db`, `FakeRepos`) with [`Repos::from_one`].
@@ -160,10 +183,19 @@ pub struct CoreConfig {
 /// Cached NextUp answers: (user, query) -> (time, state of the library, views).
 pub(crate) type NextCache = std::collections::HashMap<(Id, String), (i64, u64, Vec<ItemView>)>;
 
+/// Lists that fill themselves, as they were worked out last: (user, list) -> (time, state of the library, rule, entries).
+pub(crate) type RuleLists =
+    std::collections::HashMap<(Id, Id), (i64, u64, String, Arc<Vec<engine_domain::PlaylistEntry>>)>;
+
 /// Failed logins per (user, client ip): `(failures, locked_until, last_failure)`.
 pub type FailMap = std::collections::HashMap<(Id, String), (u32, i64, i64)>;
 
+/// What a server is called that nobody gave a name.
+pub const DEFAULT_SERVER_NAME: &str = "Swiftly Engine";
+
 pub(crate) struct Inner {
+    /// The id the apps know this server by: `config.server_id` until an import or the administrator sets another.
+    pub server_id: std::sync::RwLock<Id>,
     pub repos: Repos,
     pub config: CoreConfig,
     pub qc: QuickConnectStore,
@@ -186,11 +218,15 @@ pub(crate) struct Inner {
     pub image_edit: std::sync::Mutex<()>,
     /// Metadata reads (genres, people) and the Identify provider; both optional.
     pub meta: Option<Arc<dyn engine_domain::MetaRepo>>,
+    /// Told which titles somebody looks at without a poster.
+    pub poster_wishes: Option<Arc<engine_domain::PosterWishes>>,
     pub identifier: Option<Arc<dyn engine_domain::Identifier>>,
     /// Identify for albums and artists (MusicBrainz); optional.
     pub music_identifier: Option<Arc<dyn engine_domain::music_requests::MusicIdentifier>>,
     pub image_svc: Option<engine_images::ImageService>,
     pub transcoder: Option<engine_ffmpeg::TranscodeManager>,
+    /// The zone of the machine ([`Core::schedule_zone`]).
+    pub host_zone: Option<String>,
     pub trickplay_cache: Option<std::path::PathBuf>,
     /// What the list routes last saw of a file's trickplay set (`None` = no set), so a page of
     /// 100 rows does not read 100 files again and again.
@@ -210,6 +246,8 @@ pub(crate) struct Inner {
     pub optimized: Option<Arc<dyn engine_domain::OptimizedRepo>>,
     /// Invite links (IMP-4); `None` = off.
     pub invites: Option<Arc<dyn engine_domain::InviteRepo>>,
+    /// The server people came from; `None` = nobody to ask.
+    pub old_server: Option<Arc<dyn OldServer>>,
     /// The activity log (OPS-2); `None` = lines only go to the live hub.
     pub activity: Option<Arc<dyn engine_domain::ActivityRepo>>,
     /// Playlists (PL-1); `None` = off.
@@ -231,6 +269,10 @@ pub(crate) struct Inner {
     pub shuffle_seeds: std::sync::Mutex<std::collections::HashMap<(Id, blake3::Hash), u64>>,
     /// Last measured line speed per person (Unix ms, kbit/s), from the bandwidth tests (OPT-2).
     pub bandwidth: std::sync::Mutex<std::collections::HashMap<Id, (i64, u32)>>,
+    /// Pairs of files that are being compared right now, see `levels`.
+    pub cut_checks: std::sync::Mutex<std::collections::HashSet<(Id, Id)>>,
+    /// A player here plays lists of levels: only then files are compared before somebody plays them.
+    pub levels_asked: std::sync::atomic::AtomicBool,
     /// The kept speeds were read back from the settings once (an empty map is a valid state).
     pub bandwidth_restored: std::sync::atomic::AtomicBool,
     /// Bound grants for token-less stream requests (see `stream_grant`).
@@ -254,8 +296,10 @@ pub(crate) struct Inner {
     /// PIN locks from a clock that ran ahead: `(stored end, the end that holds)` per user.
     pub pin_ahead: std::sync::Mutex<std::collections::HashMap<Id, (i64, i64)>>,
     pub last_prune: std::sync::Mutex<i64>,
-    pub proxies: engine_auth::TrustedProxies,
+    pub proxies: std::sync::RwLock<engine_auth::TrustedProxies>,
     pub neighbours: Arc<engine_auth::NeighbourWatch>,
+    /// The last [`Core::size_counts`] and when it was made.
+    size_counts: std::sync::Mutex<Option<(std::time::Instant, [engine_domain::SizeCounts; 2])>>,
     /// When the log last named a proxy that sends no forward header.
     pub quiet_proxy_said: std::sync::Mutex<Option<std::time::Instant>>,
     /// Item images may load without a token (Jellyfin-compatible default); off = a token is required (SEC-S1).
@@ -280,14 +324,19 @@ pub(crate) struct Inner {
     pub busy_users: std::sync::Mutex<std::collections::HashSet<Id>>,
     /// 30 s cache of NextUp results: (user, query) -> (time, views).
     pub next_cache: std::sync::Mutex<NextCache>,
+    pub rule_lists: std::sync::Mutex<RuleLists>,
     /// Last `play_event` per (device, kind).
     pub event_last: std::sync::Mutex<std::collections::HashMap<(Id, &'static str), i64>>,
     /// Last `last_used_at` write per API key.
     pub key_touch: std::sync::Mutex<std::collections::HashMap<Id, i64>>,
     pub hub: engine_hub::Hub,
+    /// SyncPlay groups (watch together).
+    pub groups: std::sync::Mutex<groups::Groups>,
     pub plans: plan::PlanState,
     /// Similar music: tables, lookups and the per-person candidate pools.
     pub affinity: music_affinity::AffinityState,
+    /// Songs that sound alike: the repo and the index in memory.
+    pub sound: music_sound::SoundState,
     /// Followed artists.
     pub follows: Option<Arc<dyn engine_domain::follow::ArtistFollowRepo>>,
 }
@@ -322,6 +371,7 @@ impl Core {
     ) -> Self {
         Core {
             inner: Arc::new(Inner {
+                server_id: std::sync::RwLock::new(config.server_id),
                 repos,
                 config,
                 qc: QuickConnectStore::new(QcLimits::default()),
@@ -342,9 +392,11 @@ impl Core {
                 setup_lock: std::sync::Mutex::new(()),
                 meta: None,
                 identifier: None,
+                poster_wishes: None,
                 music_identifier: None,
                 image_svc: None,
                 transcoder: None,
+                host_zone: None,
                 trickplay_cache: None,
                 trickplay_seen: std::sync::Mutex::default(),
                 audio_builds: Arc::default(),
@@ -354,6 +406,7 @@ impl Core {
                 segments: None,
                 optimized: None,
                 invites: None,
+                old_server: None,
                 activity: None,
                 playlists: None,
                 livetv: None,
@@ -365,6 +418,8 @@ impl Core {
                 play_order: std::sync::Mutex::default(),
                 shuffle_seeds: std::sync::Mutex::new(std::collections::HashMap::new()),
                 bandwidth: std::sync::Mutex::new(std::collections::HashMap::new()),
+                cut_checks: std::sync::Mutex::new(std::collections::HashSet::new()),
+                levels_asked: std::sync::atomic::AtomicBool::new(false),
                 bandwidth_restored: std::sync::atomic::AtomicBool::new(false),
                 stream_grants: std::sync::Mutex::new(std::collections::HashMap::new()),
                 fails: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -375,10 +430,11 @@ impl Core {
                 pin_fails: std::sync::Mutex::new(std::collections::HashMap::new()),
                 pin_ahead: std::sync::Mutex::new(std::collections::HashMap::new()),
                 last_prune: std::sync::Mutex::new(0),
-                proxies: engine_auth::TrustedProxies::loopback_only(),
+                proxies: std::sync::RwLock::new(engine_auth::TrustedProxies::loopback_only()),
                 neighbours: Arc::new(engine_auth::NeighbourWatch::fixed(
                     engine_auth::Neighbours::default(),
                 )),
+                size_counts: std::sync::Mutex::new(None),
                 quiet_proxy_said: std::sync::Mutex::new(None),
                 anonymous_images: true,
                 hide_books_and_photos: false,
@@ -390,11 +446,14 @@ impl Core {
                 queue_lock: std::sync::Mutex::new(()),
                 busy_users: std::sync::Mutex::new(std::collections::HashSet::new()),
                 next_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+                rule_lists: std::sync::Mutex::new(std::collections::HashMap::new()),
                 event_last: std::sync::Mutex::new(std::collections::HashMap::new()),
                 key_touch: std::sync::Mutex::new(std::collections::HashMap::new()),
                 hub: engine_hub::Hub::default(),
+                groups: std::sync::Mutex::new(groups::Groups::default()),
                 plans: plan::PlanState::new(),
                 affinity: music_affinity::AffinityState::default(),
+                sound: music_sound::SoundState::default(),
                 follows: None,
             }),
         }
@@ -450,7 +509,7 @@ impl Core {
     /// construction.
     pub fn with_trusted_proxies(mut self, proxies: engine_auth::TrustedProxies) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.proxies = proxies;
+            inner.proxies = std::sync::RwLock::new(proxies);
         }
         self
     }
@@ -507,10 +566,36 @@ impl Core {
         self.inner.anonymous_images
     }
 
+    /// Who can say whether a password from before the move is right.
+    pub fn with_old_server(mut self, old: Arc<dyn OldServer>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.old_server = Some(old);
+        } else {
+            debug_assert!(
+                false,
+                "Core::with_* must be called before the Core is cloned"
+            );
+        }
+        self
+    }
+
     /// Genres, studios and people on items.
     pub fn with_meta(mut self, meta: Arc<dyn engine_domain::MetaRepo>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.meta = Some(meta);
+        } else {
+            debug_assert!(
+                false,
+                "Core::with_* must be called before the Core is cloned"
+            );
+        }
+        self
+    }
+
+    /// The lists say here which titles they showed without a poster. Call right after construction.
+    pub fn with_poster_wishes(mut self, wishes: Arc<engine_domain::PosterWishes>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.poster_wishes = Some(wishes);
         } else {
             debug_assert!(
                 false,
@@ -528,8 +613,7 @@ impl Core {
         x_forwarded_for: Option<&str>,
     ) -> engine_auth::ClientAddr {
         self.inner.neighbours.with(|near| {
-            self.inner
-                .proxies
+            self.proxies()
                 .resolve_among(near, peer, forwarded, x_forwarded_for)
         })
     }
@@ -579,7 +663,25 @@ impl Core {
     /// True when the socket peer is loopback or in `trusted_proxies`: only then are forward
     /// headers (`X-Forwarded-For`, `X-Forwarded-Proto`) believed.
     pub fn is_trusted_proxy(&self, peer: std::net::IpAddr) -> bool {
-        self.inner.proxies.is_trusted(peer)
+        self.proxies().is_trusted(peer)
+    }
+
+    fn proxies(&self) -> std::sync::RwLockReadGuard<'_, engine_auth::TrustedProxies> {
+        self.inner
+            .proxies
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The proxies an administrator confirmed by their address, besides `trusted_proxies`. Counts from the
+    /// next request on.
+    pub fn confirm_proxies(&self, list: &[std::net::IpAddr]) {
+        let mut p = self
+            .inner
+            .proxies
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *p = p.with_confirmed(list);
     }
 
     /// Search and identify by hand (`/Items/RemoteSearch/*`).
@@ -627,10 +729,14 @@ impl Core {
     /// Remux and transcode (`engine-ffmpeg`). Without it every playback is Direct Play.
     pub fn with_transcoder(mut self, t: engine_ffmpeg::TranscodeManager) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.live_feeds = Some(engine_livetv::hub::FeedHub::new(
-                t.ffmpeg().to_path_buf(),
-                t.cache().join("livefeed"),
-            ));
+            let cards = t.clone();
+            inner.live_feeds = Some(
+                engine_livetv::hub::FeedHub::new(
+                    t.ffmpeg().to_path_buf(),
+                    t.cache().join("livefeed"),
+                )
+                .with_card(Arc::new(move |codec| cards.live_card(codec))),
+            );
             inner.transcoder = Some(t);
             // With a transcoder the v1 plan may answer direct stream / transcode instead of
             // "needs a player".
@@ -677,6 +783,28 @@ impl Core {
                 message: "no metadata provider is configured".into(),
             }),
         }
+    }
+
+    /// The id the apps know this server by.
+    pub fn server_id(&self) -> Id {
+        *self
+            .inner
+            .server_id
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Takes the saved id into use, after something wrote it past the core (the import).
+    pub fn reload_server_id(&self) -> engine_domain::Result<()> {
+        let saved = self.r().settings.get("server_id")?;
+        if let Some(id) = saved.and_then(|v| Id::from_hex(v.as_str()?).ok()) {
+            *self
+                .inner
+                .server_id
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = id;
+        }
+        Ok(())
     }
 
     pub fn config(&self) -> &CoreConfig {

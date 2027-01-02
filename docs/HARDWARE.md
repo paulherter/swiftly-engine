@@ -3,9 +3,10 @@
 Swiftly Engine does not need a graphics chip. A chip only makes conversion faster: converting a file a device cannot play,
 scrub previews and smaller copies. Without one the processor does the work.
 
-Video conversion is **off on a new server** and stays off until an admin turns it on (sound is always converted when an
+Video conversion switches itself **on** only on a new server whose chip passed the test. Everywhere else it is off until an
+admin switches it on (sound is always converted when an
 app needs it, that costs next to nothing). Files a device can play as they are
-play normally either way. Read [Why is video conversion off?](FAQ.md#why-is-video-conversion-off) first if you are unsure
+play normally either way. Read [Does the server convert video?](FAQ.md#does-the-server-convert-video) first if you are unsure
 whether you need any of this.
 
 ## Which setup do I have?
@@ -13,7 +14,7 @@ whether you need any of this.
 | You have | Use | Status |
 |---|---|---|
 | Intel with Quick Sync (most Intel desktop and NAS chips) | [vaapi-qsv.yml](compose/vaapi-qsv.yml): the device `/dev/dri` | Quick Sync tested on a NAS with an Intel chip |
-| AMD graphics (VAAPI) | the same file | Checked by argument tests only, not on real hardware |
+| AMD graphics (VAAPI, HDR through Vulkan) | the same file | Checked by argument tests only, not on real hardware |
 | NVIDIA card | [nvidia.yml](compose/nvidia.yml) and the NVIDIA Container Toolkit | Not tested on real hardware; argument tests only |
 | Nothing, or you are unsure | the plain file, nothing to add | Needs no chip |
 
@@ -40,7 +41,8 @@ The Compose files are generated from one spec (`deploy/templates/spec.yml`); the
    ```
 
    and put the number under `group_add` as a quoted string (`"105"` in the example file is only an example).
-5. Turn conversion on (below) and run the check (below).
+5. A new server tests the chip at its first start and switches conversion on by itself. On a server that was running before,
+   turn it on (below). The result is in Settings > Transcoding.
 
 ### Per platform
 
@@ -87,6 +89,9 @@ is a new one and is checked.
 
 The server writes down each step before it runs. When its cache folder is full or not writable, it does not check on its
 own, the page says so, and the processor does the work. **Check again** still runs the check.
+
+An admin can choose the card, or keep parts of the work away from it (a format it reads badly, HDR colours, the low-power encoder), with
+`tuning` in `PATCH /swiftly/v1/admin/transcoding` ([API](API.md)).
 
 The same report is available to an admin at `GET /swiftly/v1/admin/transcoding/hardware`; `POST .../hardware/test` runs the
 test again. In `errors`, `gpu_hung` marks the step in which the card stopped responding, and `not_tested` the steps that were

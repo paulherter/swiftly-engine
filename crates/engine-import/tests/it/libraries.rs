@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use engine_db::Store;
 use engine_domain::{
     Id, ItemKind, ItemRepo, Library, LibraryKind, LibraryRepo, NewLibrary, SettingRepo,
-    UserItemData, UserRepo,
+    SyncPlayAccess, UserItemData, UserRepo,
 };
 use engine_import::{
     JellyfinReader, LibrariesReport, LibrarySetup, MediaFolders, Options, PlexDbReader,
@@ -924,7 +924,8 @@ fn live_tv_right_is_taken_over() {
          INSERT INTO AccessSchedules(UserId, DayOfWeek, StartHour, EndHour) VALUES ('{0}', 7, 8, 20.5);
          ALTER TABLE Users ADD COLUMN MaxActiveSessions INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE Users ADD COLUMN LoginAttemptsBeforeLockout INTEGER NULL;
-         UPDATE Users SET MaxActiveSessions = 2, LoginAttemptsBeforeLockout = 5 WHERE Id = '{0}';",
+         ALTER TABLE Users ADD COLUMN SyncPlayAccess INTEGER NOT NULL DEFAULT 0;
+         UPDATE Users SET MaxActiveSessions = 2, LoginAttemptsBeforeLockout = 5, SyncPlayAccess = 1 WHERE Id = '{0}';",
         guid(2)
     ))
     .unwrap();
@@ -939,6 +940,9 @@ fn live_tv_right_is_taken_over() {
     assert_eq!(p.enabled_devices, ["tablet-1"]);
     assert_eq!(p.max_active_sessions, 2);
     assert_eq!(p.login_attempts_before_lockout, 5);
+    assert_eq!(p.sync_play_access, SyncPlayAccess::JoinGroups);
+    let boss = policy(&store, "boss").sync_play_access;
+    assert_eq!(boss, SyncPlayAccess::CreateAndJoinGroups);
     assert_eq!(p.access_schedules.len(), 1);
     assert_eq!(p.access_schedules[0].end_minute, 1230);
 }

@@ -749,8 +749,14 @@ fn main_loop(scanner: &Arc<Scanner>, health: &Mutex<WatchHealth>, stop: &AtomicB
             for p in &quiet {
                 pending.remove(p);
             }
-            let reports = scanner.scan_paths(&quiet).unwrap_or_else(|_| {
+            let reports = scanner.scan_paths(&quiet).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "reading what is new failed, it is read again");
                 night = NightRead::default();
+                // A full disk, for example: they come once there is room, not only with the next night.
+                let later = Instant::now() + UNANSWERED_AGAIN;
+                for p in &quiet {
+                    pending.entry(p.clone()).or_insert(later);
+                }
                 Vec::new()
             });
             reports.iter().for_each(|r| night.small(r));

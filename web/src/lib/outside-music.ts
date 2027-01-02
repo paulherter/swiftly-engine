@@ -67,18 +67,19 @@ export const notHereMusic = (found: OutSearch, here: { artists: ArtistCard[]; al
   albums: notHereAlbums(found.albums, here.albums)
 });
 
-export type Release = { key: string; title: string; /** `2026-12-31`, `2026` or nothing */ when: string; kind: 'album' | 'small' | 'live'; type?: string; here?: AlbumCard; out?: OutAlbum };
+export type Release = { key: string; title: string; /** `2026-12-31`, `2026` or nothing */ when: string; kind: 'album' | 'single' | 'ep' | 'live'; type?: string; here?: AlbumCard; out?: OutAlbum };
+const smallKind = (type?: string): 'single' | 'ep' => (type?.toLowerCase() === 'ep' ? 'ep' : 'single');
 /** Everything an artist put out, newest first: what is here and what is not in one list, nothing twice. */
 export function releases(here: AlbumCard[], out: OutAlbum[]): Release[] {
   const own = pairs(here, out);
   const paired = new Set(own.values());
   const all: Release[] = out.map((o) => {
     const mine = own.get(o.mbid);
-    const small = isSmall(o.primaryType);
-    const kind = small ? 'small' : o.secondaryTypes?.some((s) => s === 'Live' || s === 'Compilation') ? 'live' : 'album';
-    return { key: o.mbid, title: mine?.title ?? o.title, when: o.releaseDate ?? String(o.year ?? mine?.year ?? ''), kind, type: o.primaryType, here: mine, out: o };
+    const kind = isSmall(o.primaryType) ? smallKind(o.primaryType) : o.secondaryTypes?.some((s) => s === 'Live' || s === 'Compilation') ? 'live' : 'album';
+    // The tile of an album that is here stays the same one when its number outside comes in.
+    return { key: mine?.id ?? o.mbid, title: mine?.title ?? o.title, when: o.releaseDate ?? String(o.year ?? mine?.year ?? ''), kind, type: o.primaryType, here: mine, out: o };
   });
-  for (const a of here) if (!paired.has(a)) all.push({ key: a.id, title: a.title, when: String(a.year ?? ''), kind: isSmall(a.kind) ? 'small' : 'album', type: a.kind, here: a });
+  for (const a of here) if (!paired.has(a)) all.push({ key: a.id, title: a.title, when: String(a.year ?? ''), kind: isSmall(a.kind) ? smallKind(a.kind) : 'album', type: a.kind, here: a });
   return all.sort((a, b) => b.when.localeCompare(a.when));
 }
 /** The newest that is out already. A sampler or a concert is nothing new. */

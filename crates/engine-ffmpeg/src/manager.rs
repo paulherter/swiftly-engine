@@ -41,6 +41,9 @@ pub struct Limits {
     pub keep_segments: u32,
     /// Segments the job may run ahead of the last request before it is paused.
     pub ahead_segments: u32,
+    /// The same for an encode, and the chip works at full speed only for the first third of it. Every part that is made and
+    /// not watched (a jump, somebody who leaves) was work for nothing, and the player holds half a minute itself.
+    pub encode_ahead: u32,
     pub wait_timeout: Duration,
     /// A request further than this many segments past the produced end restarts the job.
     pub far_seek: u32,
@@ -86,6 +89,7 @@ impl Limits {
             session_ttl: Duration::from_secs(600),
             keep_segments: 150,
             ahead_segments: 23,
+            encode_ahead: 11,
             // A cold remux of a large file on a NAS disk (spin-up, keyframe scan) can need more than
             // 20 s for its first segment; the client's retry would then miss it again. Jellyfin waits
             // as long as ffmpeg runs.
@@ -136,6 +140,8 @@ pub struct OpenRequest {
     pub input: PathBuf,
     pub size: u64,
     pub mtime_ns: i64,
+    /// How long the film is, in seconds, where the library knows it: then no ffprobe is asked before the first start.
+    pub duration: Option<f64>,
     pub video: VideoMode,
     pub audio: AudioMode,
     pub audio_pos: u32,
@@ -149,6 +155,8 @@ pub struct OpenRequest {
     pub src_ten_bit: bool,
     /// The source is HDR10/HLG (PQ or HLG transfer); an SDR output tone maps it.
     pub src_hdr: bool,
+    /// Dolby Vision profile 5: only some tone maps know it, see [`ToneMap::reads_dovi`].
+    pub src_dv5: bool,
     /// Styled text subtitle to burn in, read from the input MKV.
     pub ass: Option<AssSource>,
     /// The source is interlaced: the encode deinterlaces it on the CPU (no GPU decode).
@@ -156,6 +164,8 @@ pub struct OpenRequest {
     /// Which quality of a master with several this is (`None`: there is only this one). All of them share the play
     /// session; asking for the playlist of another one ends nothing, asking for a part of it switches.
     pub level: Option<u32>,
+    /// How the times of the picture are written, see [`crate::fmp4::Form`].
+    pub form: crate::fmp4::Form,
 }
 
 /// A styled subtitle to burn in: position among the subtitle streams and the MKV's font files
@@ -197,6 +207,8 @@ impl Drop for Job {
 }
 
 struct Session {
+    /// Nobody deletes what is converted here.
+    _in_use: engine_domain::in_use::InUse,
     key: Key,
     user: String,
     device: String,
@@ -219,6 +231,9 @@ struct Session {
     /// session cannot both restart. Never taken by anything that only looks at the job, and
     /// never held while waiting for `job` by a thread that already holds `job`.
     start_gate: Mutex<()>,
+    /// Held while a finished piece is corrected in place (`fmp4::align_picture`).
+    aligning: Mutex<()>,
+    form: crate::fmp4::Form,
     quick_failures: Mutex<u32>,
     /// GPU decode failed at start for this session: retry with software decode, GPU encode.
     hw_decode_off: std::sync::atomic::AtomicBool,
@@ -229,7 +244,16 @@ struct Session {
     tone_off: std::sync::atomic::AtomicBool,
     /// The fixed-function (low power) encoder failed at start: use the normal one.
     lp_off: std::sync::atomic::AtomicBool,
+    /// The player says that the film is paused.
+    paused: AtomicBool,
+    /// Parts that were taken over from somebody who watches the same: whole, without one after them.
+    taken: Mutex<HashSet<u32>>,
+    /// Lives on the parts of somebody else's ffmpeg right now, so it holds no place.
+    follows: AtomicBool,
+    /// The part somebody who watches the same asked for last, and when: this ffmpeg works for both.
+    lent: Mutex<Option<(Instant, u32)>>,
     src_hdr: bool,
+    src_dv5: bool,
     finished_ok: Mutex<bool>,
     /// Set when the session gave up (ffmpeg keeps failing): it no longer holds a slot.
     failed: std::sync::atomic::AtomicBool,
@@ -481,7 +505,10 @@ struct Inner {
     limits: Limits,
     /// The active choice. Starts from the cache (or none) and is replaced when a probe ends, so
     /// a first start never waits for the hardware test.
+    /// What is used: the hardware test the way the administrator wants it ([`HwInfo::tuned`]).
     hw: Mutex<HwInfo>,
+    /// The hardware test as it came out, and the wishes.
+    proven: Mutex<(HwInfo, crate::hw::Tuning)>,
     /// The newest hardware report (a re-test replaces it; the running choice stays).
     report: Mutex<Option<HwReport>>,
     testing: std::sync::atomic::AtomicBool,
@@ -551,6 +578,7 @@ impl TranscodeManager {
                 limits,
                 report: Mutex::new(hw.report.clone()),
                 testing: std::sync::atomic::AtomicBool::new(false),
+                proven: Mutex::new((hw.clone(), crate::hw::Tuning::default())),
                 hw: Mutex::new(hw),
                 hw_failed_until: Mutex::new(None),
                 cpu_filters: std::sync::OnceLock::new(),
@@ -598,6 +626,13 @@ impl TranscodeManager {
         }
     }
 
+    /// The film was paused or goes on.
+    pub fn set_paused(&self, id: &str, user: &str, paused: bool) {
+        if let Ok(s) = self.session(id, user) {
+            s.paused.store(paused, Ordering::Relaxed);
+        }
+    }
+
     /// The ffmpeg binary (from config, never from a request).
     pub fn ffmpeg(&self) -> &Path {
         &self.inner.ffmpeg
@@ -614,6 +649,21 @@ impl TranscodeManager {
 
     pub fn hw_info(&self) -> HwInfo {
         lock(&self.inner.hw).clone()
+    }
+
+    /// The card for a live picture in this codec; `None`: the CPU converts it.
+    pub fn live_card(&self, codec: &str) -> Option<crate::LiveCard> {
+        let now = self.current_hw();
+        let hw = lock(&self.inner.hw);
+        // A station does not say how deep its HEVC picture is, so both have to be proven.
+        let reads =
+            hw.can_hw_decode(codec, false) && (codec != "hevc" || hw.can_hw_decode(codec, true));
+        (now != Hw::None).then(|| crate::LiveCard {
+            hw: now,
+            device: hw.device.clone().unwrap_or_default(),
+            whole: reads && hw.deinterlaces(),
+            low_power: hw.low_power(),
+        })
     }
 
     /// The newest hardware report, if any probe ran.
@@ -636,6 +686,7 @@ impl TranscodeManager {
         }
         let me = self.clone();
         std::thread::spawn(move || {
+            me.cpu_filters(); // asked now, so that no start has to
             let env = ProbeEnv::system(&me.inner.ffmpeg, &me.inner.cache);
             let test = if all {
                 crate::hw::retest
@@ -645,10 +696,30 @@ impl TranscodeManager {
             let info = test(&env, &me.inner.cache);
             *lock(&me.inner.report) = info.report.clone();
             tracing::info!(hwaccel = %info.kind, "hardware test done");
-            *lock(&me.inner.hw) = info;
+            let mut p = lock(&me.inner.proven);
+            *lock(&me.inner.hw) = info.tuned(&p.1);
+            p.0 = info;
+            drop(p);
             me.inner.testing.store(false, Ordering::Release);
         });
         true
+    }
+
+    /// Takes the administrator's wishes; the next ffmpeg that starts follows them.
+    pub fn tune(&self, t: crate::hw::Tuning) {
+        let mut p = lock(&self.inner.proven);
+        *lock(&self.inner.hw) = p.0.tuned(&t);
+        // Another card deserves its own try, and "the card failed a minute ago" was about the old one.
+        *lock(&self.inner.hw_failed_until) = None;
+        p.1 = t;
+    }
+
+    /// How many parts a conversion runs ahead at most.
+    fn encode_ahead(&self) -> u32 {
+        let wish = lock(&self.inner.proven).1.ahead_seconds;
+        wish.map_or(self.inner.limits.encode_ahead, |s| {
+            (s.clamp(10, 300) / ENCODE_SEGMENT_SECS).max(2)
+        })
     }
 
     /// The CPU filters of the ffmpeg build.
@@ -659,16 +730,23 @@ impl TranscodeManager {
             .get_or_init(|| crate::tonemap::detect_cpu_filters(&self.inner.ffmpeg))
     }
 
+    /// Can a picture in Dolby Vision profile 5 be converted in its real colours?
+    pub fn converts_dv5(&self) -> bool {
+        self.cpu_filters().dovi
+    }
+
     /// The tone-mapping filter for an HDR source: the method the hardware report proved for the
     /// chosen device, else the CPU filter (`tonemapx`, then `zscale` + `tonemap`). Burning a
     /// subtitle needs the CPU filter. `None` when the build has no way at all (the picture is
     /// then converted without tone mapping; the log says so).
-    fn tone_for(&self, hw: Hw, burning: bool, gpu_off: bool) -> Option<ToneMap> {
+    fn tone_for(&self, hw: Hw, burning: bool, gpu_off: bool, dv5: bool) -> Option<ToneMap> {
         let cpu = self.cpu_filters().pick();
         let gpu = if hw == Hw::None || burning || gpu_off {
             None
         } else {
-            lock(&self.inner.hw).tonemap().filter(|t| t.fits(hw))
+            lock(&self.inner.hw)
+                .tonemap()
+                .filter(|t| t.fits(hw) && (!dv5 || t.reads_dovi()))
         };
         let pick = gpu.or(cpu);
         if pick.is_none() {
@@ -677,6 +755,12 @@ impl TranscodeManager {
             );
         }
         pick
+    }
+
+    /// Does the chosen card lay this kind of subtitle over the picture itself? A styled one also
+    /// needs a transparent picture to be drawn on, which not every ffmpeg makes.
+    fn overlays(&self, hw: &HwInfo, styled: bool) -> bool {
+        hw.overlays() && (!styled || self.cpu_filters().alphasrc)
     }
 
     fn current_hw(&self) -> Hw {
@@ -692,6 +776,7 @@ impl TranscodeManager {
     fn holds_place(&self, s: &Session) -> bool {
         !s.failed.load(Ordering::Relaxed)
             && !s.hung.load(Ordering::Relaxed)
+            && !s.follows.load(Ordering::Relaxed)
             && self.idle_of(s) < self.inner.limits.idle_kill
     }
 
@@ -794,7 +879,7 @@ impl TranscodeManager {
             .spawn(move || {
                 let _gate = lock(&s.start_gate);
                 // A request that was faster has started it, maybe at another place.
-                if lock(&s.job).is_none() {
+                if lock(&s.job).is_none() && m.take_over(&s, index).is_none() {
                     let _ = m.ensure_job_gated(&s, index);
                 }
             });
@@ -918,10 +1003,11 @@ impl TranscodeManager {
                     && r.level.is_some()
                     && r.level != s.level
                     && s.level.is_some()
-                    && s.base.audio_pos == r.audio_pos
-                    && s.base.burn_sub == r.burn_sub
-                    && s.base.ass.map(|a| a.sub_pos) == ass_pos
-                    && s.base.input == r.input
+                    // Another file of the same film counts its tracks by itself.
+                    && (s.base.input != r.input
+                        || s.base.audio_pos == r.audio_pos
+                            && s.base.burn_sub == r.burn_sub
+                            && s.base.ass.map(|a| a.sub_pos) == ass_pos)
                 {
                     let s = Arc::clone(s);
                     drop(map);
@@ -956,7 +1042,14 @@ impl TranscodeManager {
         if replace {
             self.replace_same_film(&r);
         }
-        let reservation = self.check_limits(None, &r.user, Class::of(&r.video), true)?;
+        // Who watches what is being converted already costs the card nothing.
+        let follows =
+            heavy && self.runs_already(&r, was.or(at).filter(|_| !replace).unwrap_or(0.0));
+        let reservation = if follows {
+            None
+        } else {
+            self.check_limits(None, &r.user, Class::of(&r.video), true)?
+        };
         let idx = match r.disc.as_ref() {
             Some(d) => self.disc_index(d)?,
             None => self.index_for_open(&r, heavy || audio_only)?,
@@ -972,10 +1065,11 @@ impl TranscodeManager {
         // because the first guard lives until the end of the statement.
         let (hw_device, hw_decode) = {
             let hw = lock(&self.inner.hw);
+            let burning = r.burn_sub.is_some() || r.ass.is_some();
             let decode = heavy
-                && !r.deinterlace
-                && r.burn_sub.is_none()
-                && r.ass.is_none()
+                && r.disc.is_none()
+                && (!r.deinterlace || hw.deinterlaces())
+                && (!burning || self.overlays(&hw, r.ass.is_some()))
                 && r.src_codec
                     .as_deref()
                     .is_some_and(|c| hw.can_hw_decode(c, r.src_ten_bit));
@@ -995,10 +1089,13 @@ impl TranscodeManager {
             burn_sub: r.burn_sub,
             burn_size: r.burn_size,
             hw_decode,
+            hw_overlay: false,
+            hw_deinterlace: false,
             tone: None,
             low_power: false,
             ass: r.ass.as_ref().map(|a| AssBurn { sub_pos: a.sub_pos }),
             deinterlace: r.deinterlace,
+            cpu: self.cpu_now(),
         };
         if let Some(a) = r.ass.as_ref().filter(|_| heavy) {
             link_ass_sources(&dir, &base.input, &a.fonts)
@@ -1008,6 +1105,7 @@ impl TranscodeManager {
         // now; `at` is only where it began.
         let place = was.or(at).filter(|_| !replace);
         let s = Arc::new(Session {
+            _in_use: engine_domain::in_use::InUse::new(Path::new(&base.input)),
             key: skey.clone(),
             disc_parts: r.disc.map(|d| d.parts).unwrap_or_default(),
             user: r.user,
@@ -1027,12 +1125,19 @@ impl TranscodeManager {
             ended: std::sync::atomic::AtomicBool::new(false),
             tone_off: std::sync::atomic::AtomicBool::new(false),
             lp_off: std::sync::atomic::AtomicBool::new(false),
-            src_hdr: r.src_hdr,
+            paused: AtomicBool::new(false),
+            taken: Mutex::default(),
+            follows: AtomicBool::new(follows),
+            lent: Mutex::new(None),
+            src_hdr: r.src_hdr || r.src_dv5,
+            src_dv5: r.src_dv5,
             finished_ok: Mutex::new(false),
             failed: std::sync::atomic::AtomicBool::new(false),
             hung: std::sync::atomic::AtomicBool::new(false),
             restarts: Mutex::new(VecDeque::new()),
             start_gate: Mutex::new(()),
+            aligning: Mutex::new(()),
+            form: r.form,
             waiting: AtomicU32::new(0),
         });
         {
@@ -1076,8 +1181,9 @@ impl TranscodeManager {
         if let Some(i) = cached_index(f, size, mt, cache) {
             return Ok(i);
         }
+        let known = r.duration.filter(|d| d.is_finite() && *d > 0.0);
         let estimate = heavy
-            .then(|| crate::keyframes::quick_duration(&self.inner.ffprobe, f))
+            .then(|| known.or_else(|| crate::keyframes::quick_duration(&self.inner.ffprobe, f)))
             .flatten();
         if let Some(duration) = estimate {
             tracing::info!(file = %f.display(), duration, "keyframe index not built yet: the encode plans equal segments");
@@ -1328,6 +1434,20 @@ impl TranscodeManager {
             s.hung.store(false, Ordering::Relaxed);
             return Ok(Some(f));
         }
+        if matches!(state, JobState::Gone) && w.need_job {
+            let index = match w.want_init {
+                true => *lock(&s.last_index),
+                false => w.idx,
+            };
+            let all = self.inner.limits.wait_timeout;
+            let waited = all.saturating_sub(w.deadline.saturating_duration_since(Instant::now()));
+            let _gate = lock(&s.start_gate);
+            match self.take_over(&s, index) {
+                Some(true) => return Ok(self.ready(&s, w.idx, w.want_init)),
+                Some(false) if waited < TAKE_WAIT.min(all / 2) => return Ok(None),
+                _ => {}
+            }
+        }
         if matches!(state, JobState::Running) && !w.need_job {
             let (now, hang) = (Instant::now(), self.inner.limits.hang_after);
             // One that was halted on purpose reads nothing either: it says nothing.
@@ -1454,13 +1574,23 @@ impl TranscodeManager {
             let last = idx as usize + 1 == s.plan.len();
             // Sound that goes on after the picture stays in the piece of the last picture: the plan
             // has one more, ffmpeg does not. After a clean end its highest piece is whole too.
-            let done = !last && s.dir.join(format!("{}.m4s", idx + 1)).is_file()
+            let done = lock(&s.taken).contains(&idx)
+                || !last && s.dir.join(format!("{}.m4s", idx + 1)).is_file()
                 || *lock(&s.finished_ok) && (last || highest_segment(&s.dir) == Some(idx));
             if !done {
                 return None;
             }
         }
         let sp = crate::fmp4::split(&this)?;
+        if !init {
+            // Two players may ask for one piece at once; neither may read it half corrected.
+            let _one = lock(&s.aligning);
+            if let Err(e) = crate::fmp4::align_picture(&this, s.form) {
+                tracing::warn!(session = %s.key.1, segment = idx, error = %e, "could not align picture and sound, the piece is made again");
+                let _ = std::fs::remove_file(&this);
+                return None;
+            }
+        }
         if !init_path.is_file() {
             let tmp = s.dir.join("init.tmp");
             if std::fs::write(&tmp, &sp.init).is_ok() {
@@ -1479,6 +1609,101 @@ impl TranscodeManager {
             offset: sp.body_start,
             len: sp.body_len,
         })
+    }
+
+    /// How this ffmpeg and the administrator want the processor to work. A session keeps it: the head of its stream
+    /// names it once.
+    fn cpu_now(&self) -> crate::chain::CpuEnc {
+        let mut cpu = lock(&self.inner.proven).1.cpu();
+        // Only what is known already: a start does not wait for the question.
+        cpu.fdk_aac = self.inner.cpu_filters.get().is_some_and(|f| f.fdk_aac);
+        cpu
+    }
+
+    /// Is somebody's ffmpeg making exactly this picture and sound right now, at the place where this one begins?
+    fn runs_already(&self, r: &OpenRequest, at: f64) -> bool {
+        let cpu = self.cpu_now();
+        let all = snapshot_sessions(&self.inner);
+        let following = all.iter().filter(|s| s.follows.load(Ordering::Relaxed));
+        following.count() < MOST_FOLLOWERS
+            && all.iter().any(|p| {
+                let b = &p.base;
+                (p.key.0 != r.user || p.key.1 != r.session_id)
+                    && lends(p)
+                    && p.form == r.form
+                    && b.input == r.input
+                    && b.video == r.video
+                    && b.audio == r.audio
+                    && (b.audio_pos, b.burn_sub) == (r.audio_pos, r.burn_sub)
+                    && b.ass.map(|a| a.sub_pos) == r.ass.as_ref().map(|a| a.sub_pos)
+                    && b.cpu == cpu
+                    && {
+                        let index = p.plan.index_at(at);
+                        let works = lock(&p.job).as_ref().map(|j| j.start);
+                        works.is_some_and(|start| {
+                            self.ready(p, index, false).is_some() || self.comes(p, start, index)
+                        })
+                    }
+            })
+    }
+
+    /// Will the ffmpeg of `p`, which began at part `start`, soon make this part?
+    fn comes(&self, p: &Session, start: u32, index: u32) -> bool {
+        let next = highest_segment(&p.dir).map_or(start, |h| h.max(start));
+        (next..=next.saturating_add(p.parts(self.inner.limits.far_seek))).contains(&index)
+    }
+
+    /// Two people watch the same at nearly the same place (together, or one after the other): the second gets the
+    /// parts the first one's ffmpeg makes instead of an ffmpeg of its own. `None`: nobody has or makes this part.
+    /// `Some(false)`: it is being made right now.
+    fn take_over(&self, s: &Session, index: u32) -> Option<bool> {
+        if !s.heavy {
+            return None;
+        }
+        let same = |p: &Session| {
+            let (a, b) = (&p.base, &s.base);
+            p.key != s.key
+                && lends(p)
+                && p.form == s.form
+                && a.input == b.input
+                && a.video == b.video
+                && a.audio == b.audio
+                && (a.audio_pos, a.burn_sub, a.ass) == (b.audio_pos, b.burn_sub, b.ass)
+                && a.cpu == b.cpu
+                && p.plan.len() == s.plan.len()
+        };
+        let mut coming = false;
+        for p in snapshot_sessions(&self.inner).iter().filter(|p| same(p)) {
+            let works = {
+                let mut g = lock(&p.job);
+                g.as_mut()
+                    .and_then(|j| matches!(j.child.try_wait(), Ok(None)).then_some(j.start))
+            };
+            if let Some(f) = self.ready(p, index, false) {
+                // Nobody corrects it while it is copied.
+                let _one = lock(&p.aligning);
+                let tmp = s.dir.join("taken.tmp");
+                let to = s.dir.join(format!("{index}.m4s"));
+                if std::fs::copy(&f.path, &tmp).is_ok() && std::fs::rename(&tmp, &to).is_ok() {
+                    lock(&s.taken).insert(index);
+                    // No ffmpeg of its own, so no place either, also after the other one has finished.
+                    s.follows.store(true, Ordering::Relaxed);
+                    if works.is_some() {
+                        *lock(&p.lent) = Some((Instant::now(), index));
+                    }
+                    return Some(true);
+                }
+            } else if let Some(start) = works {
+                if self.comes(p, start, index) {
+                    *lock(&p.lent) = Some((Instant::now(), index));
+                    coming = true;
+                }
+            } else if p.key < s.key && p.start_gate.try_lock().is_err() {
+                // Both begin at the same moment: one of them goes first.
+                coming = true;
+            }
+        }
+        coming.then_some(false)
     }
 
     fn job_state(&self, s: &Session) -> JobState {
@@ -1590,7 +1815,11 @@ impl TranscodeManager {
         if was_alive {
             lock(&s.restarts).push_back(Instant::now());
         }
-        self.check_limits(Some(&s.key), &s.user, Class::of(&s.base.video), false)?;
+        // Whoever watched along and lost the other one (that one jumped, say) goes on, also when every place is taken:
+        // a film does not end in the middle for that. From here on it counts like any other.
+        if !s.follows.swap(false, Ordering::Relaxed) {
+            self.check_limits(Some(&s.key), &s.user, Class::of(&s.base.video), false)?;
+        }
         // The old job (if any) dies here, its group with it; its last file may be partial.
         stop_job(s, &mut lock(&s.job));
         *lock(&s.finished_ok) = false;
@@ -1602,9 +1831,20 @@ impl TranscodeManager {
         spec.low_power = spec.hw != Hw::None
             && !s.lp_off.load(Ordering::Acquire)
             && lock(&self.inner.hw).low_power();
+        if spec.hw_decode {
+            let hw = lock(&self.inner.hw);
+            spec.hw_deinterlace = hw.deinterlaces();
+            spec.hw_overlay = self.overlays(&hw, spec.ass.is_some());
+        }
         if s.heavy && s.src_hdr {
             let burning = spec.burn_sub.is_some() || spec.ass.is_some();
-            spec.tone = self.tone_for(spec.hw, burning, s.tone_off.load(Ordering::Acquire));
+            let tone_off = s.tone_off.load(Ordering::Acquire);
+            let on_cpu = burning && !spec.hw_overlay;
+            spec.tone = self.tone_for(spec.hw, on_cpu, tone_off, s.src_dv5);
+            if burning && spec.tone.is_none_or(|t| !t.on_gpu()) {
+                // The colours are made on the CPU, so the subtitle is laid over there as well.
+                spec.hw_overlay = false;
+            }
         }
         spec.start_segment = index;
         spec.start_time = s.plan.segments.get(index as usize).map_or(0.0, |x| x.start);
@@ -1657,6 +1897,7 @@ impl TranscodeManager {
         // A parallel call may have started a job while the landing probe ran.
         stop_job(s, &mut g);
         drop_from(&s.dir, index);
+        lock(&s.taken).retain(|n| *n < index);
         let mut child = crate::proc::spawn_group_piped(&mut cmd, Some(&s.dir.join(ERRLOG)), true)
             .map_err(|e| EngineError::Io(format!("ffmpeg: {e}")))?;
         let speed = Arc::new(AtomicU32::new(0));
@@ -1755,6 +1996,14 @@ impl TranscodeManager {
         }
     }
 
+    /// The player of this session takes its pieces from somewhere else by now: what still converts for it ends, once nobody asked
+    /// for it for a moment.
+    pub fn end_if_quiet(&self, user: &str, id: &str) {
+        if self.session_quiet(user, id) {
+            self.kill_session(id, user);
+        }
+    }
+
     fn sessions_of_device(&self, user: &str, device: &str) -> Vec<Key> {
         lock(&self.inner.sessions)
             .iter()
@@ -1842,6 +2091,7 @@ impl TranscodeManager {
     /// One housekeeping pass: idle kill, throttle, per-job budget, TTL, global watermark.
     pub fn tick(&self) {
         let l = &self.inner.limits;
+        let ahead = self.encode_ahead();
         let sessions: Vec<(Key, Arc<Session>)> = lock(&self.inner.sessions)
             .iter()
             .map(|(k, v)| (k.clone(), Arc::clone(v)))
@@ -1856,7 +2106,7 @@ impl TranscodeManager {
             }
             if let Some(j) = g.as_mut() {
                 let last = *lock(&s.last_index);
-                hold(j, lead(s) > s.parts(l.ahead_segments));
+                hold(j, rests(s, l, ahead));
                 if dir_bytes(&s.dir) > l.max_job_bytes {
                     cleanup_behind(&s.dir, last, 2);
                     if dir_bytes(&s.dir) > l.max_job_bytes {
@@ -1879,7 +2129,8 @@ impl TranscodeManager {
     /// Slows an encode down to the speed the film is watched at once it is well ahead. Without it the chip works at
     /// full load for some seconds and then rests, over and over. `beat` counts up from call to call; the answer says whether an encode runs at all.
     pub fn pace(&self, beat: u32) -> bool {
-        let n = self.inner.limits.ahead_segments;
+        let ahead = self.encode_ahead();
+        let l = &self.inner.limits;
         let mut any = false;
         let all = snapshot_sessions(&self.inner);
         let begins = all
@@ -1891,13 +2142,16 @@ impl TranscodeManager {
             if let Some(j) = g.as_mut() {
                 any = true;
                 if beat.is_multiple_of(BEATS) {
-                    j.share = share(lead(s), n);
+                    j.share = share(lead(s), ahead);
                 }
                 // One that fills its store takes nearly the whole card: a film that begins or jumps
                 // beside it waited 5 s instead of 1. Who has enough lets it go first.
                 let lets_go_first =
                     begins.as_ref().is_some_and(|b| *b != s.key) && lead(s) >= ENOUGH_AHEAD;
-                hold(j, lets_go_first || beat % BEATS >= j.share);
+                hold(
+                    j,
+                    lets_go_first || rests(s, l, ahead) || beat % BEATS >= j.share,
+                );
             }
         }
         any
@@ -1932,6 +2186,8 @@ const BEATS: u32 = 10;
 
 /// Parts an encode has to be ahead to rest for another one that begins (12 s of film), and for how long at most.
 const ENOUGH_AHEAD: u32 = 6;
+/// Parts that lie ready while the film is paused.
+const PAUSED_AHEAD: u32 = 2;
 const FIRST_PART: Duration = Duration::from_secs(4);
 
 /// Its ffmpeg has just started and the part the player asked for is not complete.
@@ -1945,21 +2201,54 @@ fn waits_for_its_first_part(s: &Session) -> bool {
 
 /// How many parts the encode is ahead of the one asked for last.
 fn lead(s: &Session) -> u32 {
+    let other = lock(&s.lent)
+        .filter(|(t, _)| t.elapsed() < LENT)
+        .map_or(0, |(_, n)| n);
     highest_segment(&s.dir)
         .unwrap_or(0)
-        .saturating_sub(*lock(&s.last_index))
+        .saturating_sub(other.max(*lock(&s.last_index)))
 }
 
-/// How many beats of a bar an encode runs that is `lead` parts ahead, with `most` as the end: all of them up to two
-/// thirds of the way, fewer and fewer after that. It settles where it is as fast as the film is watched, at double
+/// Who else watches from an ffmpeg counts this long after the last part it asked for.
+const LENT: Duration = Duration::from_secs(15);
+
+/// So long a part is waited for that somebody else's ffmpeg is about to write; after that one of its own starts.
+const TAKE_WAIT: Duration = Duration::from_secs(6);
+
+/// How many may live on the parts of others. They cost no card, but each keeps a copy of some parts.
+const MOST_FOLLOWERS: usize = 12;
+
+/// May others take the parts of this session?
+fn lends(p: &Session) -> bool {
+    p.heavy
+        && !p.ended.load(Ordering::Acquire)
+        && !p.failed.load(Ordering::Relaxed)
+        && !p.hung.load(Ordering::Relaxed)
+}
+
+/// Has this ffmpeg done enough for now? While the film is paused it needs only what makes going on instant.
+fn rests(s: &Session, l: &Limits, ahead: u32) -> bool {
+    let lead = lead(s);
+    if s.paused.load(Ordering::Relaxed) && lead >= PAUSED_AHEAD {
+        return true;
+    }
+    match s.heavy {
+        true => lead > ahead,
+        false => lead > s.parts(l.ahead_segments),
+    }
+}
+
+/// How many beats of a bar an encode runs that is `lead` parts ahead, with `most` as the end: all of them up to one
+/// third of the way, fewer and fewer after that. It settles where it is as fast as the film is watched, at double
 /// speed too.
 fn share(lead: u32, most: u32) -> u32 {
-    let free = most * 2 / 3;
+    let free = most / 3;
     if lead > most {
         return 0;
     }
     let left = most + 1 - lead.max(free);
-    (BEATS * left).div_ceil(most + 1 - free)
+    let span = most + 1 - free;
+    ((BEATS * left + span / 2) / span).max(1)
 }
 
 /// Stops an ffmpeg or lets it go on.
@@ -2028,9 +2317,12 @@ fn first_complete_segment(s: &Session) -> Option<u32> {
         .collect();
     have.sort_unstable();
     let done = *lock(&s.finished_ok);
+    let taken = lock(&s.taken);
     have.iter()
         .enumerate()
-        .find(|(i, n)| have.get(i + 1) == Some(&(**n + 1)) || done && i + 1 == have.len())
+        .find(|(i, n)| {
+            taken.contains(n) || have.get(i + 1) == Some(&(**n + 1)) || done && i + 1 == have.len()
+        })
         .map(|(_, n)| *n)
 }
 
@@ -2227,9 +2519,9 @@ mod link_tests {
     #[test]
     fn an_encode_slows_down_the_further_it_is_ahead() {
         let of = |lead| share(lead, 15);
-        assert_eq!((of(0), of(10)), (BEATS, BEATS), "free up to two thirds");
+        assert_eq!((of(0), of(5)), (BEATS, BEATS), "free up to one third");
         assert!(
-            (11..15).all(|n| of(n) > of(n + 1)),
+            (6..15).all(|n| of(n) < BEATS && of(n) >= of(n + 1)) && of(6) > 3 * of(15),
             "then slower and slower"
         );
         assert!(of(15) > 0, "it never rests before the end");
@@ -2310,6 +2602,7 @@ mod end_tests {
                 input: film,
                 size: 1,
                 mtime_ns: 1,
+                duration: None,
                 video: VideoMode::H264 {
                     max_bitrate: 2_000_000,
                     max_height: None,
@@ -2321,9 +2614,11 @@ mod end_tests {
                 src_codec: None,
                 src_ten_bit: false,
                 src_hdr: false,
+                src_dv5: false,
                 ass: None,
                 deinterlace: false,
                 level: None,
+                form: crate::fmp4::Form::Plain,
             })
             .unwrap();
             let s = m.session("end", "u").unwrap();

@@ -145,7 +145,8 @@ fn json_ids(ids: &[i64]) -> Result<String> {
     serde_json::to_string(ids).map_err(|e| EngineError::Db(e.to_string()))
 }
 
-/// Three statements for any number of notices: requests, music requests, issues.
+/// Four statements for any number of notices: requests, music requests, issues, titles to delete (their id stands in
+/// `request_id`, and the owner is the reader when they asked; else the entry itself, which is nobody).
 pub fn notice_subjects(c: &Connection, ids: &[i64]) -> Result<HashMap<i64, NoticeSubject>> {
     let ids = json_ids(ids)?;
     let mut out: HashMap<i64, NoticeSubject> = HashMap::new();
@@ -163,6 +164,10 @@ pub fn notice_subjects(c: &Connection, ids: &[i64]) -> Result<HashMap<i64, Notic
         "SELECT n.id, r.user_id, i.id FROM notice n JOIN issue r ON r.id = n.issue_id \
          LEFT JOIN provider_ref p ON p.provider = 'tmdb' AND p.external_id = CAST(r.tmdb_id AS TEXT) \
          LEFT JOIN item i ON i.id = p.item_id AND i.kind = CASE r.media_kind WHEN 'movie' THEN 'movie' ELSE 'series' END \
+         WHERE n.id IN (SELECT value FROM json_each(?1))",
+        "SELECT n.id, COALESCE((SELECT p.user_id FROM delete_ask_person p WHERE p.ask_id = a.id AND p.user_id = n.user_id), a.id), i.id \
+         FROM notice n JOIN delete_ask a ON a.id = n.request_id \
+         LEFT JOIN item i ON i.id = a.item_id OR i.id IN (SELECT p.item_id FROM delete_ask_person p WHERE p.ask_id = a.id) \
          WHERE n.id IN (SELECT value FROM json_each(?1))",
     ] {
         let mut st = c.prepare_cached(sql).db()?;

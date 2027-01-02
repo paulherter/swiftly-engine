@@ -13,6 +13,7 @@ mod common;
 mod contract;
 mod cors;
 mod discover_home;
+mod download;
 mod episode_batch;
 mod error_numbers;
 mod events;

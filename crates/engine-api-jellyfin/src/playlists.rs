@@ -242,7 +242,7 @@ pub(crate) async fn playlist_items_page(
         Ok(page)
     })
     .await?;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items: Vec<BaseItemDto> = page
         .items
         .iter()
@@ -266,6 +266,66 @@ pub(crate) async fn playlists_page(
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
     let start = a.query.u32("startindex")?.unwrap_or(0) as usize;
     let limit = a.query.u32("limit")?.map_or(usize::MAX, |l| l as usize);
+    let all = listed(st, &a).await?;
+    Ok(Json(QueryResult {
+        total_record_count: all.len() as i64,
+        items: all.into_iter().skip(start).take(limit).collect(),
+        start_index: Some(start as i64),
+    }))
+}
+
+/// Whether `Items` asks for playlists among other kinds, and for nothing a playlist cannot answer (watched, genre, people ...).
+pub(crate) fn among_others(q: &crate::ci::Q) -> bool {
+    const PLAIN: [&str; 15] = [
+        "userid",
+        "includeitemtypes",
+        "recursive",
+        "startindex",
+        "limit",
+        "fields",
+        "sortby",
+        "sortorder",
+        "searchterm",
+        "enableimages",
+        "enableimagetypes",
+        "imagetypelimit",
+        "enableuserdata",
+        "enabletotalrecordcount",
+        "api_key",
+    ];
+    let wants = q.list("includeitemtypes");
+    wants.iter().any(|w| w.eq_ignore_ascii_case("playlist"))
+        && !dto::item_kinds(&wants).is_empty()
+        && q.pairs()
+            .all(|(k, v)| v.is_empty() || PLAIN.iter().any(|p| k.eq_ignore_ascii_case(p)))
+}
+
+/// Puts the caller's playlists behind the last title of `page`: the two lists are counted and read on as one.
+pub(crate) fn join(
+    page: &mut QueryResult<BaseItemDto>,
+    lists: Vec<BaseItemDto>,
+    (start, limit, counted): (u32, Option<u32>, bool),
+) {
+    let (start, got) = (start as usize, page.items.len());
+    // Nobody counted and the titles are over: where the lists would go on is unknown, and to begin again would never end.
+    if !counted && got == 0 && start > 0 {
+        return;
+    }
+    let titles = if counted {
+        usize::try_from(page.total_record_count).unwrap_or(0)
+    } else {
+        start + got
+    };
+    let room = limit.map_or(usize::MAX, |l| (l as usize).saturating_sub(got));
+    if counted {
+        page.total_record_count += lists.len() as i64;
+    }
+    let skip = start.saturating_sub(titles);
+    page.items.extend(lists.into_iter().skip(skip).take(room));
+}
+
+/// The caller's playlists the query asks for, all of them.
+pub(crate) async fn listed(st: &AppState, a: &Authed) -> ApiResult<Vec<BaseItemDto>> {
     let term = a
         .query
         .get("searchterm")
@@ -278,7 +338,7 @@ pub(crate) async fn playlists_page(
         .first()
         .is_some_and(|o| o.eq_ignore_ascii_case("descending"));
     let media = a.query.list("mediatypes");
-    let s = a.session;
+    let s = a.session.clone();
     let mut all = blocking(&st.core, move |c| c.playlists(&s)).await?;
     // A music app asks for `MediaTypes=Audio`: no playlist of films there.
     if !media.is_empty() {
@@ -303,19 +363,11 @@ pub(crate) async fn playlists_page(
     if desc {
         all.reverse();
     }
-    let total = all.len() as i64;
-    let server = st.core.config().server_id;
-    let items = all
+    let server = st.core.server_id();
+    Ok(all
         .iter()
-        .skip(start)
-        .take(limit)
         .filter_map(|p| dto::playlist_dto(server, p))
-        .collect();
-    Ok(Json(QueryResult {
-        items,
-        total_record_count: total,
-        start_index: Some(start as i64),
-    }))
+        .collect())
 }
 
 /// True when the caller owns a playlist with this id (decides how `Items?ParentId=` is answered).

@@ -34,7 +34,7 @@ use said::{list_changed, say};
 mod disk;
 mod judge;
 mod own;
-mod place;
+pub(crate) mod place;
 mod said;
 
 pub use said::{Code, Said};
@@ -413,7 +413,7 @@ impl Requests {
             && (self.own_way || self.c.arr.list().is_ok_and(|l| !l.is_empty()))
     }
 
-    async fn titles_of(&self, item: Id, sight: &Sight) -> Out<Vec<LibraryTitle>> {
+    pub(super) async fn titles_of(&self, item: Id, sight: &Sight) -> Out<Vec<LibraryTitle>> {
         let sight = Arc::clone(sight);
         let l = self
             .blocking(move |s| {
@@ -846,6 +846,22 @@ impl Requests {
         files: &[String],
         sight: &Sight,
     ) -> Out<TitleDeleted> {
+        self.delete_claimed(a, item, seen, parts, files, sight, ())
+            .await
+    }
+
+    /// [`Requests::delete_title`]; `held` is kept until the work is over, also when the caller is gone.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn delete_claimed(
+        &self,
+        a: &Actor,
+        item: Id,
+        seen: &str,
+        parts: &[String],
+        files: &[String],
+        sight: &Sight,
+        held: impl Send + 'static,
+    ) -> Out<TitleDeleted> {
         self.may_delete_titles(a)?;
         let titles = self.titles_of(item, sight).await?;
         let ids: Vec<Id> = titles.iter().map(|t| t.id).collect();
@@ -863,9 +879,14 @@ impl Requests {
         let (me, seen) = (self.clone(), seen.to_owned());
         let (parts, files) = (parts.to_vec(), files.to_vec());
         let sight = Arc::clone(sight);
+        let by = a.id;
         let work = tokio::spawn(async move {
-            let running = running;
+            let (running, held) = (running, held);
             let out = me.delete_parts(item, &seen, &parts, &files, &sight).await;
+            if out.is_ok() {
+                me.blocking(move |s| s.answer_asks(&titles, by)).await;
+            }
+            drop(held);
             drop(running);
             if let Err(Refusal::Said(s)) = &out {
                 tracing::info!(code = s.code.as_str(), "a title was not deleted");

@@ -9,7 +9,7 @@
   import { toast } from '#lib/parts/toast';
   import { deviceSign } from '#lib/remote-rules';
   import Choice from '#lib/settings/Choice.svelte';
-  import { SAYS, noticeGroups, prefOf, sayOf, type Say } from '#lib/settings/notice-rules';
+  import { noticeGroups, prefsFor, sayOf, says, type NoticeTopic, type Say } from '#lib/settings/notice-rules';
   import Wait from '#lib/settings/Wait.svelte';
   import { loading, settle, type Load } from '#lib/state/load';
   import { features } from '#lib/state/features.svelte';
@@ -33,13 +33,16 @@
   const groups = $derived(noticeGroups({ admin: session.user?.isAdmin === true, requests: requestsFlag.enabled, music: features.music }));
   const no = () => toast(t('Das hat nicht geklappt'), 'warn');
 
-  const put = (next: NoticePref) => {
-    if (view.kind === 'ready') view = { kind: 'ready', data: { ...view.data, prefs: view.data.prefs.map((p) => (p.event === next.event ? next : p)) } };
+  const put = (next: NoticePref[]) => {
+    if (view.kind === 'ready') view = { kind: 'ready', data: { ...view.data, prefs: view.data.prefs.map((p) => next.find((x) => x.event === p.event) ?? p) } };
   };
-  async function set(was: NoticePref, s: Say, also?: string) {
-    put(prefOf(was.event, s));
+  async function set(r: NoticeTopic, s: Say, prefs: NoticePref[]) {
+    if (s === 'own') return;
+    const next = prefsFor(r, s, prefs);
+    const was = prefs.filter((p) => next.some((x) => x.event === p.event));
+    put(next);
     try {
-      await noticesApi.saveSettings([was.event, ...(also ? [also] : [])].map((e) => prefOf(e, s)));
+      await noticesApi.saveSettings(next);
     } catch {
       put(was);
       no();
@@ -57,11 +60,11 @@
 
 <Wait {view} again={() => void load()}>
   {#snippet children(v)}
-    {#each groups as g (g.title)}
+    {#each groups as g (g.title ?? '')}
       <Cells title={g.title}>
-        {#each g.rows as r (r.event)}
-          {@const p = v.prefs.find((x) => x.event === r.event)}
-          {#if p}<Choice n={r.n} title={r.title} list={SAYS()} value={sayOf(p)} change={(s) => void set(p, s, r.also)} />{/if}
+        {#each g.rows as r (r.id)}
+          {@const now = sayOf(r, v.prefs)}
+          {#if now}<Choice n={r.n} title={r.title} list={says(r, now)} value={now} change={(s) => void set(r, s, v.prefs)} />{/if}
         {/each}
       </Cells>
     {/each}

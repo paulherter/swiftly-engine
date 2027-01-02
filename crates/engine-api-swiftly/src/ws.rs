@@ -90,6 +90,8 @@ pub struct LiveConfig {
     pub pull_gap: Duration,
     /// The public URL's origin (`SWIFTLY_PUBLISHED_URL`), allowed besides the server's own.
     pub published_origin: Option<String>,
+    /// The address set on the page "Remote access", once it was seen working.
+    pub live_origin: engine_auth::LiveOrigin,
     /// Sockets waiting for their hello: at most this many in total ...
     pub pre_hello_total: usize,
     /// ... and this many per peer address.
@@ -106,6 +108,7 @@ impl Default for LiveConfig {
             idle_close: Duration::from_secs(90),
             pull_gap: Duration::from_millis(250),
             published_origin: None,
+            live_origin: engine_auth::LiveOrigin::default(),
             pre_hello_total: 64,
             pre_hello_per_ip: 5,
             pre_hello: std::sync::Arc::default(),
@@ -126,6 +129,13 @@ pub(crate) fn origin_ok(headers: &HeaderMap, cfg: &LiveConfig) -> bool {
         .published_origin
         .as_deref()
         .is_some_and(|p| p.trim_end_matches('/').eq_ignore_ascii_case(origin))
+    {
+        return true;
+    }
+    if cfg
+        .live_origin
+        .get()
+        .is_some_and(|o| o.eq_ignore_ascii_case(origin))
     {
         return true;
     }
@@ -300,6 +310,26 @@ async fn request_message(
     .ok()?
 }
 
+/// `{"type":"delete_request","id":..,"state":..}` for an entry of `/requests/deletions` the person may read, else nothing.
+async fn delete_request_message(
+    core: &engine_core::Core,
+    reqs: Option<&engine_requests::Requests>,
+    session: &Session,
+    id: engine_domain::Id,
+) -> Option<Value> {
+    let svc = reqs?.clone();
+    let who = engine_requests::Actor {
+        id: session.user.id,
+        admin: session.user.policy.is_administrator && !session.device.pin_login,
+    };
+    let (core, session) = (core.clone(), session.clone());
+    tokio::task::spawn_blocking(move || {
+        crate::delete_requests::message(&core, &svc, &session, &who, id)
+    })
+    .await
+    .ok()?
+}
+
 /// `{"type":"music_request","request":{..}}` for a music request the person may read, with the text
 /// they may see; `request_removed` for one that no longer exists, as with films. Anything else (or
 /// music switched off) sends nothing.
@@ -450,7 +480,7 @@ async fn run(
     });
     let welcome = json!({
         "type": "welcome",
-        "serverId": st.core.config().server_id.to_string(),
+        "serverId": st.core.server_id().to_string(),
         "apiVersion": "1",
         "cursor": cursor.map(map::cursor_to_string),
     });
@@ -566,6 +596,11 @@ async fn run(
                                 let _ = tx.try_send(text(&m));
                             }
                         }
+                        Event::DeleteAskChanged { ask } if want("requests") => {
+                            if let Some(m) = delete_request_message(&st.core, reqs.as_ref(), &session, ask).await {
+                                let _ = tx.try_send(text(&m));
+                            }
+                        }
                         Event::MusicRequestChanged { request } if want("requests") => {
                             if let Some(m) = music_request_message(music.as_ref(), &session, request).await {
                                 let _ = tx.try_send(text(&m));
@@ -640,6 +675,9 @@ async fn run(
         .await;
     }
     drop(slot);
+    // Without another socket the device keeps its seat in a SyncPlay group for a while.
+    let (core, device) = (st.core.clone(), session.device.id);
+    let _ = tokio::task::spawn_blocking(move || core.syncplay_socket_closed(device)).await;
 }
 
 /// The caller's view of `/Sessions`, as `sessions` (administrators see every device).

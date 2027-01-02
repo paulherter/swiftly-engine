@@ -4,14 +4,16 @@
   import { t } from '../../i18n';
   import Btn from '../../parts/Btn.svelte';
   import Sign from '../../parts/Sign.svelte';
+  import { music } from '../../state/music-player.svelte';
   import Cover from './Cover.svelte';
+  import HeadCols from './HeadCols.svelte';
   import Heart from './Heart.svelte';
 
   // The one frame of every music page with a head but an artist's (app: WideDetailPage.swift). A page wider than high: picture, name, facts, the white
   // button and the actions in a column as wide as the picture, the list beside it. Else the head stands on top, the words beside the
   // picture, the list below. `wait`: its quiet shape while the page loads.
-  type Props = { title?: string; cover?: MusicCover | null; /** an outside picture */ url?: string; /** below the actions */ also?: Snippet; /** in place of the play button: what can be done with music that is not here */ act?: Snippet; moreWord?: string; heart?: boolean; line?: Snippet; facts?: string; play?: () => void; shuffle?: () => void; keep?: { on: boolean; toggle: () => void }; more?: (b: HTMLElement) => void; wait?: boolean; children?: Snippet };
-  let { title = '', cover, url, also, act, moreWord, heart = false, line, facts = '', play, shuffle, keep, more, wait = false, children }: Props = $props();
+  type Props = { title?: string; cover?: MusicCover | null; /** an outside picture */ url?: string; /** below the actions */ also?: Snippet; /** in place of the play button: what can be done with music that is not here */ act?: Snippet; moreWord?: string; heart?: boolean; line?: Snippet; facts?: string; /** the list `play` starts, as the player names it */ source?: string; play?: () => void; shuffle?: () => void; keep?: { on: boolean; toggle: () => void }; more?: (b: HTMLElement) => void; wait?: boolean; children?: Snippet };
+  let { title = '', cover, url, also, act, moreWord, heart = false, line, facts = '', source = '', play, shuffle, keep, more, wait = false, children }: Props = $props();
 </script>
 
 <div class="content s-page s-detail" aria-busy={wait}>
@@ -26,10 +28,9 @@
           {#if facts}<p>{facts}</p>{/if}
           {@render act?.()}
           {#if play}
-            <Btn n="play" full onclick={play}>{t('Abspielen')}</Btn>
+            <Btn n="play" full busy={music.starting(source)} onclick={play}>{t('Abspielen')}</Btn>
             <div class="s-cols">
-              {#if shuffle}<button type="button" class="s-col-btn" onclick={shuffle}><Sign n="shuffle" /><span>{t('Zufall')}</span></button>{/if}
-              {#if keep}<button type="button" class="s-col-btn" aria-pressed={keep.on} onclick={keep.toggle}><Sign n={keep.on ? 'check' : 'plus'} /><span>{keep.on ? t('Gemerkt') : t('Merken')}</span></button>{/if}
+              <HeadCols {source} {shuffle} {keep} />
               {#if more}<button type="button" class="s-col-btn" aria-haspopup="menu" aria-expanded="false" onclick={(e) => more(e.currentTarget)}><Sign n="dots" /><span>{t('Mehr')}</span></button>{/if}
             </div>
           {:else if more && moreWord}<div class="s-cols"><button type="button" class="s-col-btn" onclick={(e) => more(e.currentTarget)}><Sign n="music" /><span>{moreWord}</span></button></div>

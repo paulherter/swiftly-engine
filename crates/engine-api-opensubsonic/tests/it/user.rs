@@ -105,6 +105,20 @@ async fn scrobble_counts_a_play_through_the_play_state_code() {
 }
 
 #[tokio::test]
+async fn an_offline_day_sent_twice_counts_once_and_a_lost_song_holds_nothing_back() {
+    let w = world();
+    let day = format!(
+        "scrobble?id={}&time=1700000000000&id=00000000000000000000000000000000&time=1700000200000&id={}&time=1700000400000",
+        w.song1, w.song1
+    );
+    for _ in 0..2 {
+        assert_eq!(w.call("alice", &day).await["status"], "ok");
+    }
+    let s = w.call("alice", &format!("getSong?id={}", w.song1)).await;
+    assert_eq!(s["song"]["playCount"], 2);
+}
+
+#[tokio::test]
 async fn playlists_are_created_changed_and_deleted() {
     let w = world();
     let j = w

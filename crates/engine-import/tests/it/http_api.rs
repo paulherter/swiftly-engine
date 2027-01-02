@@ -224,6 +224,10 @@ fn api_reader_gives_the_same_report_as_the_db_reader() {
             None,
         )
         .unwrap();
+        // The one thing only a running server can do: confirm an old password.
+        assert!(!db.users.old_password && api.users.old_password);
+        let mut api = api;
+        api.users.old_password = false;
         assert_eq!(
             serde_json::to_value(strip(db)).unwrap(),
             serde_json::to_value(strip(api)).unwrap(),

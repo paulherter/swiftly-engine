@@ -18,7 +18,7 @@ pub use files::{
     DiskRow, DownloadRow, EpisodeRow, ExtraRow, FileRow, HistoryRow, Holding, Home, Lying, Reading,
 };
 
-mod tagging;
+pub(crate) mod tagging;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArrError {
@@ -59,6 +59,15 @@ impl ArrError {
             | ArrError::Unsupported
             | ArrError::Gone => false,
         }
+    }
+
+    /// Something else may have answered in the place of the service, as a proxy does while the service is away: a page
+    /// that is no JSON, "404" or a way to another address. Whether that is so, [`ArrApi::status`] tells.
+    pub fn may_be_a_proxy(&self) -> bool {
+        matches!(
+            self,
+            ArrError::Parse | ArrError::NotFound | ArrError::Redirected
+        )
     }
 
     /// The sentence an admin sees in the settings (German, no transport details).

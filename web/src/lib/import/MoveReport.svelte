@@ -32,7 +32,7 @@
     {#if report.playlists}<Cell n="playlist" title={t('Wiedergabelisten')} value={num(report.playlists.created + report.playlists.existing)} />{/if}
   </Cells>
   <NewNames list={report.users.renamed} />
-  {#if report.users.reset_required}<Cells><Cell n="key" title={t('Neues Passwort nötig')} sub={report.users.reset_names?.join(', ')} value={num(report.users.reset_required)} badValue /></Cells>{/if}
+  {#if report.users.reset_required}<Cells><Cell n="key" title={report.users.old_password ? t('Noch nicht angemeldet') : t('Neues Passwort nötig')} sub={report.users.reset_names?.join(', ')} value={num(report.users.reset_required)} badValue={!report.users.old_password} /></Cells>{/if}
   <SharedLists n={report.playlists?.shared} />
   <NotShown list={report.collections?.not_shown} title={t('In Sammlungen, hier noch nicht zu sehen')} />
   {#if report.short_lists}<Cells><Cell n="warnO" title={t('Der alte Server hat nicht alles geliefert')} sub={t('Es kann etwas fehlen. Starte den Umzug später noch mal.')} /></Cells>{/if}

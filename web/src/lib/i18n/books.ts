@@ -4,7 +4,7 @@ export const booksEn: Record<string, string> = {
   'Unbekannter Autor': 'Unknown author', 'Ohne Reihe': 'No series', '1 Buch': '1 book', '{n} Bücher': '{n} books',
   Hörbuch: 'Audiobook', Buch: 'Book', 'Noch keine Bücher': 'No books yet',
   'Zeig Swiftly den Ordner mit deinen Büchern und Hörbüchern. Es sortiert sie nach Autor und Reihe.': 'Show Swiftly the folder with your books and audiobooks. It sorts them by author and series.',
-  'Für dein Konto ist hier nichts freigegeben. Frag den Admin des Servers.': 'Nothing here is shared with your account. Ask the server admin.',
+  'Für dein Konto ist hier nichts freigegeben. Frag den Administrator des Servers.': 'Nothing here is shared with your account. Ask the server admin.',
   'Buch öffnen: {title}': 'Open book: {title}', 'Hörbuch öffnen: {title}': 'Open audiobook: {title}', '{n} % gehört': '{n} % heard', 
   'Zurück zu den Bücher': 'Back to books', 'Zurück zu den Büchern': 'Back to books', 'Gelesen von {name}': 'Read by {name}', '{series}, Band {n}': '{series}, volume {n}', 'Teil {n}': 'Part {n}',
   Hören: 'Listen', Weiterhören: 'Keep listening', 'Weiterhören bei {time}': 'Keep listening at {time}', 'Von vorn': 'From the start',

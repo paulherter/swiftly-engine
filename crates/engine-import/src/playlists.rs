@@ -137,6 +137,7 @@ pub fn apply_playlists(
             created_at: now,
             updated_at: now,
             entry_count: 0,
+            rule: None,
         };
         let entries: Vec<NewEntry> = w
             .items

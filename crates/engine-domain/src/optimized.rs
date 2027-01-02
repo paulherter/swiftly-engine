@@ -58,4 +58,29 @@ pub trait OptimizedRepo: Send + Sync {
     fn delete(&self, file: Id) -> Result<()>;
     /// Marks a version as just played (the eviction keeps what people watch).
     fn mark_used(&self, file: Id, now: i64) -> Result<()>;
+    /// What was heard of two files (in any order); `None` = not compared yet.
+    fn same_cut(&self, _a: Id, _b: Id) -> Result<Option<SameCut>> {
+        Ok(None)
+    }
+    fn set_same_cut(&self, _a: Id, _b: Id, _cut: SameCut) -> Result<()> {
+        Ok(())
+    }
+    /// `(measured at, kbit/s)` of a person's line from one network.
+    fn line_speed(&self, _user: Id, _network: &str) -> Result<Option<(i64, u32)>> {
+        Ok(None)
+    }
+    /// Keeps a speed; each person's oldest networks go beyond twenty.
+    fn set_line_speed(&self, _user: Id, _network: &str, _kbps: u32, _now: i64) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether two files hold the same cut of a title, see `engine_ffmpeg::samecut`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameCut {
+    /// Size and time of both files when they were compared.
+    pub stamp: String,
+    pub same: bool,
+    pub shift_ms: i32,
+    pub checked_at: i64,
 }

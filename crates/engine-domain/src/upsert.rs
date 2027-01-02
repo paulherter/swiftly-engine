@@ -194,6 +194,9 @@ pub struct MusicTags {
     /// The recording id (`MUSICBRAINZ_TRACKID` in Picard): the same song on every release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mb_recording_id: Option<String>,
+    /// The code of the recording (`ISRC`, ID3 `TSRC`), 12 signs without dashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
     pub mb_album_id: Option<String>,
     pub mb_release_group_id: Option<String>,
     /// The compilation flag (ID3 `TCMP`, MP4 `cpil`, Vorbis `COMPILATION`): the album has many artists.

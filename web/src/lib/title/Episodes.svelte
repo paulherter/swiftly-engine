@@ -11,15 +11,17 @@
   import { marks } from '../state/marks.svelte';
   import Art from '../ui/Art.svelte';
   import { poster } from '../ui/poster';
+  import { inOrder } from './season-list';
 
   // The episodes of a season in two columns (EpisodesRowsLayout.swift). While `chosen` is a list a press picks instead of playing.
-  // `away`: the episodes of a season that is not here. They are only looked at, a press on one does nothing.
+  // `away`: the episodes that are not here, of a whole season or between the others. They are only looked at, a press on one does nothing.
   type Props = { items?: Item[]; away?: SeasonEpisode[]; chosen?: string[] | null; pick?: (id: string) => void; menu?: (el: HTMLElement, e: Item) => void };
   let { items = [], away = [], chosen = null, pick, menu }: Props = $props();
-  /** Until it is out an episode has a day instead of a length. */
+  const rows = $derived(inOrder(uniqueById(items), away));
+  /** Until it is out an episode has a day instead of a length; between others it says that it is missing. */
   const about = (e: SeasonEpisode) => {
     const day = e.airDate ? new Date(`${e.airDate}T00:00`) : null;
-    return day && day.getTime() > Date.now() ? day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) : duration((e.runtimeMinutes ?? 0) * 60_000);
+    return day && day.getTime() > Date.now() ? day.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }) : items.length ? t('Fehlt') : duration((e.runtimeMinutes ?? 0) * 60_000);
   };
   const row = (e: Item) => {
     const ud = marks.of(e);
@@ -49,18 +51,19 @@
 {/snippet}
 
 <div class="epg">
-  {#each uniqueById(items) as e (e.id)}
-    {#if chosen}
+  {#each rows as p (p.key)}
+    {@const e = p.item}
+    {#if !e}
+      {@const a = p.away!}
+      <div class="ep">
+        <span class="pic s-c" use:poster={{ path: a.still, size: 'still' }}><Art has={false} symbol="tv" id="" kind="primary" width={320} /></span>
+        {@render words(a.number, a.title, about(a), a.overview)}
+      </div>
+    {:else if chosen}
       <button class="ep" id="ep-{e.id}" type="button" aria-pressed={chosen.includes(e.id)} aria-label={t('Folge wählen: {name}', { name: e.title })} onclick={() => pick?.(e.id)}>{@render inner(e)}</button>
     {:else}
       <a class="ep" id="ep-{e.id}" href={resolve('/play/[id]', { id: e.id })} aria-label="{t('Abspielen')}: {e.title}" use:hold={(el) => menu?.(el, e)}>{@render inner(e)}</a>
     {/if}
-  {/each}
-  {#each away as e, n (n)}
-    <div class="ep">
-      <span class="pic s-c" use:poster={{ path: e.still, size: 'still' }}><Art has={false} symbol="tv" id="" kind="primary" width={320} /></span>
-      {@render words(e.number, e.title, about(e), e.overview)}
-    </div>
   {/each}
 </div>
 

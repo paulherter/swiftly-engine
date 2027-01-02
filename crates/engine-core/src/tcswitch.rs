@@ -14,6 +14,9 @@ use crate::library::SourceView;
 use crate::settings::{Key, Settings};
 use crate::{Core, Session};
 
+/// The mark of an install that was new when the switch learned to follow the graphics card.
+const BY_CARD: &str = "transcoding-by-card";
+
 /// Machine-readable reason a client receives when the switch is off.
 pub const OFF_REASON: &str = "transcoding_off";
 /// What the client shows next to that reason.
@@ -147,6 +150,8 @@ pub struct TranscodingView {
     pub max_per_user: u32,
     pub min_free_gb: u32,
     pub hevc_output: bool,
+    pub details: TranscodingDetails,
+    pub tuning: engine_ffmpeg::hw::Tuning,
     /// What the running manager uses (limits apply at the next start).
     pub effective_max_concurrent: Option<usize>,
     pub effective_max_per_user: Option<usize>,
@@ -155,6 +160,36 @@ pub struct TranscodingView {
     /// The newest play decisions first, also the films that stay original.
     pub decisions: Vec<PlayDecided>,
 }
+
+/// One value somebody may set: their own, else what the server takes by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail<T> {
+    pub own: Option<T>,
+    pub automatic: T,
+}
+
+/// A graphics card that can convert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    /// Its node, or `nvenc`.
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+}
+
+/// The values for an unusual setup.
+#[derive(Debug, Clone)]
+pub struct TranscodingDetails {
+    pub max_concurrent: Detail<u32>,
+    pub max_per_user: Detail<u32>,
+    pub min_free_gb: Detail<u32>,
+    pub hevc_output: Detail<bool>,
+    /// The cards that work; the server takes the first by itself.
+    pub cards: Vec<Card>,
+}
+
+/// What `automatic` of the patch can name.
+pub const DETAILS: &[&str] = &["maxConcurrent", "maxPerUser", "minFreeGb", "hevcOutput"];
 
 /// The hardware page: what the GPU can do, from the newest probe.
 #[derive(Debug, Clone)]
@@ -176,6 +211,9 @@ pub struct TranscodingPatch {
     pub max_per_user: Option<u32>,
     pub min_free_gb: Option<u32>,
     pub hevc_output: Option<bool>,
+    /// Names of [`DETAILS`] that go back to what the server takes by itself.
+    pub automatic: Vec<String>,
+    pub tuning: Option<engine_ffmpeg::hw::Tuning>,
 }
 
 impl Core {
@@ -207,11 +245,26 @@ impl Core {
         Some(client.map_or(limit, |c| c.min(limit)))
     }
 
-    /// May video be converted right now? A failing read counts as off (the safe side).
+    /// May video be converted right now? A failing read counts as off (the safe side). On a new install nobody has
+    /// touched the switch of, it goes on by itself once a graphics card passed the test, and stays what it then is.
     pub fn transcoding_enabled(&self) -> bool {
-        self.settings()
-            .get_bool(Key::TranscodingEnabled)
-            .unwrap_or(false)
+        let st = self.settings();
+        match st.is_set(Key::TranscodingEnabled) {
+            Ok(true) => st.get_bool(Key::TranscodingEnabled).unwrap_or(false),
+            Ok(false) => {
+                let card = self
+                    .inner
+                    .transcoder
+                    .as_ref()
+                    .and_then(engine_ffmpeg::TranscodeManager::hardware_report)
+                    .is_some_and(|r| !engine_ffmpeg::HwInfo::cards(&r).is_empty())
+                    && st.done(BY_CARD).unwrap_or(false);
+                card && st
+                    .set_bool(Key::TranscodingEnabled, true, self.now())
+                    .is_ok()
+            }
+            Err(_) => false,
+        }
     }
 
     /// May this person have sound converted or cut (music, an offline copy, a cue sheet slice)?
@@ -220,29 +273,23 @@ impl Core {
         s.user.policy.enable_transcoding
     }
 
-    /// Call once at start. The first start decides for good (the one-time step `transcoding-switch`
-    /// is marked done): an install that already has libraries or people gets the explicit value
-    /// `true`, so the switch appearing in an update never takes playback away; a fresh, empty
-    /// install is only marked and stays off, so the libraries and admin made in the setup never
-    /// look like an upgrade on the next start. Returns whether it wrote `true` (the caller logs it).
-    pub fn init_transcoding_setting(&self) -> Result<bool> {
+    /// Call once at start, before anything is set up. Only a new server (nothing in it, the switch never touched) is
+    /// marked to follow its graphics card, see `transcoding_enabled`. One that has libraries or people stays off until
+    /// somebody switches it on, and a choice somebody made stays as it is. The first start decides for good (the step
+    /// `transcoding-switch`), so the libraries and the administrator made in the setup change nothing.
+    pub fn init_transcoding_setting(&self) -> Result<()> {
         const STEP: &str = "transcoding-switch";
         let settings = self.settings();
         if settings.done(STEP)? {
-            return Ok(false);
+            return Ok(());
         }
-        let has_row = self
-            .r()
-            .settings
-            .get(Key::TranscodingEnabled.name())?
-            .is_some();
-        let existing = !has_row
-            && (!self.r().libraries.list()?.is_empty() || !self.r().users.list()?.is_empty());
-        if existing {
-            settings.set_bool(Key::TranscodingEnabled, true, self.now())?;
+        let new = !settings.is_set(Key::TranscodingEnabled)?
+            && self.r().libraries.list()?.is_empty()
+            && self.r().users.list()?.is_empty();
+        if new {
+            settings.mark_done(BY_CARD, self.now())?;
         }
-        settings.mark_done(STEP, self.now())?;
-        Ok(existing)
+        settings.mark_done(STEP, self.now())
     }
 
     /// May the GPU's HEVC output be used? An explicit choice (advanced) wins; without one it is on
@@ -290,7 +337,7 @@ impl Core {
             return;
         }
         let settings = self.settings();
-        let off = !settings.get_bool(Key::TranscodingEnabled).unwrap_or(false);
+        let off = !self.transcoding_enabled();
         let seen = settings
             .get_bool(Key::TranscodingForeignClientSeen)
             .unwrap_or(true);
@@ -302,7 +349,7 @@ impl Core {
     /// Whether the admin page shows the hint: a foreign client came and transcoding is off.
     pub fn transcoding_hint(&self) -> bool {
         let s = self.settings();
-        !s.get_bool(Key::TranscodingEnabled).unwrap_or(false)
+        !self.transcoding_enabled()
             && s.get_bool(Key::TranscodingForeignClientSeen)
                 .unwrap_or(false)
     }
@@ -467,18 +514,71 @@ impl Core {
             })
             .unwrap_or_default();
         Ok(TranscodingView {
-            enabled: st.get_bool(Key::TranscodingEnabled)?,
+            enabled: self.transcoding_enabled(),
+            details: self.transcoding_details()?,
             available: t.is_some(),
             hwaccel: t.map(|t| t.hw_info().kind.to_string()),
             max_concurrent: st.get_u32(Key::TranscodingMaxConcurrent)?,
             max_per_user: st.get_u32(Key::TranscodingMaxPerUser)?,
             min_free_gb: st.get_u32(Key::TranscodingMinFreeGb)?,
             hevc_output: self.hevc_allowed(),
+            tuning: self.transcoding_tuning(),
             effective_max_concurrent: t.map(|t| t.limits().heavy_global),
             effective_max_per_user: t.map(|t| t.limits().heavy_per_user),
             foreign_client_seen: st.get_bool(Key::TranscodingForeignClientSeen)?,
             now_transcoding,
             decisions,
+        })
+    }
+
+    fn transcoding_details(&self) -> Result<TranscodingDetails> {
+        let st = self.settings();
+        let hw = self.inner.transcoder.as_ref().map(|t| t.hw_info());
+        // Out of the whole report: the choice of one card must not hide the others.
+        let report = self
+            .inner
+            .transcoder
+            .as_ref()
+            .and_then(engine_ffmpeg::TranscodeManager::hardware_report);
+        let cards: Vec<Card> = report
+            .iter()
+            .flat_map(engine_ffmpeg::HwInfo::cards)
+            .map(|d| Card {
+                id: engine_ffmpeg::HwInfo::card_id(d).to_owned(),
+                name: d.name.clone().unwrap_or_else(|| d.vendor.clone()),
+                vendor: d.vendor.clone(),
+            })
+            .collect();
+        let auto = engine_ffmpeg::Limits::auto(!cards.is_empty());
+        let own = |k: Key| -> Result<Option<u32>> {
+            Ok(if st.is_set(k)? {
+                Some(st.get_u32(k)?)
+            } else {
+                None
+            })
+        };
+        Ok(TranscodingDetails {
+            max_concurrent: Detail {
+                own: own(Key::TranscodingMaxConcurrent)?.filter(|n| *n > 0),
+                automatic: u32::try_from(auto.heavy_global).unwrap_or(u32::MAX),
+            },
+            max_per_user: Detail {
+                own: own(Key::TranscodingMaxPerUser)?,
+                automatic: u32::try_from(auto.heavy_per_user).unwrap_or(u32::MAX),
+            },
+            min_free_gb: Detail {
+                own: own(Key::TranscodingMinFreeGb)?,
+                automatic: u32::try_from(auto.min_free_bytes >> 30).unwrap_or(u32::MAX),
+            },
+            hevc_output: Detail {
+                own: if st.is_set(Key::TranscodingHevcOutput)? {
+                    Some(st.get_bool(Key::TranscodingHevcOutput)?)
+                } else {
+                    None
+                },
+                automatic: hw.as_ref().is_some_and(|h| h.can_hevc_encode(false)),
+            },
+            cards,
         })
     }
 
@@ -491,7 +591,9 @@ impl Core {
         let limits = p.max_concurrent.is_some()
             || p.max_per_user.is_some()
             || p.min_free_gb.is_some()
-            || p.hevc_output.is_some();
+            || p.hevc_output.is_some()
+            || p.tuning.is_some()
+            || !p.automatic.is_empty();
         if limits {
             self.require_feature(Feature::ConvertLimits)?;
         }
@@ -503,6 +605,20 @@ impl Core {
         }
         if p.min_free_gb.is_some_and(|n| n > 100_000) {
             return Err(EngineError::invalid("minFreeGb", "too large"));
+        }
+        if let Some(t) = &p.tuning {
+            self.check_tuning(t)?;
+        }
+        if let Some(n) = p.automatic.iter().find(|n| !DETAILS.contains(&n.as_str())) {
+            return Err(EngineError::invalid("automatic", format!("unknown: {n}")));
+        }
+        for n in &p.automatic {
+            st.reset(match n.as_str() {
+                "maxConcurrent" => Key::TranscodingMaxConcurrent,
+                "maxPerUser" => Key::TranscodingMaxPerUser,
+                "minFreeGb" => Key::TranscodingMinFreeGb,
+                _ => Key::TranscodingHevcOutput,
+            })?;
         }
         if let Some(v) = p.max_concurrent {
             st.set_u32(Key::TranscodingMaxConcurrent, v, now)?;
@@ -516,11 +632,71 @@ impl Core {
         if let Some(v) = p.hevc_output {
             st.set_bool(Key::TranscodingHevcOutput, v, now)?;
         }
+        if let Some(t) = &p.tuning {
+            let text = serde_json::to_string(t).map_err(|e| EngineError::Io(e.to_string()))?;
+            st.set_string(Key::TranscodingTuning, &text, now)?;
+            self.apply_tuning();
+        }
         if let Some(v) = p.enabled {
             st.set_bool(Key::TranscodingEnabled, v, now)?;
         }
         self.audit(s, "transcoding", &p);
         self.transcoding_view(s)
+    }
+
+    /// What the administrator decided about the card.
+    fn transcoding_tuning(&self) -> engine_ffmpeg::hw::Tuning {
+        let text = self.settings().get_string(Key::TranscodingTuning);
+        text.ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Hands the stored choice to the converter: at the start and after every change.
+    pub fn apply_tuning(&self) {
+        if let Some(t) = &self.inner.transcoder {
+            t.tune(self.transcoding_tuning());
+        }
+    }
+
+    fn check_tuning(&self, t: &engine_ffmpeg::hw::Tuning) -> Result<()> {
+        if let Some(c) = t
+            .card
+            .as_deref()
+            .filter(|c| !matches!(*c, "none" | "nvenc"))
+        {
+            // Only what the scan of this machine found; the word never reaches a command.
+            let found = self
+                .inner
+                .transcoder
+                .as_ref()
+                .and_then(engine_ffmpeg::TranscodeManager::hardware_report)
+                .is_some_and(|r| r.devices.iter().any(|d| d.node.as_deref() == Some(c)));
+            if !found {
+                return Err(EngineError::invalid("card", "this server has no such card"));
+            }
+        }
+        let known = |c: &String| engine_ffmpeg::hw::DECODERS.contains(&c.as_str());
+        if t.decode_off.len() > 16 || !t.decode_off.iter().all(known) {
+            return Err(EngineError::invalid("decodeOff", "unknown codec"));
+        }
+        if t.ahead_seconds.is_some_and(|s| !(10..=300).contains(&s)) {
+            return Err(EngineError::invalid("aheadSeconds", "10 to 300"));
+        }
+        let presets = engine_ffmpeg::hw::PRESETS;
+        if t.cpu_preset
+            .as_deref()
+            .is_some_and(|p| !presets.contains(&p))
+        {
+            return Err(EngineError::invalid("cpuPreset", "unknown"));
+        }
+        if t.cpu_crf.is_some_and(|c| !(16..=32).contains(&c)) {
+            return Err(EngineError::invalid("cpuCrf", "16 to 32"));
+        }
+        if t.cpu_threads.is_some_and(|n| !(1..=64).contains(&n)) {
+            return Err(EngineError::invalid("cpuThreads", "1 to 64"));
+        }
+        Ok(())
     }
 
     /// `GET /admin/transcoding/hardware`. Administrators only.
@@ -585,9 +761,9 @@ mod limits_tests {
         .unwrap();
     }
 
-    /// A new install has no limit rows, lets the hardware decide HEVC and shows no limits.
+    /// A new install has no limit rows, and lets the hardware decide HEVC.
     #[test]
-    fn a_fresh_install_follows_the_hardware_and_hides_the_limits() {
+    fn a_fresh_install_follows_the_hardware() {
         let (f, c) = core();
         c.init_advanced(Default::default()).unwrap();
         assert!(c.init_convert_limits().unwrap());
@@ -600,7 +776,6 @@ mod limits_tests {
         ] {
             assert_eq!(SettingRepo::get(&f, k).unwrap(), None, "{k}");
         }
-        assert!(!c.feature_on(Feature::ConvertLimits));
         assert!(!c.init_convert_limits().unwrap(), "only once");
     }
 
@@ -616,10 +791,6 @@ mod limits_tests {
         assert!(
             !c.hevc_allowed(),
             "HEVC stays off for an install that had it off"
-        );
-        assert!(
-            c.feature_on(Feature::ConvertLimits),
-            "own limit: still shown"
         );
         assert_eq!(
             c.settings().get_u32(Key::TranscodingMaxConcurrent).unwrap(),

@@ -365,7 +365,7 @@ async fn seerr_test(
     V1Json(b): V1Json<SeerrBody>,
 ) -> std::result::Result<Json<Value>, ApiError> {
     check_seerr(&b)?;
-    let own = st.core.config().server_id;
+    let own = st.core.server_id();
     let p = a
         .backend
         .seerr_test(b.url, b.api_key.trim().to_owned())

@@ -155,7 +155,16 @@ fn rig() -> (World, Store) {
     rig_with(OPEN)
 }
 
+/// Deletes only with a service (the position the older tests describe). [`rig_own`] is the one that also deletes what no service knows.
 pub(crate) fn rig_with(released: Released) -> (World, Store) {
+    rig_of(released, false)
+}
+
+pub(crate) fn rig_own(released: Released) -> (World, Store) {
+    rig_of(released, true)
+}
+
+fn rig_of(released: Released, own_way: bool) -> (World, Store) {
     let store = Store::new();
     let svc = Requests::new(RequestsConfig {
         repo: Arc::new(store.clone()),
@@ -172,7 +181,9 @@ pub(crate) fn rig_with(released: Released) -> (World, Store) {
     .with_blocklist(Arc::new(store.clone()))
     .with_watchlist(Arc::new(store.clone()))
     .with_cleanup(Arc::new(store.clone()))
-    .with_released(released);
+    .with_delete_asks(Arc::new(store.clone()))
+    .with_released(released)
+    .with_own_way(own_way);
     let mut w = world();
     // A saved Seerr address without a proxy: the built-in service answers.
     w.core

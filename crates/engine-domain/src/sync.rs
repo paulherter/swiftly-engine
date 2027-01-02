@@ -149,6 +149,11 @@ fn lower_tags(tags: &[String]) -> Vec<String> {
 /// Stands before a tag of a plugin where tags decide who may see a title. No tag has a control
 /// character of its own.
 pub const PLUGIN_MARK: char = '\u{1}';
+/// Stands among the tags of a title while its NFO file, or that of its season or series, was not
+/// read yet: nobody knows who may see it, so nobody with limits does.
+pub const NFO_UNREAD: &str = "\u{1}\u{1}nfo";
+/// The same while no rating is known for it and the look-up is still to come.
+pub const RATING_UNREAD: &str = "\u{1}\u{1}rating";
 
 impl Policy {
     /// The policy of an API key without a user: sees every library, no age limit (API-11).
@@ -279,7 +284,14 @@ impl Policy {
     /// Tag rule (Jellyfin `IsVisibleViaTags`): `tags` are the item's own tags and those of its
     /// season and series. A blocked tag hides the item; with allowed tags set, one of them is needed.
     /// A tag of a plugin (behind [`PLUGIN_MARK`]) can hide a title and never opens one.
+    /// Also says no to a limited person while the title is unread ([`NFO_UNREAD`], [`RATING_UNREAD`]).
     pub fn tags_allow(&self, tags: &[String]) -> bool {
+        let unread = |mark: &str| tags.iter().any(|t| t == mark);
+        if (self.is_limited() && unread(NFO_UNREAD))
+            || (self.parental_rating.is_some() && unread(RATING_UNREAD))
+        {
+            return false;
+        }
         let have: Vec<String> = tags
             .iter()
             .map(|t| t.trim_start_matches(PLUGIN_MARK).trim().to_lowercase())
@@ -299,6 +311,13 @@ impl Policy {
     /// True when tags decide what this user sees.
     pub fn has_tag_rules(&self) -> bool {
         !self.blocked_tags.is_empty() || !self.allowed_tags.is_empty()
+    }
+
+    /// True when the rating or the tags of a title decide whether this user sees it.
+    pub fn is_limited(&self) -> bool {
+        self.parental_rating.is_some()
+            || !self.block_unrated_items.is_empty()
+            || self.has_tag_rules()
     }
 
     /// Schedule rule (Jellyfin `IsParentalScheduleAllowed`): no entries = always; else one entry

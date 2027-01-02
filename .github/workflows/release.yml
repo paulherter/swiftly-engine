@@ -261,7 +261,6 @@ jobs:
             exit 1
           fi
       # What a server reads from it: the tag (its version), draft, prerelease, the address, the date and the files.
-      # No files yet: the update button of a later version needs manifest.json, manifest.json.sig and the programs.
       - name: Create the release page
         run: |
           set -eu
@@ -273,6 +272,24 @@ jobs:
             kind=""
             case "$version" in *-*) kind="--prerelease" ;; esac
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "Swiftly Engine $version" --notes-file "$RUNNER_TEMP/notes.md" $kind
+          fi
+      # What a server installs itself: the program of each checked image and the list of them. The signature is not made here: the private
+      # key is not on GitHub. The owner adds it with scripts/sign-update.sh; until then servers show the version without a button.
+      - name: Programs for the update button
+        if: vars.UPDATE_PUBKEY != ''
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"; dir="$RUNNER_TEMP/update"; mkdir -p "$dir"
+          for arch in amd64 arm64; do
+            id="$(docker create --pull always --platform "linux/$arch" "$IMAGE:$version")"
+            docker cp "$id:/usr/local/lib/swiftly/swiftly-engine" "$dir/swiftly-engine-linux-$arch"
+            docker rm "$id" > /dev/null
+          done
+          python3 -I scripts/update-files.py manifest "$dir" "$version"
+          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -qxF manifest.json.sig; then
+            echo "signed already: the files stay as they are"
+          else
+            gh release upload "$GITHUB_REF_NAME" "$dir"/swiftly-engine-linux-* "$dir/manifest.json" --clobber
           fi
       - name: A server can find it
         run: |

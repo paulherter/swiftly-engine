@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -13,6 +14,7 @@ use engine_core::{Core, ItemView, Session};
 use engine_domain::music_requests::{
     ChartRange, KnownBy, MusicArtistHit, OutSong, SongCatalog, song_key,
 };
+use engine_domain::outside_match::version_of;
 use engine_domain::{EngineError, Id, ItemKind, ItemQuery, Provider, SortField, SortOrder};
 use engine_requests::SongFlags;
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,12 @@ type Source = Option<Extension<Arc<dyn SongCatalog>>>;
 const ARTISTS_MAX: usize = 50_000;
 /// Most songs of one library artist that are compared by name.
 const SONGS_OF_ONE: usize = 3_000;
+/// So long the page of an artist waits for the songs from outside before it shows those of the library.
+const AT_ONCE: Duration = Duration::from_millis(150);
+/// The same when the library has none.
+const FIRST: Duration = Duration::from_secs(4);
+/// When to ask again for what is being read.
+const SOON: Duration = Duration::from_secs(2);
 /// From how many artists a person hears the suggestions are made, and how many they get.
 const LIKED: usize = 5;
 const SUGGESTIONS: usize = 20;
@@ -80,6 +88,9 @@ struct Song {
     /// The cover of its release, once that is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     cover_url: Option<String>,
+    /// Another one, surely there, for when `coverUrl` has no picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_fallback_url: Option<String>,
     /// The song in the library, ready to play.
     #[serde(skip_serializing_if = "Option::is_none")]
     track: Option<TrackRow>,
@@ -99,6 +110,9 @@ struct Answered {
     /// The first answer is on its way: ask again after this many seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_secs: Option<u64>,
+    /// These are the first ones, the order may still change; only for who asks with `parts=true`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 
 #[derive(Serialize)]
@@ -160,9 +174,12 @@ struct Mines {
 }
 
 impl Mines {
+    /// An id is the artist. The name decides only for somebody who comes without one.
     fn of(&self, mbid: Option<&str>, name: &str) -> Option<&Mine> {
-        mbid.and_then(|m| self.ids.get(&m.to_ascii_lowercase()))
-            .or_else(|| self.names.get(&engine_core::artist_key(name))?.as_ref())
+        match mbid.filter(|m| !m.is_empty()) {
+            Some(m) => self.ids.get(&m.to_ascii_lowercase()),
+            None => self.names.get(&engine_core::artist_key(name))?.as_ref(),
+        }
     }
 }
 
@@ -334,6 +351,21 @@ fn picture_url(mbid: &str) -> String {
     format!("/swiftly/v1/music/artist-picture/{mbid}")
 }
 
+/// The cover of the album a song first came on, else of the release that brings it. The one the
+/// statistics name is surely there, but it may be a sampler: it stands in.
+fn covers_of(song: &OutSong) -> (Option<String>, Option<String>) {
+    let group = |g: &String| format!("/swiftly/v1/music/cover/release-group/{g}");
+    let sure = song.cover.as_ref();
+    let sure = sure.map(|r| format!("/swiftly/v1/music/cover/release/{r}"));
+    let on = song.on.as_ref();
+    let plain = on.filter(|r| r.grade < 2 || sure.is_none());
+    let own = song.album.as_ref().or(plain.map(|r| &r.mbid)).map(group);
+    match own {
+        Some(own) => (Some(own), sure),
+        None => (sure, None),
+    }
+}
+
 /// Outside songs as the person reads them.
 async fn songs_for(
     st: &V1State,
@@ -366,15 +398,10 @@ async fn songs_for(
                     flags = SongFlags::default();
                 }
                 flags.library_album_id = flags.library_album_id.filter(|i| open.contains(i));
+                let (cover_url, cover_fallback_url) = covers_of(&song);
                 Song {
-                    // The cover that is known to be there before the one that may be.
-                    cover_url: match (&song.cover, &song.on) {
-                        (Some(r), _) => Some(format!("/swiftly/v1/music/cover/release/{r}")),
-                        (None, Some(on)) => {
-                            Some(format!("/swiftly/v1/music/cover/release-group/{}", on.mbid))
-                        }
-                        (None, None) => None,
-                    },
+                    cover_url,
+                    cover_fallback_url,
                     artists: song
                         .artists
                         .into_iter()
@@ -460,9 +487,12 @@ async fn charts(
 #[derive(Deserialize)]
 struct FindParams {
     q: String,
+    #[serde(default)]
+    parts: bool,
 }
 
-/// `GET /music-requests/songs?q=`: songs by title and artist (MusicBrainz).
+/// `GET /music-requests/songs?q=`: songs by title and artist, the one that is meant first. With `parts=true`
+/// it does not wait for the slower source: `partial` and `retryAfterSecs` say that there is more to come.
 async fn find(
     State(st): State<V1State>,
     a: Authed,
@@ -474,8 +504,19 @@ async fn find(
     let Some(Extension(src)) = src else {
         return Ok(switched_off());
     };
-    let got = src.find(&p.q).await;
-    song_row(&st, &a, music, got, 20).await
+    if !p.parts {
+        return song_row(&st, &a, music, src.find(&p.q).await, 20).await;
+    }
+    let (got, whole) = match src.find_so_far(&p.q).await {
+        Ok(now) => (Ok(now.songs), now.whole),
+        Err(e) => (Err(e), true),
+    };
+    let mut row = song_row(&st, &a, music, got, 20).await?;
+    if !whole {
+        row.0.how.partial = true;
+        row.0.how.retry_after_secs = Some(SOON.as_secs());
+    }
+    Ok(row)
 }
 
 /// `GET /music-requests/songs/{mbid}`: one song with the release its button asks for. The charts know
@@ -491,26 +532,140 @@ async fn song(
     let id = checked_mbid(&id)?;
     let missing = || ApiError(EngineError::NotFound);
     let Extension(src) = src.ok_or_else(missing)?;
-    let found = src.song(&id).await.map_err(ApiError)?;
+    // The pause after a failed call is not the person's doing: "too many tries" would be wrong here.
+    let away = |e| match e {
+        EngineError::Busy { .. } => EngineError::External {
+            provider: "musicbrainz".into(),
+        },
+        e => e,
+    };
+    let found = src.song(&id).await.map_err(|e| ApiError(away(e)))?;
     let songs = songs_for(&st, &a, music, found.into_iter().collect()).await?;
     songs.into_iter().next().map(Json).ok_or_else(missing)
 }
 
-/// `GET /music-requests/artists/{mbid}/songs`: the songs of an artist that are heard most.
+/// How many songs of an artist are shown.
+const MOST_HEARD: usize = 10;
+
+/// The songs of a library artist, the ones the person plays most first, each once and no other versions
+/// of it. For when nobody outside says which are heard most.
+fn library_songs(c: &Core, s: &Session, mbid: &str) -> Result<Vec<Song>, EngineError> {
+    let artists = my_artists(c, s)?;
+    let Some(artist) = artists.ids.get(mbid) else {
+        return Ok(Vec::new());
+    };
+    let q = ItemQuery {
+        kinds: vec![ItemKind::Track],
+        parent: Some(artist.id),
+        recursive: true,
+        sort: vec![(SortField::PlayCount, SortOrder::Descending)],
+        ..ItemQuery::default()
+    };
+    let all = fetch_all(c, s, &q, false, SONGS_OF_ONE)?;
+    let itself: HashSet<String> = all
+        .iter()
+        .filter(|v| version_of(&v.row.title).is_none())
+        .map(|v| song_key(&v.row.title))
+        .collect();
+    let mut seen = HashSet::new();
+    let some: Vec<&ItemView> = all
+        .iter()
+        .filter(|v| {
+            let of = version_of(&v.row.title);
+            let other = of.as_ref().is_some_and(|k| itself.contains(k));
+            !other && seen.insert(of.unwrap_or_else(|| song_key(&v.row.title)))
+        })
+        .take(MOST_HEARD)
+        .collect();
+    let ids: Vec<Id> = some.iter().map(|v| v.row.id).collect();
+    let mut rows = rows_map(c, s, &ids)?;
+    Ok(some
+        .into_iter()
+        .filter_map(|v| {
+            let track = rows.remove(&v.row.id)?;
+            let person = |r: &Ref| Person {
+                mbid: None,
+                name: r.name.clone(),
+                library_artist_id: Some(r.id),
+            };
+            Some(Song {
+                // A file without the id of its recording is known by its own.
+                mbid: mbid_of(v, Provider::MusicBrainzRecording)
+                    .map_or_else(|| v.row.id.to_string(), |m| m.to_ascii_lowercase()),
+                title: track.title.clone(),
+                artists: track.artists.iter().map(person).collect(),
+                duration_ms: track.duration_ms.and_then(|d| u64::try_from(d).ok()),
+                cover_url: None,
+                cover_fallback_url: None,
+                track: Some(track),
+                flags: SongFlags::default(),
+            })
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct PopularParams {
+    #[serde(default)]
+    parts: bool,
+}
+
+async fn no_songs_here(st: &V1State, a: &Authed, id: &str) -> Result<bool, ApiError> {
+    let (s, id) = (a.session.clone(), id.to_owned());
+    let songs = blocking(&st.core, move |c| library_songs(c, &s, &id)).await?;
+    Ok(songs.is_empty())
+}
+
+/// `GET /music-requests/artists/{mbid}/songs`: the songs of an artist that are heard most. Nobody
+/// outside answers: the songs of the library. With `parts=true` the first ones come before the rest is
+/// read, and the songs of the library while there are none: `partial` and `retryAfterSecs` say so.
 async fn popular(
     State(st): State<V1State>,
     a: Authed,
     s: Svc,
     src: Source,
     V1Path(MbidPath(id)): V1Path<MbidPath>,
+    V1Query(p): V1Query<PopularParams>,
 ) -> SongRow {
     let music = may(&a, s).await?;
     let id = checked_mbid(&id)?;
     let Some(Extension(src)) = src else {
         return Ok(switched_off());
     };
-    let got = src.popular(&id).await;
-    song_row(&st, &a, music, got, 10).await
+    let (got, whole) = if p.parts {
+        match tokio::time::timeout(AT_ONCE, src.popular_so_far(&id)).await {
+            Ok(Ok(now)) => (Ok(now.songs), now.whole),
+            Ok(Err(e)) => (Err(e), true),
+            // The asking goes on without us. With nothing of the library to show the first ones are worth a wait.
+            Err(_) if no_songs_here(&st, &a, &id).await? => {
+                match tokio::time::timeout(FIRST, src.popular_so_far(&id)).await {
+                    Ok(Ok(now)) => (Ok(now.songs), now.whole),
+                    Ok(Err(e)) => (Err(e), true),
+                    Err(_) => (Err(EngineError::Busy { retry_after: SOON }), false),
+                }
+            }
+            Err(_) => (Err(EngineError::Busy { retry_after: SOON }), false),
+        }
+    } else {
+        (src.popular(&id).await, true)
+    };
+    let (songs, mut how) = taken(got)?;
+    if !whole {
+        how.partial = true;
+        how.retry_after_secs = Some(SOON.as_secs());
+    }
+    if songs.is_empty() && (p.parts || how.retry_after_secs.is_none()) {
+        let s = a.session.clone();
+        let items = blocking(&st.core, move |c| library_songs(c, &s, &id)).await?;
+        if !items.is_empty() {
+            how.away = false;
+            how.partial = how.retry_after_secs.is_some();
+        }
+        return Ok(Json(Row { how, items }));
+    }
+    let songs = songs.into_iter().take(MOST_HEARD).collect();
+    let items = songs_for(&st, &a, music, songs).await?;
+    Ok(Json(Row { how, items }))
 }
 
 fn tile(hit: MusicArtistHit, mine: &Mines, because: Option<Ref>) -> ArtistTile {

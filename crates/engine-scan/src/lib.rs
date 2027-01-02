@@ -153,6 +153,9 @@ pub type UsedSince = Arc<dyn Fn(i64) -> bool + Send + Sync>;
 /// See [`Scanner::with_full_scan_gate`].
 pub type FullScanGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// See [`Scanner::with_held_back`].
+pub type HeldBack = Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>;
+
 pub struct Scanner {
     pub(crate) repos: Repos,
     pub(crate) probe: Arc<dyn HeaderProbe>,
@@ -163,6 +166,8 @@ pub struct Scanner {
     pub(crate) cfg: ScanConfig,
     /// Asked before every periodic or flood-triggered full rescan; `false` postpones it.
     pub(crate) full_scan_gate: Option<FullScanGate>,
+    /// New music files somebody still decides on.
+    pub(crate) held_back: Option<HeldBack>,
     /// True while a download is expected (a request is downloading): see `poll_expecting`.
     pub(crate) expecting: Option<ExpectingFlag>,
     pub(crate) cancel: AtomicBool,
@@ -215,6 +220,7 @@ impl Scanner {
             events: Arc::new(NullEvents),
             cfg,
             full_scan_gate: None,
+            held_back: None,
             expecting: None,
             used_since: None,
             file_events: true,
@@ -234,6 +240,13 @@ impl Scanner {
     /// scan and the small incremental scans are not affected).
     pub fn with_full_scan_gate(mut self, gate: FullScanGate) -> Self {
         self.full_scan_gate = Some(gate);
+        self
+    }
+
+    /// Music files `held` answers true for are left as if they still grew: a new one does not enter the library, a known one
+    /// stays as it is. Whoever holds them has to ask for a scan of their folder once they are free.
+    pub fn with_held_back(mut self, held: HeldBack) -> Self {
+        self.held_back = Some(held);
         self
     }
 

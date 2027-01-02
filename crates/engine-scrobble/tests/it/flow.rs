@@ -292,3 +292,43 @@ async fn both_services_each_get_the_listen() {
             == 0
     );
 }
+
+#[tokio::test]
+async fn a_refused_link_is_told_once() {
+    let r = Rig::new().await;
+    link_lb(&r).await;
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let t = std::sync::Arc::clone(&told);
+    r.s.on_refused(std::sync::Arc::new(move |u, s| {
+        t.lock().unwrap().push((u, s))
+    }));
+    r.lb.then("/1/submit-listens", 503, "{}");
+    r.lb.then("/1/submit-listens", 503, "{}");
+    r.lb.always("/1/submit-listens", 401, "{}");
+    r.play_through().await;
+    r.advance(1000);
+    r.play_through().await;
+    for _ in 0..3 {
+        r.advance(3_600_000);
+        r.s.run_queue_once().await;
+    }
+    assert_eq!(*told.lock().unwrap(), [(id(USER), "ListenBrainz")]);
+    assert!(r.repo.jobs().is_empty());
+}
+
+#[tokio::test]
+async fn a_service_that_is_away_for_days_gets_the_listen_later() {
+    let r = Rig::new().await;
+    link_lb(&r).await;
+    r.lb.always("/1/submit-listens", 503, "{}");
+    r.play_through().await;
+    for _ in 0..24 * 5 {
+        r.advance(3_600_000);
+        r.s.run_queue_once().await;
+    }
+    assert_eq!(r.repo.jobs().len(), 1, "five days are not the end");
+    r.lb.always("/1/submit-listens", 200, "{}");
+    r.advance(3_600_000);
+    r.s.run_queue_once().await;
+    assert!(r.repo.jobs().is_empty());
+}

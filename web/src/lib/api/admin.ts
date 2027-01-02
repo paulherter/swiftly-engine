@@ -1,5 +1,5 @@
 // The admin routes of /swiftly/v1 (crates/engine-api-swiftly/src/admin.rs). Administrator only.
-import { call, qs } from './core';
+import { call, qs, sendFile } from './core';
 import { inviteApi } from './invite';
 import type { RequestRow } from './types';
 import type { MusicRightsView } from '#lib/music-rights';
@@ -48,10 +48,12 @@ export interface Person {
   lockedUntil?: number | null;
   /** Bits per second away from home; 0 = the original quality. */
   remoteBitrateLimit: number;
+  /** Watching together. Missing on older servers. */
+  syncPlayAccess?: 'CreateAndJoinGroups' | 'JoinGroups' | 'None';
 }
 /** One time window: `day` is `Monday`..`Sunday`, `Everyday`, `Weekday` or `Weekend`; minutes since midnight (0 to 1440). */
 export interface Schedule { day: string; startMinute: number; endMinute: number }
-export type PolicyPatch = Partial<Pick<Person, 'isDisabled' | 'isHidden' | 'enableMediaPlayback' | 'enableTranscoding' | 'enableRemoteAccess' | 'blockUnratedItems' | 'blockedTags' | 'allowedTags' | 'accessSchedules' | 'enableContentDownloading' | 'enableContentDeletion' | 'enableLiveTvAccess' | 'enableLiveTvManagement' | 'maxActiveSessions' | 'loginAttemptsBeforeLockout' | 'remoteBitrateLimit'>> & { parentalRating?: string; libraries?: string[]; allLibraries?: boolean };
+export type PolicyPatch = Partial<Pick<Person, 'isDisabled' | 'isHidden' | 'enableMediaPlayback' | 'enableTranscoding' | 'enableRemoteAccess' | 'blockUnratedItems' | 'blockedTags' | 'allowedTags' | 'accessSchedules' | 'enableContentDownloading' | 'enableContentDeletion' | 'enableLiveTvAccess' | 'enableLiveTvManagement' | 'maxActiveSessions' | 'loginAttemptsBeforeLockout' | 'remoteBitrateLimit' | 'syncPlayAccess'>> & { /** the zone the hours of everybody run in */ timeZone?: string; parentalRating?: string; libraries?: string[]; allLibraries?: boolean };
 
 export interface NowJob { user: string; title: string | null; kind: string; reason: string | null; speed: number | null; runningSecs: number }
 /** The admin switch for requests; `requestsEnabled` is what the apps read: switch on, and searching and requesting can work. `missing` says what is not there. */
@@ -67,8 +69,10 @@ export interface AutoApprove { movie: boolean; tv: boolean; movie4k: boolean; tv
 export interface SlskdView { url: string; apiKey: string; downloadsDir: string; mode: 'fallback' | 'primary'; formats: string[]; minSpeedKib: number; enabled: boolean }
 export interface SlskdInput { url: string; apiKey?: string; downloadsDir: string; mode: 'fallback' | 'primary'; formats: string[]; minSpeedKib: number; enabled: boolean }
 export interface SlskdProbe { status: { version: string; connected: boolean; loggedIn: boolean; username?: string | null }; downloadsDirOk?: boolean | null }
-export interface LidarrView { url: string; apiKey: string; qualityProfileId: number; metadataProfileId: number; rootFolder: string; monitor: string; monitorNewItems: string; enabled: boolean }
-export interface LidarrInput { url: string; apiKey?: string; qualityProfileId: number; metadataProfileId: number; rootFolder: string; monitor: string; monitorNewItems: string; enabled: boolean }
+export interface LidarrView { url: string; apiKey: string; qualityProfileId: number; metadataProfileId: number; rootFolder: string; monitor: string; monitorNewItems: string; enabled: boolean; /** the artist gets the name of who asked as a tag */ tagRequests?: boolean }
+export interface LidarrInput { url: string; apiKey?: string; qualityProfileId: number; metadataProfileId: number; rootFolder: string; monitor: string; monitorNewItems: string; enabled: boolean; tagRequests?: boolean }
+/** The chart the library keeps by itself; `range: null` = off. `note` says why nothing more comes right now. */
+export interface KeptCharts { range: 'week' | 'month' | 'year' | null; count: number; qualityProfileId: number | null; brought: number; note?: string }
 export interface LidarrProbe { status: { app: string; version: string }; qualityProfiles: { id: number; name: string }[]; metadataProfiles: { id: number; name: string }[]; rootFolders: { id: number; path: string; freeSpace?: number | null }[] }
 export interface WantedRow { requestId: string; title: string; artist?: string | null; stage: 'wanted' | 'downloading' | 'imported'; attempts: number; nextAttemptAt?: number | null; reason: string; note: string; user?: string | null }
 export interface AcoustStatus { keySet: boolean; fingerprintsPossible: boolean; problem: 'bad_key' | 'unreachable' | null; matched: number; unsure: number; noMatch: number; failed: number; skipped: number }
@@ -80,6 +84,8 @@ export interface UsenetInput { prowlarrUrl: string; prowlarrApiKey?: string; sab
 export interface UsenetProbe { prowlarr: { version: string }; sabnzbd: { version: string }; completeDirOk?: boolean | null }
 export interface SlskdRun { adopted: number; searched: number; grabbed: number; imported: number; finished: number }
 
+/** A keyword of TMDB. */
+export type Keyword = { id: number; name: string };
 export interface OverrideRule {
   id?: string; name: string; enabled: boolean; kind?: 'movie' | 'tv' | null;
   /** Only for requests in 4K, or only for the others (a rule that came from Seerr); goes back as it came. */
@@ -90,19 +96,26 @@ export interface OverrideRule {
 /** One blocked title (`GET /admin/request-blocklist`). */
 export interface BlockEntry { id: string; kind: 'movie' | 'tv'; tmdbId?: number | null; tvdbId?: number | null; title: string; reason?: string | null; createdBy?: string | null; createdAt?: number }
 /** `GET /admin/request-rights`: `perm` is Seerr's bit set; the quota is the effective one (or the own one when `quotaInherit` is false). */
-export interface WishRights { perm: number; quotaMovies: number | null; quotaSeries: number | null; quotaSeasons: number | null; quotaDays: number; quotaInherit: boolean }
+export interface WishRights { perm: number; quotaMovies: number | null; quotaSeries: number | null; quotaSeasons: number | null; quotaDays: number; quotaInherit: boolean; /** may ask for a title to be deleted; missing from an older engine */ askDelete?: boolean }
 export interface ArrProbe { status: { app: string; version: string }; profiles: { id: number; name: string }[]; languageProfiles?: { id: number; name: string }[]; rootFolders: { id: number; path: string; freeSpace: number | null }[]; tags: { id: number; name: string }[] }
 export interface TmdbState { set: boolean; builtIn?: boolean; appliesAtNextStart: boolean }
+/** A value somebody may set: their own, else what the server takes by itself. */
+export interface Detail<T> { own: T | null; automatic: T }
+/** Whatever is left out follows the hardware test. Goes back as a whole; `{}` = all automatic. */
+export interface Tuning { /** one of `details.cards`, or `none` for the processor */ card?: string; decodeOff?: string[]; toneMapOnCpu?: boolean; filtersOnCpu?: boolean; lowPowerOff?: boolean; aheadSeconds?: number; cpuPreset?: string; cpuCrf?: number; cpuThreads?: number }
 export interface TranscodingView {
   enabled: boolean; available: boolean; hwaccel: string | null;
   limits: { maxConcurrent: number; maxPerUser: number; minFreeGb: number; hevcOutput: boolean; effectiveMaxConcurrent: number | null; effectiveMaxPerUser: number | null; appliesAtNextStart: boolean };
+  details: { maxConcurrent: Detail<number>; maxPerUser: Detail<number>; minFreeGb: Detail<number>; hevcOutput: Detail<boolean>; /** the first is the one the server takes by itself */ cards: { id: string; name: string; vendor: string }[] };
+  /** what an unusual card or processor needs; a server that does not know it leaves it out */
+  tuning?: Tuning;
   foreignClientSeen: boolean; hint: boolean; nowTranscoding: NowJob[];
   /** The newest decisions about films, newest first; an older server has none. */
   playDecisions?: PlayDecision[];
 }
 /** `method` and `reasons` are words of docs/API.md; new ones may come. */
 export interface PlayDecision { at: number; user: string | null; app: string | null; title: string | null; method: string; reasons: string[]; originalTaken: boolean }
-export type TranscodingPatch = Partial<{ enabled: boolean; maxConcurrent: number; maxPerUser: number; minFreeGb: number; hevcOutput: boolean }>;
+export type TranscodingPatch = Partial<{ enabled: boolean; maxConcurrent: number; maxPerUser: number; minFreeGb: number; hevcOutput: boolean; tuning: Tuning; /** back to what the server takes by itself */ automatic: string[] }>;
 export type Support = 'yes' | 'listed' | 'no';
 export interface DeviceReport {
   node: string | null; name: string | null; vendor: string; driver: string | null; method: string | null;
@@ -120,8 +133,28 @@ export interface OptimizedView { enabled: boolean; capPercent: number; capBytes:
 export interface UpdateInfo {
   available: boolean; latest?: string | null; releaseUrl?: string | null;
   state?: 'current' | 'outdated' | 'unknown' | 'off' | 'failed' | 'needs_image';
+  reason?: string | null; current?: string; needsImage?: string | null; auto?: boolean;
+  progress?: { phase: 'downloading' | 'checking' | 'saving' | 'restarting'; done: number; total: number } | null;
+  /** This server installs updates itself; the fields below come with it (Beta 7). */
+  supported?: boolean;
+  /** the newest version can be installed from here */
+  installable?: boolean;
+  /** it waits for the last person to finish */
+  whenFree?: boolean; playing?: boolean; watching?: { user: string; title: string }[];
+  /** what is new, a few plain lines */
+  notes?: string[];
+  /** the quiet hours, `23:00-07:00` */
+  window?: string;
 }
-export interface ServerInfo { name: string; version: string; startedAt: number; port: number; lanUrl: string | null; proxy: { seen: boolean; forwardedHost: string | null; forwardedProto: string | null } }
+/** The own domain: who does its HTTPS, whether it works, and the proxy in front. */
+export interface Outside {
+  available: boolean; domain: string; tls: 'proxy' | 'own' | 'files'; state: 'off' | 'checking' | 'ok' | 'wrong'; /** code of what is wrong */ reason: string | null;
+  checkedAt: number | null; validUntil: number | null; nextTry: number | null; termsAccepted: boolean; certFile: string; keyFile: string; httpsPort: number;
+  /** the one the server met: `new` names its visitors and is not trusted yet, `quiet` names nobody */ proxy: { address: string; state: 'new' | 'trusted' | 'quiet' } | null;
+  trusted: string[]; weak: { id: string; name: string }[]; /** accounts without a password */ open: number;
+}
+export type OutsideChange = { domain?: string; tls?: Outside['tls']; acceptTerms?: boolean; certFile?: string; keyFile?: string };
+export interface ServerInfo { name: string; /** what the set-up offers: the name it has, else the one of the computer */ suggestedName?: string; version: string; startedAt: number; port: number; lanUrl: string | null; proxy: { seen: boolean; forwardedHost: string | null; forwardedProto: string | null } }
 export interface Light { id: string; status: string; line: string; /** which sentence the line is; the web words it from `args` */ code?: string; args?: Record<string, string> }
 export interface AdminHealth { status: string; problems: { id: string; severity: string; message?: string; fix?: string }[]; metadata?: string | null; lights: Light[] }
 export interface ArrService {
@@ -196,6 +229,8 @@ export interface AdminTask {
   key: string; name: string; description: string; category: string; categoryKey?: 'library' | 'media' | 'maintenance'; schedule?: { kind: 'interval'; secs: number } | { kind: 'night'; startMinute: number; window: string | null } | { kind: 'change' }; trigger: 'interval' | 'night' | 'change'; triggerText: string;
   state: 'idle' | 'running' | 'waiting'; progress: { done: number; total: number } | null; last: TaskRun | null; nextRunAt: number | null;
   canRun: boolean; canCancel: boolean;
+  /** counted for the previews on the seek bar */
+  stats?: { done: number; todo: number; failed: number; failures: { title: string; reason: string; reasonText: string }[] } | null;
 }
 /** `GET /admin/backups`: `reason` says why the file exists. */
 export interface BackupFile { id: string; createdAt: number; bytes: number; reason: 'auto' | 'manual' | 'update' | 'restore'; /** `second`: only in the second place (/backups) */ place?: 'config' | 'second' }
@@ -209,6 +244,12 @@ export type HookAction = { type: 'scan_all' } | { type: 'scan_library'; library:
 export interface InboundHook { id: string; name: string; action: HookAction; createdAt: number; lastUsedAt: number | null; lastResult: string | null }
 
 export const admin = {
+  outside: () => call<Outside>('GET', '/admin/outside'),
+  setOutside: (c: OutsideChange) => call<Outside>('PUT', '/admin/outside', c),
+  /** Asks the public address; a new certificate goes on in the background. */
+  checkOutside: () => call<Outside>('POST', '/admin/outside/check', {}),
+  trustProxy: (address: string) => call<Outside>('POST', '/admin/outside/proxy', { address }),
+  distrustProxy: (address: string) => call<Outside>('DELETE', '/admin/outside/proxy', { address }),
   noticeRelay: () => call<NoticeRelay>('GET', '/admin/notice-relay'),
   setNoticeRelay: (enabled: boolean) => call<NoticeRelay>('PUT', '/admin/notice-relay', { enabled }),
   inboundHooks: () => call<{ hooks: InboundHook[] }>('GET', '/admin/hooks/inbound').then((r) => r.hooks),
@@ -241,6 +282,7 @@ export const admin = {
   /** `mediaSourceId` = the file (version) the subtitle is for; without it the server takes the first. */
   subtitleSearch: (itemId: string, languages: string[], mediaSourceId?: string) => call<{ results: SubtitleHit[] }>('GET', `/items/${itemId}/subtitles/search${qs({ language: languages.join(','), mediaSourceId })}`).then((r) => r.results),
   subtitleDownload: (itemId: string, subtitleId: string, mediaSourceId?: string) => call<{ saved: SubtitleSaved }>('POST', `/items/${itemId}/subtitles`, { subtitleId, ...(mediaSourceId ? { mediaSourceId } : {}) }).then((r) => r.saved),
+  subtitleUpload: (itemId: string, language: string, file: File, mediaSourceId?: string) => sendFile<{ saved: SubtitleSaved }>('POST', `/items/${itemId}/subtitles/file${qs({ language, mediaSourceId })}`, file).then((r) => r.saved),
   collectionCreate: (name: string, itemIds: string[] = []) => call<{ id: string }>('POST', '/admin/collections', { name, itemIds }),
   collectionRename: (id: string, name: string) => call<unknown>('PATCH', `/admin/collections/${id}`, { name }),
   collectionDelete: (id: string) => call<unknown>('DELETE', `/admin/collections/${id}`),
@@ -270,7 +312,7 @@ export const admin = {
   wishQuota: () => call<QuotaDefaults>('GET', '/admin/request-quota'),
   wishSetQuota: (b: QuotaDefaults) => call<unknown>('PUT', '/admin/request-quota', b),
   wishRights: (userId?: string) => call<WishRights>('GET', `/admin/request-rights${qs({ userId })}`),
-  wishSetRights: (userId: string | undefined, rights: { perm: number; quotaInherit: boolean; quotaMovies?: number | null; quotaSeries?: number | null; quotaSeasons?: number | null; quotaDays?: number }) =>
+  wishSetRights: (userId: string | undefined, rights: { perm: number; quotaInherit: boolean; quotaMovies?: number | null; quotaSeries?: number | null; quotaSeasons?: number | null; quotaDays?: number; askDelete?: boolean }) =>
     call<unknown>('PUT', '/admin/request-rights', { ...(userId ? { userId } : {}), rights }),
   wishStuck: () => call<{ days: number }>('GET', '/admin/request-stuck').then((r) => r.days),
   wishSetStuck: (days: number) => call<unknown>('PUT', '/admin/request-stuck', { days }),
@@ -297,6 +339,8 @@ export const admin = {
   usenetQuarantineDelete: (id: string) => call<unknown>('DELETE', `/admin/music-usenet/quarantine/${encodeURIComponent(id)}`),
   lidarr: () => call<{ lidarr: LidarrView | null }>('GET', '/admin/music-lidarr').then((r) => r.lidarr),
   lidarrSave: (b: LidarrInput) => call<LidarrView>('PUT', '/admin/music-lidarr', b),
+  charts: () => call<KeptCharts>('GET', '/admin/music-charts'),
+  chartsSave: (b: Pick<KeptCharts, 'range' | 'count' | 'qualityProfileId'>) => call<KeptCharts>('PUT', '/admin/music-charts', b),
   lidarrDelete: () => call<unknown>('DELETE', '/admin/music-lidarr'),
   lidarrTest: (b: { url: string; apiKey?: string }) => call<LidarrProbe>('POST', '/admin/music-lidarr/test', b),
   acoustid: () => call<AcoustStatus>('GET', '/admin/music/acoustid'),
@@ -311,6 +355,8 @@ export const admin = {
   quarantineDelete: (id: string) => call<unknown>('DELETE', `/admin/music-quarantine/${encodeURIComponent(id)}`),
   wishOverrides: () => call<{ rules: OverrideRule[] }>('GET', '/admin/request-overrides').then((r) => r.rules),
   wishSetOverrides: (rules: OverrideRule[]) => call<{ rules: OverrideRule[] }>('PUT', '/admin/request-overrides', { rules }).then((r) => r.rules),
+  keywords: (q: string) => call<{ keywords: Keyword[] }>('GET', `/admin/request-overrides/keywords?q=${encodeURIComponent(q)}`).then((r) => r.keywords),
+  keywordNames: (ids: number[]) => call<{ keywords: Keyword[] }>('GET', `/admin/request-overrides/keywords?ids=${ids.join(',')}`).then((r) => r.keywords),
   wishAuto: () => call<AutoApprove>('GET', '/admin/request-auto-approve'),
   wishSetAuto: (b: AutoApprove) => call<AutoApprove>('PUT', '/admin/request-auto-approve', b),
   wishBlocklist: () => call<{ entries: BlockEntry[] }>('GET', '/admin/request-blocklist').then((r) => r.entries),
@@ -330,6 +376,10 @@ export const admin = {
   server: () => call<ServerInfo>('GET', '/admin/server'),
   renameServer: (name: string) => call<{ name: string }>('PATCH', '/admin/server', { name }),
   update: () => call<UpdateInfo>('GET', '/admin/update'),
+  checkUpdate: () => call<UpdateInfo>('POST', '/admin/update/check'),
+  setAutoUpdate: (auto: boolean) => call<UpdateInfo>('PUT', '/admin/update', { auto }),
+  runUpdate: () => call<UpdateInfo>('POST', '/admin/update/run'),
+  cancelUpdate: () => call<UpdateInfo>('DELETE', '/admin/update/run'),
   health: () => call<AdminHealth>('GET', '/system/health'),
   arr: () => call<{ services: ArrService[] }>('GET', '/admin/arr').then((r) => r.services),
   arrTest: (b: ArrInput) => call<{ status: { app: string; version: string } }>('POST', '/admin/arr/test', b),
@@ -347,7 +397,7 @@ export const admin = {
   scan: (id: string) => call<{ accepted: boolean }>('POST', `/libraries/${id}/scan`),
   users: () => call<{ users: Person[] }>('GET', '/admin/users').then((r) => r.users),
   /** Everybody plus the server's clock zone, in which the schedules run. */
-  people: () => call<{ users: Person[]; timeZone: string }>('GET', '/admin/users'),
+  people: () => call<{ users: Person[]; timeZone: string; timeZoneChosen?: boolean }>('GET', '/admin/users'),
   /** The tags in the library: suggestions for the tag lists. */
   tags: () => call<{ tags: string[] }>('GET', '/admin/tags').then((r) => r.tags),
   createUser: (name: string, password?: string) => call<{ id: string; name: string }>('POST', '/admin/users', { name, password }),

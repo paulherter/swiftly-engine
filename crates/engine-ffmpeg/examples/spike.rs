@@ -177,10 +177,13 @@ fn job(
         burn_sub: None,
         burn_size: None,
         hw_decode: false,
+        hw_overlay: false,
+        hw_deinterlace: false,
         tone: None,
         low_power: false,
         ass: None,
         deinterlace: false,
+        cpu: Default::default(),
     };
     let ok = Command::new("ffmpeg")
         .args(build_argv(&spec))

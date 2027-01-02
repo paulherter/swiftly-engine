@@ -454,3 +454,49 @@ async fn a_person_sees_their_own_sign_ins_and_ends_one() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     assert_eq!(list(&phone).await.len(), 1);
 }
+
+#[tokio::test]
+async fn the_cards_of_the_apps_close_each_on_its_own_and_outlive_a_jellyfin_configuration() {
+    let w = world();
+    let a = w.login("alice").await;
+    let b = w.login("bob").await;
+    let put =
+        |body: serde_json::Value| get("/me/settings").method(Method::PUT).token(&a).json(body);
+    let r = w.send(put(json!({"playerCardClosed": true}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
+    // An app that sends the whole Jellyfin configuration knows nothing of the cards.
+    let s = w.session(&a);
+    w.core
+        .set_user_config(&s, w.alice, json!({"PlayDefaultAudioTrack": true}))
+        .unwrap();
+    for (who, player) in [(&a, true), (&b, false)] {
+        let mine = w.send(get("/me/settings").token(who)).await.json();
+        assert_eq!(mine["playerCardClosed"], json!(player));
+        assert_eq!(mine["musicCardClosed"], json!(false));
+    }
+    let r = w.send(put(json!({"musicCardClosed": "yes"}))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.json());
+}
+
+/// Somebody new starts with "remember" on, for the web page and for apps that speak Jellyfin. Who was
+/// here before without that key stays as it was, and what somebody set stays too.
+#[tokio::test]
+async fn a_new_person_remembers_and_an_old_one_stays_as_it_was() {
+    use engine_domain::UserRepo;
+    let w = world();
+    let t = w.login("alice").await;
+    let keys = ["rememberAudioSelections", "rememberSubtitleSelections"];
+    let read = async || w.send(get("/me/settings").token(&t)).await.json();
+    let v = read().await;
+    assert!(keys.iter().all(|k| v[*k] == true), "{v}");
+    let config = UserRepo::get(&w.repos, w.alice).unwrap().unwrap().config;
+    assert_eq!(config["RememberAudioSelections"], true);
+    assert_eq!(config["RememberSubtitleSelections"], true);
+
+    UserRepo::set_config(&w.repos, w.alice, json!({"SubtitleMode": "Always"})).unwrap();
+    let v = read().await;
+    assert!(keys.iter().all(|k| v[*k] == false), "{v}");
+    UserRepo::set_config(&w.repos, w.alice, json!({"RememberAudioSelections": true})).unwrap();
+    let v = read().await;
+    assert_eq!((&v[keys[0]], &v[keys[1]]), (&json!(true), &json!(false)));
+}

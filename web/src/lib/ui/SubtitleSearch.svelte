@@ -46,12 +46,31 @@
       problem = subError(err);
     }
   }
+  // A file somebody has already, in the language that is picked.
+  let own = $state<HTMLInputElement>();
+  async function put() {
+    const file = own?.files?.[0];
+    if (!file || busy) return;
+    busy = 'own';
+    problem = '';
+    try {
+      await admin.subtitleUpload(itemId, lang, file, mediaSourceId);
+      saved(t('Untertitel gespeichert: {lang}', { lang: t(subLangName(lang)) }));
+      close();
+    } catch (err) {
+      busy = '';
+      if (own) own.value = '';
+      problem = subError(err);
+    }
+  }
   const about = (h: SubtitleHit) =>
     [h.hashMatch ? t('Passt genau') : '', h.hearingImpaired ? t('Für Hörgeschädigte') : '', h.forced ? t('Nur erzwungene Stellen') : '', h.aiTranslated || h.machineTranslated ? t('Maschinell übersetzt') : '', hitMeta(h)].filter(Boolean).join(' · ');
 </script>
 
 <Sheet title={t('Untertitel suchen')} {close}>
   <div class="langs"><Caps label={t('Sprache')} list={SUB_LANGS.map((l) => [l.code, t(l.name)])} value={lang} change={(c) => void look(c)} /></div>
+  <Row n="plus" title={t('Eigene Datei')} sub="SRT, VTT, ASS" aria-busy={busy === 'own'} disabled={busy !== '' && busy !== 'own'} onclick={() => own?.click()} />
+  <input hidden type="file" accept=".srt,.vtt,.ass,.ssa" bind:this={own} onchange={put} />
   {#if now.kind === 'loading'}
     <div class="wait" aria-busy="true"><span class="s-sk s-c"></span><span class="s-sk s-c"></span><span class="s-sk s-c"></span></div>
   {:else if now.kind === 'failed'}

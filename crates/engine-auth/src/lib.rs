@@ -2,6 +2,7 @@
 //! hashed device tokens, the `MediaBrowser` header parser, the in-memory Quick Connect store
 //! and the sliding-window rate limits. No HTTP, no clock of its own: callers pass `now` (Unix ms).
 
+pub mod address;
 pub mod avatar;
 pub mod doubt;
 pub mod header;
@@ -17,6 +18,7 @@ pub mod quickconnect;
 pub mod ratelimit;
 pub mod token;
 
+pub use address::{LiveOrigin, OverTls, same_host};
 pub use doubt::{HomeDoubt, Lost, LostProxies, LostProxy, Spans, Way};
 pub use header::{ClientAuth, parse_client_auth, parse_media_browser};
 pub use neighbours::{Link, NeighbourWatch, Neighbours, Seen};

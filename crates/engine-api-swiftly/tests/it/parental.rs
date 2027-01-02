@@ -288,6 +288,20 @@ async fn schedule_refuses_login_and_playback_in_german_in_the_servers_zone() {
     // the admin page shows the zone the windows run in
     let users = w.send(get("/admin/users").token(&root)).await.json();
     assert_eq!(users["timeZone"], "Europe/Berlin");
+    assert_eq!(users["timeZoneChosen"], false);
+    // The first hours bring the zone of the browser along: the same window is over in Tokyo.
+    let hours = json!([{"day": "Tuesday", "startMinute": 0, "endMinute": 1410}]);
+    for (zone, now) in [("Asia/Tokyo", "Asia/Tokyo"), ("Mars/Olympus", "Asia/Tokyo")] {
+        let body = json!({"accessSchedules": hours, "timeZone": zone});
+        assert_eq!(w.send(patch(body)).await.status, StatusCode::OK);
+        let users = w.send(get("/admin/users").token(&root)).await.json();
+        assert_eq!(users["timeZone"], now);
+        assert_eq!(users["timeZoneChosen"], true);
+    }
+    assert_eq!(
+        w.send(get("/items?kind=movie").token(&early)).await.status,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]

@@ -105,7 +105,7 @@ fn every_notice_event_has_its_own_words_in_both_languages() {
     let general = |l| words(E::ItemAdded, &args, l).title;
     for e in E::NOTICE_EVENTS
         .into_iter()
-        .chain([E::Test, E::PasswordNeeded])
+        .chain([E::Test, E::PasswordNeeded, E::AccountRefused])
     {
         let (d, n) = (words(e, &args, Lang::De), words(e, &args, Lang::En));
         assert_ne!(d.title, general(Lang::De), "{e:?}");

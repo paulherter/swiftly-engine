@@ -8,12 +8,13 @@ import { toast } from '../../parts/toast';
 import { trackArtist } from '../../music-rules';
 import { likes } from '../../state/likes.svelte';
 import { music } from '../../state/music-player.svelte';
+import { askDeleteRows } from './ask-delete.svelte';
 import { addToPlaylist } from './Plus.svelte';
 
 const sorry = () => void toast(t('Das hat nicht geklappt'), 'warn');
-/** Endless music around a song, an album or an artist. */
+/** Endless music around a song, an album or an artist. It can begin with the song that plays already, so it says that it runs. */
 export const startMix = (seed: string) =>
-  music.startRadio(seed).then((ok) => { if (!ok) void toast(t('Dazu findet Swiftly noch nichts Passendes.'), 'info'); }, sorry);
+  music.startRadio(seed).then((ok) => void (ok ? toast(t('Mix läuft')) : toast(t('Dazu findet Swiftly noch nichts Passendes.'), 'info')), sorry);
 export const playNext = (tracks: TrackRow[]) => (music.playNext(tracks), void toast(t('Kommt als Nächstes')));
 export const playLast = (tracks: TrackRow[]) => (music.addToQueue(tracks), void toast(t('Ans Ende der Warteschlange')));
 
@@ -30,6 +31,7 @@ export function songMenu(b: HTMLElement, tr: TrackRow, { here = '', more = [] }:
     ...(tr.album && tr.album.id !== here ? [{ n: 'music' as const, label: t('Zum Album'), pick: () => void goto(resolve('/music/album/[id]', { id: tr.album!.id })) }] : []),
     ...people(tr).filter((a) => a.id !== here).map((a): MenuRow => ({ n: 'person', label: t('Zu {name}', { name: a.name }), pick: () => void goto(resolve('/music/artist/[id]', { id: a.id })) }))
   ];
+  const wish = askDeleteRows(tr.id);
   openMenu(b, {
     title: tr.title,
     sub: trackArtist(tr),
@@ -41,7 +43,8 @@ export function songMenu(b: HTMLElement, tr: TrackRow, { here = '', more = [] }:
       { n: 'plus', label: t('Zu Playlist hinzufügen'), pick: () => addToPlaylist([tr.id]) },
       { n: 'heart', label: on ? t('Aus Lieblingssongs entfernen') : t('Zu Lieblingssongs hinzufügen'), pick: () => void likes.set(tr, !on) },
       ...(ways.length ? ['line' as const, ...ways] : []),
-      ...(more.length ? ['line' as const, ...more] : [])
+      ...(more.length ? ['line' as const, ...more] : []),
+      ...(wish.length ? ['line' as const, ...wish] : [])
     ]
   });
 }

@@ -67,6 +67,14 @@ pub fn provider_set(tx: &mut Tx<'_>, r: &ProviderRef) -> Result<()> {
 /// Like [`provider_set`], but only over a row that is unsure (confidence below 1). A tag id has no
 /// confidence and a manual match has 1.0: both stay. One statement, so nothing can slip in between.
 pub fn provider_set_if_unsure(tx: &mut Tx<'_>, r: &ProviderRef) -> Result<bool> {
+    let artist = r.provider == Provider::MusicBrainzArtist;
+    let before: Option<String> = if artist {
+        let mut all = provider_list(tx.conn(), r.item_id)?.into_iter();
+        all.find(|o| o.provider == r.provider)
+            .map(|o| o.external_id)
+    } else {
+        None
+    };
     let n = tx
         .conn()
         .execute(
@@ -80,6 +88,12 @@ pub fn provider_set_if_unsure(tx: &mut Tx<'_>, r: &ProviderRef) -> Result<bool> 
     if n > 0 {
         tx.touch_item(r.item_id);
         versions::settle(tx, r.item_id)?;
+        if before.is_some_and(|b| b != r.external_id) {
+            super::namesakes::forget_profile(tx, r.item_id)?;
+        }
+        if artist {
+            super::namesakes::join_later(tx, r.item_id)?;
+        }
     }
     Ok(n > 0)
 }

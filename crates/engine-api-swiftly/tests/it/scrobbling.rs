@@ -296,3 +296,48 @@ async fn a_music_play_report_becomes_now_playing_and_one_scrobble() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn songs_heard_offline_come_later_with_their_time_and_once() {
+    let r = rig().await;
+    let (root, bob) = (r.w.login("root").await, r.w.login("bob").await);
+    r.w.send(req(
+        Method::PUT,
+        "/admin/scrobbling",
+        &root,
+        json!({"listenbrainzUrl": r.lb.base()}),
+    ))
+    .await;
+    r.w.send(req(
+        Method::PUT,
+        "/me/scrobbling",
+        &bob,
+        json!({"listenbrainzToken": "tok"}),
+    ))
+    .await;
+    r.s.spawn();
+    let now = r.w.clock.load(Ordering::SeqCst);
+    let film = r.w.movie;
+    let body = json!({"plays": [
+        {"itemId": r.track, "at": now - 7_200_000},
+        {"itemId": r.track, "at": now - 3_600_000},
+        {"itemId": film, "at": now - 3_600_000},
+    ]});
+    let send = || req(Method::POST, "/me/plays", &bob, body.clone());
+    let res = r.w.send(send()).await;
+    assert_eq!(
+        res.json(),
+        json!({"counted": 2, "known": 0, "missing": 1}),
+        "a film is no song"
+    );
+    let res = r.w.send(send()).await;
+    assert_eq!(res.json(), json!({"counted": 0, "known": 2, "missing": 1}));
+    r.lb.wait(3).await; // the token and two songs
+    let mut times: Vec<i64> =
+        r.lb.seen_at("/1/submit-listens")
+            .iter()
+            .map(|q| q.json()["payload"][0]["listened_at"].as_i64().unwrap())
+            .collect();
+    times.sort_unstable();
+    assert_eq!(times, [(now - 7_200_000) / 1000, (now - 3_600_000) / 1000]);
+}

@@ -4,7 +4,7 @@
 use std::io::{IsTerminal, Read, Write};
 use std::net::TcpStream;
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -14,7 +14,7 @@ use axum::response::IntoResponse;
 use tower::ServiceExt;
 
 use engine_server::{
-    Config, boot, cli, default_scanner, isolate, logring_writer, privdrop, serve, starting,
+    AGAIN, Config, boot_until_it_works, cli, isolate, logring_writer, privdrop, serve, starting,
 };
 
 fn healthcheck() -> ExitCode {
@@ -162,6 +162,11 @@ fn main() -> ExitCode {
     if cmd == "healthcheck" {
         return healthcheck();
     }
+    // What an update is asked before the server restarts for it.
+    if cmd == "version" {
+        println!("{}", engine_server::VERSION);
+        return ExitCode::SUCCESS;
+    }
     if matches!(
         cmd.as_str(),
         "backup" | "restore" | "recovery-code" | "admin"
@@ -180,7 +185,7 @@ fn main() -> ExitCode {
         "serve" => run(notes),
         other => {
             eprintln!(
-                "unknown command {other}; use `serve`, `healthcheck`, `backup <file>`, `restore <file>`, `recovery-code`, `admin reset-password <user>` or `admin add-user <name> --stdin`"
+                "unknown command {other}; use `serve`, `healthcheck`, `version`, `backup <file>`, `restore <file>`, `recovery-code`, `admin reset-password <user>` or `admin add-user <name> --stdin`"
             );
             ExitCode::from(2)
         }
@@ -263,14 +268,15 @@ fn run(notes: Vec<String>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let ready: Arc<OnceLock<Router>> = Arc::new(OnceLock::new());
+        let ready: Arc<RwLock<Option<Router>>> = Arc::default();
         let front = Router::new().fallback({
             let ready = Arc::clone(&ready);
             move |req: Request<Body>| {
                 let ready = Arc::clone(&ready);
                 async move {
-                    match ready.get() {
-                        Some(r) => r.clone().oneshot(req).await.into_response(),
+                    let now = ready.read().unwrap_or_else(|e| e.into_inner()).clone();
+                    match now {
+                        Some(r) => r.oneshot(req).await.into_response(),
                         None => starting::answer(&req),
                     }
                 }
@@ -279,17 +285,25 @@ fn run(notes: Vec<String>) -> ExitCode {
         let max_connections = cfg.max_connections;
         let port = cfg.port;
         let cache_dir = cfg.cache_dir.clone();
+        // An update or its way back ends instead, its launcher tries again.
+        let wait = first_start.is_none() && !rollback.as_ref().is_some_and(|p| p.exists());
+        let door = Arc::new(OnceLock::new());
+        let core = Arc::clone(&door);
         let boot_task = tokio::task::spawn_blocking(move || {
-            let app = boot(&cfg, default_scanner());
-            let _ = ready.set(app.router.clone());
-            app
+            boot_until_it_works(&cfg, wait.then_some(AGAIN), |app| {
+                // A server that only says what is wrong has no core; the one that works sets it.
+                if let Some(c) = &app.core {
+                    let _ = core.set(c.clone());
+                }
+                *ready.write().unwrap_or_else(|e| e.into_inner()) = Some(app.router.clone());
+            })
         });
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let limits = serve::Limits {
             max_connections,
             ..serve::Limits::default()
         };
-        let server = tokio::spawn(serve::serve(listener, front, limits, async {
+        let server = tokio::spawn(serve::serve_at(listener, front, limits, door, async {
             let _ = stop_rx.await;
         }));
         let app = tokio::select! {
@@ -328,6 +342,10 @@ fn run(notes: Vec<String>) -> ExitCode {
             };
         }
         app.start_background();
+        let (https_stop, https_stopped) = tokio::sync::watch::channel(false);
+        let https = app.outside().map(|o| {
+            tokio::spawn(Arc::clone(o).run(app.router.clone(), limits, https_stopped))
+        });
         tracing::info!(
             port,
             boot_ms = app.boot_time.as_millis() as u64,
@@ -341,6 +359,7 @@ fn run(notes: Vec<String>) -> ExitCode {
         tracing::info!("shutting down");
         engine_ffmpeg::hw::ending(&cache_dir);
         let _ = stop_tx.send(());
+        let _ = https_stop.send(true);
         // An open socket or stream must not hold the drain forever: `docker stop` kills after 10 s,
         // and a killed engine never checkpoints or closes its database.
         if tokio::time::timeout(Duration::from_secs(3), server)
@@ -348,6 +367,9 @@ fn run(notes: Vec<String>) -> ExitCode {
             .is_err()
         {
             tracing::warn!("open connections did not close in 3 s; closing the database anyway");
+        }
+        if let Some(t) = https {
+            let _ = tokio::time::timeout(Duration::from_secs(1), t).await;
         }
         app.close();
         app.hand_over();

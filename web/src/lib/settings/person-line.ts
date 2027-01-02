@@ -15,5 +15,5 @@ export function personLine(p: Person): string {
   if (p.isAdmin) return isInvited(p) ? `${t('Administrator')} · ${t('Eingeladen')}` : t('Administrator');
   if (isInvited(p)) return t('Eingeladen');
   const seen = lastSeen(p);
-  return seen ? agoText(seen) : t('Noch nie angemeldet');
+  return seen ? t('Zuletzt da: {when}', { when: noticeAge(seen, Date.now(), t, lang) }) : t('Noch nie angemeldet');
 }

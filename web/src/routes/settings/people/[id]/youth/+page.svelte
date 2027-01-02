@@ -23,7 +23,7 @@
   {@const hidden = groups.filter(([id]) => (p.blockUnratedItems ?? []).includes(id)).length}
   <Cells title={t('Alter')}>
     <Choice n="users2" title={t('Altersgrenze')} list={ageChoices(p.parentalRating)} value={p.parentalRating ?? ''} change={(a) => void age(a)} />
-    <Cell n="eyeOff" title={t('Ohne Altersangabe ausblenden')} value={hidden ? t('{shown} von {total}', { shown: hidden, total: groups.length }) : t('Aus')} end="go" href={to('unrated')} />
+    <Cell n="eyeOff" title={t('Ohne Altersangabe')} value={hidden ? t('{n} von {total} ausgeblendet', { n: hidden, total: groups.length }) : t('Zeigen')} end="go" href={to('unrated')} />
   </Cells>
   <Cells title={t('Tags')}>
     <Cell n="block" title={t('Gesperrte Tags')} value={p.blockedTags.length ? String(p.blockedTags.length) : t('Keine')} end="go" href={to('blocked')} />

@@ -180,12 +180,49 @@ impl Core {
     /// Writes a downloaded subtitle as `<video name>.<language>[.sdh][.forced].srt` and returns
     /// where it went. The file is written whole and moved into place, so a reader never sees half.
     /// A file that is there already stays, whoever made it: the new one gets a number (`.en.2.srt`).
+    /// Where nobody may write beside the film (a read-only mount), it goes to the engine's own folder.
     pub fn save_subtitle(
         &self,
         t: &SubtitleTarget,
         language: &str,
         hearing_impaired: bool,
         forced: bool,
+        bytes: &[u8],
+        location: SubLocation,
+    ) -> Result<(PathBuf, SubLocation)> {
+        let put = |to| self.put_subtitle(t, language, hearing_impaired, forced, bytes, to);
+        match put(location) {
+            Err(EngineError::Invalid { field, .. })
+                if field == "location"
+                    && location == SubLocation::NextToMedia
+                    && self.inner.subtitle_dir.is_some() =>
+            {
+                Ok((put(SubLocation::DataDir)?, SubLocation::DataDir))
+            }
+            done => done.map(|path| (path, location)),
+        }
+    }
+
+    fn put_subtitle(
+        &self,
+        t: &SubtitleTarget,
+        language: &str,
+        hearing_impaired: bool,
+        forced: bool,
+        bytes: &[u8],
+        location: SubLocation,
+    ) -> Result<PathBuf> {
+        let kind = (hearing_impaired, forced);
+        self.save_subtitle_as(t, language, kind, "srt", bytes, location)
+    }
+
+    /// [`Core::save_subtitle`] in any format the player reads. `kind`: for the hard of hearing, forced.
+    pub fn save_subtitle_as(
+        &self,
+        t: &SubtitleTarget,
+        language: &str,
+        (hearing_impaired, forced): (bool, bool),
+        ext: &str,
         bytes: &[u8],
         location: SubLocation,
     ) -> Result<PathBuf> {
@@ -237,9 +274,9 @@ impl Core {
         let mut free = None;
         for n in 1..=MAX_SAME_NAME {
             let full = folder.join(if n == 1 {
-                format!("{name}.srt")
+                format!("{name}.{ext}")
             } else {
-                format!("{name}.{n}.srt")
+                format!("{name}.{n}.{ext}")
             });
             if std::fs::symlink_metadata(&full).is_err() {
                 free = Some(full);
@@ -256,7 +293,7 @@ impl Core {
                 "there are too many subtitles in this language already",
             )
         })?;
-        let tmp = folder.join(format!(".{name}.srt.part"));
+        let tmp = folder.join(format!(".{name}.{ext}.part"));
         let mut f = std::fs::File::create(&tmp).map_err(fail)?;
         let written = f.write_all(bytes).and_then(|()| f.sync_all());
         drop(f);

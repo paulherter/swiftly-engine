@@ -67,6 +67,7 @@ mod subs_remote;
 mod subtitle_address;
 mod suggestions;
 mod syncplay;
+mod syncplay_player;
 mod transcoding_switch;
 mod trickplay;
 mod user_alias;

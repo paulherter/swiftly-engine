@@ -74,6 +74,7 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
         Some("aac") => Some(Aud::Aac),
         _ => None,
     };
+    let burn_text = first_token(a.query.get("subtitlemethod")).as_deref() == Some("encode");
     let audio_index = a
         .query
         .u32("audiostreamindex")?
@@ -131,6 +132,9 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
             pairs.push((k, v));
         }
     }
+    if burn_text {
+        pairs.push(("SubtitleMethod", "Encode".into()));
+    }
     if let Some(t) = a.client.token.as_ref().map(|t| t.expose())
         && !t.is_empty()
         && t.len() <= 128
@@ -162,7 +166,7 @@ pub fn typed(a: &Authed, require_session: bool, song_rate: Option<u32>) -> Resul
             subtitle_index,
             start_ms,
             level: None,
-            burn_text: first_token(a.query.get("subtitlemethod")).as_deref() == Some("encode"),
+            burn_text,
         },
         suffix,
     })

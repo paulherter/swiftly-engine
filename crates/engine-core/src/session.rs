@@ -88,6 +88,28 @@ fn is_seerr_scoped(d: &Device) -> bool {
     d.app == SEERR_APP && d.device_id.starts_with(SEERR_DEVICE_PREFIX)
 }
 
+/// Why a remote sign-in does not meet the walls of the whole account.
+enum OwnWay {
+    /// The key its own tries are counted under.
+    Device(String),
+    Address,
+}
+
+fn address_key(ip: &str) -> String {
+    format!("address:{ip}")
+}
+
+/// Wrong tries a known device or address has before it waits like everybody else: never more than the
+/// administrator allows for the account.
+fn own_tries(user: &User) -> u32 {
+    match u32::try_from(user.policy.login_attempts_before_lockout) {
+        Ok(n) if n > 0 && !user.policy.is_administrator => n.min(LOCK_AFTER),
+        _ => LOCK_AFTER,
+    }
+}
+
+/// A device or an address nobody signed in from for this long is a stranger again.
+const KNOWN_FOR_MS: i64 = 180 * 24 * 3600 * 1000;
 const LOCK_MS: i64 = 15 * 60_000;
 const LOCK_AFTER: u32 = 5;
 /// Cap of the failed-login map.
@@ -115,6 +137,10 @@ impl Core {
     /// The map is capped; when it is full, expired entries go first, then the OLDEST entry,
     /// and never everything at once (that would clear every active lockout).
     pub(crate) fn note_failure(&self, user: Id, ip: &str, now: i64) {
+        self.note_failure_of(user, ip, now, LOCK_AFTER);
+    }
+
+    fn note_failure_of(&self, user: Id, ip: &str, now: i64, lock_after: u32) {
         let mut map = self.fails();
         let key = (user, ip.to_owned());
         if map.len() >= MAX_FAIL_ENTRIES && !map.contains_key(&key) {
@@ -138,7 +164,7 @@ impl Core {
         }
         e.0 += 1;
         e.2 = now;
-        if e.0 >= LOCK_AFTER {
+        if e.0 >= lock_after {
             e.1 = now + LOCK_MS;
         }
     }
@@ -179,24 +205,28 @@ impl Core {
                 EngineError::Unauthenticated
             }
         };
+        let user = self.r().users.by_name(&req.username)?;
         // Per account, across every remote IP (a botnet of many IPs still meets one wall). Unknown
         // names are counted the same way, so the answer does not tell which names exist. LAN
         // logins never meet this wall: otherwise anyone on the internet could lock the owner out
-        // of their own server by spamming the admin name.
-        if !req.local {
+        // of their own server by spamming the admin name. Nor does a device or an address this
+        // person signed in from before: it has its own few tries.
+        let account_key = format!("acct:{}", req.username.trim().to_lowercase());
+        let own = if req.local {
+            None
+        } else {
+            self.own_way(user.as_ref(), &req.client.device_id, &req.ip, now, steady)?
+        };
+        if !req.local && own.is_none() {
             self.inner
                 .account_limit
-                .check(
-                    &format!("acct:{}", req.username.trim().to_lowercase()),
-                    steady,
-                )
+                .check(&account_key, steady)
                 .map_err(busy)?;
         }
-        let user = self.r().users.by_name(&req.username)?;
         // Same work for known and unknown users; a passwordless account verifies nothing.
         let stored = user.as_ref().and_then(|u| u.password_hash.as_deref());
         let hash_ok = LocalProvider::new(stored).verify(password)?;
-        let Some(user) = user else {
+        let Some(mut user) = user else {
             self.log_sign_in(&req, None, false);
             return Err(refused());
         };
@@ -207,6 +237,7 @@ impl Core {
         // The account lock (after `login_attempts_before_lockout` wrong passwords) is a remote
         // wall only: the owner on the LAN always gets in with the right password.
         let locked = !req.local
+            && own.is_none()
             && (self.is_locked(user.id, &req.ip, steady) || self.account_locked(user.id, steady));
         let mut ok = match &user.password_hash {
             Some(_) => hash_ok,
@@ -237,6 +268,13 @@ impl Core {
                 }
             }
         }
+        if !ok
+            && !locked
+            && let Some(known) = self.password_from_before(&user, &req, password)?
+        {
+            user = known;
+            ok = true;
+        }
         if !ok || locked {
             if let Some(way) = place.doubt()
                 && !user.password_missing()
@@ -252,10 +290,21 @@ impl Core {
                 if !req.local {
                     self.note_failure(user.id, &req.ip, steady);
                     self.note_account_failure(&user, steady);
+                    self.note_address_failure(&user, &req.ip, steady);
+                    if own.is_some() {
+                        // Wrong is wrong: it counts for everybody else, too.
+                        let _ = self.inner.account_limit.check(&account_key, steady);
+                    }
                 }
             }
             self.log_sign_in(&req, Some(&user), false);
             return Err(refused());
+        }
+        if let Some(OwnWay::Device(key)) = &own {
+            self.clear_failures(user.id, key);
+        }
+        if let Some(OwnWay::Address) = &own {
+            self.clear_failures(user.id, &address_key(&req.ip));
         }
         // The password was right: now the user's own rules (remote access, schedule, device,
         // session limit). They answer 403 with a reason, never counted as a wrong password.
@@ -263,13 +312,16 @@ impl Core {
         // The limits count guesses, not sign-ins: a right password gives its hit back, so a
         // household whose devices sign in together never meets them (brute force still does).
         self.inner.login_limit.refund(&req.ip);
-        if !req.local {
-            self.inner
-                .account_limit
-                .refund(&format!("acct:{}", req.username.trim().to_lowercase()));
+        if !req.local && own.is_none() {
+            self.inner.account_limit.refund(&account_key);
         }
-        self.clear_failures(user.id, &req.ip);
-        self.clear_account_failures(user.id);
+        // Who came in by an own way does not end a lock that holds back somebody else.
+        if req.local || !self.is_locked(user.id, &req.ip, steady) {
+            self.clear_failures(user.id, &req.ip);
+        }
+        if req.local || !self.account_locked(user.id, steady) {
+            self.clear_account_failures(user.id);
+        }
         self.r().users.record_login(user.id, true, now)?;
         if !via_pin
             && let Some(h) = &user.password_hash
@@ -287,7 +339,61 @@ impl Core {
             self.vault_remember(user.id, password, h);
         }
         self.log_sign_in(&req, Some(&user), true);
-        self.issue(user, &req.client, &req.ip, now, via_pin)
+        let ok = self.issue(user, &req.client, &req.ip, now, via_pin)?;
+        if !via_pin {
+            // At home the address says nothing about who comes from outside.
+            let address = if req.local { "" } else { &req.ip };
+            self.r()
+                .devices
+                .note_known(ok.user.id, &req.client.device_id, address, now)?;
+        }
+        Ok(ok)
+    }
+
+    /// The way past the walls that count tries of everybody for one name: a device or an address the
+    /// person signed in from before. It is no easier to guess on: each has [`own_tries`], those of a
+    /// device are counted here, before the check, because they may come from many addresses at once.
+    fn own_way(
+        &self,
+        user: Option<&User>,
+        device_id: &str,
+        ip: &str,
+        now: i64,
+        steady: i64,
+    ) -> Result<Option<OwnWay>> {
+        // An unknown name takes the same work.
+        let id = user.map_or(Id::from_bytes([0; 16]), |u| u.id);
+        let known = self.known_from(id, device_id, ip, now)?;
+        let Some(user) = user else {
+            return Ok(None);
+        };
+        let key = format!("device:{device_id}");
+        if known.device && !self.is_locked(id, &key, steady) {
+            self.note_failure_of(id, &key, steady, own_tries(user));
+            return Ok(Some(OwnWay::Device(key)));
+        }
+        Ok((known.address && self.address_open(id, ip, steady)).then_some(OwnWay::Address))
+    }
+
+    /// An address the person came from before still has tries of its own.
+    pub(crate) fn address_open(&self, user: Id, ip: &str, steady: i64) -> bool {
+        !self.is_locked(user, ip, steady) && !self.is_locked(user, &address_key(ip), steady)
+    }
+
+    pub(crate) fn note_address_failure(&self, user: &User, ip: &str, steady: i64) {
+        self.note_failure_of(user.id, &address_key(ip), steady, own_tries(user));
+    }
+
+    pub(crate) fn known_from(
+        &self,
+        user: Id,
+        device_id: &str,
+        ip: &str,
+        now: i64,
+    ) -> Result<engine_domain::Known> {
+        self.r()
+            .devices
+            .known(user, device_id, ip, now.saturating_sub(KNOWN_FOR_MS))
     }
 
     /// One activity line for a sign-in attempt (never the password, never a PIN).
@@ -673,7 +779,11 @@ impl Core {
             return Err(EngineError::Unauthenticated);
         }
         let place = place.into();
-        if !place.is_local() && self.account_locked(user.id, self.steady_now()) {
+        if !place.is_local()
+            && self.account_locked(user.id, self.steady_now())
+            && self.known_from(user.id, &client.device_id, ip, now)?
+                == engine_domain::Known::default()
+        {
             return Err(EngineError::Unauthenticated);
         }
         let mut c = client.clone();

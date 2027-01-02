@@ -2,7 +2,7 @@
 //! is over and brought nothing leaves a note, Lidarr goes on watching, and after `requests.stuck_days` without a download the
 //! request fails. The last sign of life stands in one settings row (`music_requests.alive`: request id -> Unix ms).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use engine_domain::music_requests::MusicRequest;
 use engine_domain::requests::{RequestEvent, RequestState};
@@ -20,25 +20,25 @@ const ALIVE_KEY: &str = "music_requests.alive";
 /// A download seen in the queue refreshes its sign of life at most this often.
 const ALIVE_REFRESH_MS: i64 = 3_600_000;
 /// So long after the send a missing download is no news.
-const SEARCH_MS: i64 = 120_000;
+pub(super) const SEARCH_MS: i64 = 120_000;
 /// So often Lidarr is asked whether an album without a download is one to wait for.
 const LOOK_MS: i64 = 600_000;
 
 /// After a search that found nothing the next one comes so much later, and each time twice as late as before, up to the
 /// longest: indexers count every question.
-const AGAIN_FIRST_MS: i64 = 6 * 3_600_000;
-const AGAIN_MAX_MS: i64 = 7 * 86_400_000;
+pub(super) const AGAIN_FIRST_MS: i64 = 6 * 3_600_000;
+pub(super) const AGAIN_MAX_MS: i64 = 7 * 86_400_000;
 
 /// On a request that is still `processing`. The words of films, which every client knows.
-pub(super) const NOTHING_FOUND: &str = "Die Suche hat nichts Passendes gefunden.";
-const GAVE_UP: &str = "Kein Download gefunden.";
+pub(super) use engine_domain::music_requests::NOTHING_FOUND;
+pub(super) const GAVE_UP: &str = "Kein Download gefunden.";
 /// It is loaded, and Lidarr did not take it. With its words behind it, as with films.
-const HANGS: &str = "Der Download hakt";
+pub(super) const HANGS: &str = "Der Download hakt";
 
 type Alive = BTreeMap<String, i64>;
 
 /// `2026-12-30` for a Unix time in ms.
-fn day(ms: i64) -> String {
+pub(super) fn day(ms: i64) -> String {
     let z = ms.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -85,7 +85,7 @@ impl Part {
 }
 
 impl MusicRequests {
-    fn stuck_ms(&self) -> i64 {
+    pub(super) fn stuck_ms(&self) -> i64 {
         let days = self.c.settings.get(STUCK_DAYS_KEY).ok().flatten();
         days.and_then(|v| v.as_i64())
             .filter(|n| (1..=365).contains(n))
@@ -97,6 +97,26 @@ impl MusicRequests {
         let v = self.c.settings.get(ALIVE_KEY)?;
         Ok(v.and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default())
+    }
+
+    /// When each of these was last searched for (Unix ms): only of those that wait and of which nothing loads.
+    pub fn searched_at(&self, rows: &[MusicRequest]) -> HashMap<Id, i64> {
+        if !rows.iter().any(|r| r.state == RequestState::Processing) {
+            return HashMap::new();
+        }
+        let again = self.searched_again().unwrap_or_default();
+        let alive = self.alive().unwrap_or_default();
+        rows.iter()
+            .filter(|r| r.state == RequestState::Processing)
+            .filter_map(|r| {
+                let id = r.id.to_string();
+                let at = [again.get(&id), alive.get(&id)]
+                    .into_iter()
+                    .flatten()
+                    .max()?;
+                Some((r.id, *at))
+            })
+            .collect()
     }
 
     fn save_alive(&self, m: &Alive) -> Result<()> {
@@ -251,7 +271,7 @@ impl MusicRequests {
         self.give_up(r, GAVE_UP.into())
     }
 
-    fn give_up(&self, mut r: MusicRequest, note: String) -> Result<bool> {
+    pub(super) fn give_up(&self, mut r: MusicRequest, note: String) -> Result<bool> {
         self.step(&mut r, &RequestEvent::SendFailed)?;
         r.error = Some(note);
         self.keep(&r)

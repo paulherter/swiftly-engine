@@ -1,7 +1,7 @@
-//! The hidden "Advanced" switch of the beta.
+//! The switch that used to hide settings in the beta.
 //!
-//! The beta ships without a long tail of settings: scrobbling, books and photos, channel packs, deleting files, request overrides
-//! and webhooks. Each is a [`Feature`]. A feature is *on* when the admin turned
+//! Nearly everything it hid is there for everyone now ([`SHOWN`]). Books and photos, the clean-up of requests and
+//! deleting files are not finished. Each is a [`Feature`]. A feature is *on* when the admin turned
 //! on `advanced.features` (one setting, admin only, never listed on a settings page), or when the
 //! install already used it before the switch existed (`advanced.keep`, written once by
 //! [`Core::init_advanced`]). While a feature is off its admin page is not shown and its admin
@@ -22,11 +22,20 @@ pub const DELETE_FILES_RELEASED: bool = false;
 
 /// Features that were hidden once and are there for everyone now. Their name stays in the list of `/system` and in what an
 /// older install kept.
-const SHOWN: &[Feature] = &[Feature::Optimized];
+const SHOWN: &[Feature] = &[
+    Feature::Scrobbling,
+    Feature::Optimized,
+    Feature::ChannelPacks,
+    Feature::WishOverrides,
+    Feature::Hooks,
+    Feature::ConvertLimits,
+    Feature::MetadataLocale,
+];
 
 /// One group of settings and routes the beta hides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Feature {
+    /// Links to Last.fm, ListenBrainz and Simkl; always shown, see [`SHOWN`].
     Scrobbling,
     /// Smaller copies made ahead ("optimized versions"); always shown, see [`SHOWN`].
     Optimized,
@@ -262,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_install_has_every_hidden_feature_off_and_records_an_empty_list() {
+    fn a_fresh_install_has_only_the_unfinished_features_off_and_records_an_empty_list() {
         let (f, c) = core();
         assert!(
             c.init_advanced(AdvancedProbe::default())
@@ -273,6 +282,9 @@ mod tests {
             assert_eq!(c.feature_on(*feat), SHOWN.contains(feat), "{feat:?}");
         }
         assert_eq!(c.features_on(), SHOWN);
+        for off in [Feature::Books, Feature::WishCleanup, Feature::DeleteFiles] {
+            assert!(!c.feature_on(off), "{off:?}");
+        }
         assert!(
             !c.settings().get_bool(Key::OptimizeEnabled).unwrap(),
             "shown, but nothing is prepared"
@@ -288,11 +300,15 @@ mod tests {
         let (f, c) = core();
         SettingRepo::set(&f, "advanced.keep", json!("music-pages,books"), 1).unwrap();
         assert!(Feature::from_name("music-pages").is_none());
-        assert_eq!(c.features_on(), [Feature::Optimized, Feature::Books]);
-        c.keep_feature(Feature::Hooks).unwrap();
+        let with = |more: &[Feature]| {
+            let all: BTreeSet<_> = SHOWN.iter().chain(more).copied().collect();
+            all.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(c.features_on(), with(&[Feature::Books]));
+        c.keep_feature(Feature::WishCleanup).unwrap();
         assert_eq!(
             c.features_on(),
-            [Feature::Optimized, Feature::Books, Feature::Hooks]
+            with(&[Feature::Books, Feature::WishCleanup])
         );
         c.settings()
             .set_bool(Key::AdvancedFeatures, true, 1)
@@ -336,18 +352,16 @@ mod tests {
             ]
         );
         assert!(c.feature_on(Feature::Books) && c.feature_on(Feature::WishCleanup));
-        assert!(!c.feature_on(Feature::Hooks), "an empty list is not use");
-        assert!(!c.feature_on(Feature::Scrobbling));
+        assert!(!kept.contains(&Feature::Hooks), "an empty list is not use");
         // Copies existed: optimized versions keep running although the default is now off.
         assert!(c.settings().get_bool(Key::OptimizeEnabled).unwrap());
         // Only once: a later start changes nothing, also when more data appeared.
-        SettingRepo::set(&f, "scrobble.x", json!(true), 2).unwrap();
+        SettingRepo::set(&f, "hooks.inbound", json!([{"id": 1}]), 2).unwrap();
         assert!(
             c.init_advanced(AdvancedProbe::default())
                 .unwrap()
                 .is_empty()
         );
-        assert!(!c.feature_on(Feature::Scrobbling));
     }
 
     #[test]
@@ -367,7 +381,8 @@ mod tests {
                 .is_empty()
         );
         let on: Vec<_> = c.features_on().iter().map(|f| f.name()).collect();
-        assert_eq!(on, ["optimized-versions", "books", "channel-packs"]);
+        assert_eq!(on.len(), SHOWN.len() + 1, "{on:?}");
+        assert!(on.contains(&"books") && on.contains(&"channel-packs"));
         assert!(c.feature_on(Feature::ChannelPacks));
     }
 
@@ -375,7 +390,7 @@ mod tests {
     fn the_advanced_switch_brings_everything_back_and_only_for_admins() {
         let (_f, c) = core();
         c.init_advanced(AdvancedProbe::default()).unwrap();
-        assert!(!c.feature_on(Feature::Scrobbling));
+        assert!(!c.feature_on(Feature::Books));
         c.settings()
             .set_bool(Key::AdvancedFeatures, true, 1)
             .unwrap();
@@ -385,11 +400,11 @@ mod tests {
             assert!(c.feature_on(*feat), "{feat:?}");
         }
         assert_eq!(c.features_on().len(), Feature::ALL.len());
-        assert!(c.require_feature(Feature::Scrobbling).is_ok());
+        assert!(c.require_feature(Feature::Books).is_ok());
         c.settings()
             .set_bool(Key::AdvancedFeatures, false, 2)
             .unwrap();
-        assert!(c.require_feature(Feature::Scrobbling).is_err());
+        assert!(c.require_feature(Feature::Books).is_err());
     }
 
     #[test]
@@ -400,7 +415,8 @@ mod tests {
             !c.feature_on(Feature::DeleteFiles),
             "kept by an older version"
         );
-        assert_eq!(c.features_on(), [Feature::Optimized, Feature::Books]);
+        assert!(c.feature_on(Feature::Books));
+        assert!(!c.features_on().contains(&Feature::DeleteFiles));
         c.settings()
             .set_bool(Key::AdvancedFeatures, true, 1)
             .unwrap();

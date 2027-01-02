@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use super::disk::OnDisk;
 use super::judge::{Row, Service, ends_with, only_one};
 use crate::arr::{ArrApi, ArrError, DiskRow, Home, Lying, RootFolder};
+use crate::lidarr::LidarrApi;
 use crate::service::file_delete::{name, steps, tail};
 
 /// What a service says about the place of its files.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Whereabouts {
+pub(crate) struct Whereabouts {
     /// The folders it keeps titles in.
     roots: Vec<RootFolder>,
     disks: Vec<DiskRow>,
@@ -91,6 +92,61 @@ pub(super) fn proven(s: &Service, w: &Whereabouts, rows: &[Row]) -> BTreeSet<i64
         (alike && (r.path == Path::new(path) || moved(path, r, w, e.number))).then_some(id)
     };
     e.holding.files.iter().flatten().filter_map(of).collect()
+}
+
+/// What Lidarr says about the place of these files of an artist.
+pub(crate) async fn ask_lidarr(
+    api: &dyn LidarrApi,
+    paths: &BTreeSet<&str>,
+) -> Result<Whereabouts, ArrError> {
+    let mut w = Whereabouts::default();
+    if paths.is_empty() {
+        return Ok(w);
+    }
+    for dir in paths.iter().map(|p| folder_of(p)).collect::<BTreeSet<_>>() {
+        if let Some(l) = api.lying(dir).await? {
+            w.lying.insert(dir.to_owned(), l);
+        }
+    }
+    w.roots = api.root_folders().await?;
+    w.disks = api.disks().await?;
+    w.homes = api.homes().await?;
+    Ok(w)
+}
+
+/// The same proof for one file of Lidarr's: `there` with this size surely is `here`.
+pub(crate) fn proven_song(
+    w: &Whereabouts,
+    there: (&str, u64),
+    artist: i64,
+    here: &Path,
+    roots: &[PathBuf],
+) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(here) else {
+        return false;
+    };
+    if !m.is_file() || m.len() != there.1 {
+        return false;
+    }
+    let r = Row {
+        ids: Vec::new(),
+        hidden: false,
+        path: here.to_owned(),
+        roots: roots.to_vec(),
+        size: m.len(),
+        season: None,
+        episodes: 0,
+        uhd: None,
+        extra: false,
+        live: true,
+        disk: OnDisk::Here(m.len()),
+        modified: Some(m.mtime()),
+        link: false,
+    };
+    let path = there.0;
+    seen_alike(path, &r, w)
+        && !on_another_disk(path, &r, w)
+        && (r.path == Path::new(path) || moved(path, &r, w, artist))
 }
 
 /// Nothing the service sees at its place speaks against it: a file there when there is one here, written at the same time.

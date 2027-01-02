@@ -168,6 +168,26 @@ async fn whether_deleting_is_offered_is_one_word_for_administrators() {
     }
 }
 
+/// A title no service knows: the administrator is offered it all the same, nobody else is.
+#[tokio::test]
+async fn a_title_no_service_knows_is_offered_to_administrators_only() {
+    let (w, store) = crate::request_cleanup::rig_own(OPEN);
+    let (id, _) = film(&store);
+    let system = w.send(get("/system")).await.json();
+    let names = system["features"].as_array().unwrap();
+    assert!(names.iter().any(|f| f == "delete-title"), "{system}");
+    let url = format!("/items/{id}/delete-offer");
+    let root = w.login("root").await;
+    let r = w.send(call(Method::GET, &url, &root, None)).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (StatusCode::OK, json!({"offered": true}))
+    );
+    let bob = w.login("bob").await;
+    let r = w.send(call(Method::GET, &url, &bob, None)).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
 /// An administrator who signed in with a PIN is refused, so nothing is shown to them that would only fail.
 #[tokio::test]
 async fn an_administrator_with_a_pin_is_told_no() {
@@ -261,6 +281,7 @@ async fn the_old_name_is_never_sent_whatever_is_switched_on() {
         music_requests: true,
         music_fetch: true,
         delete_title: true,
+        delete_requests: true,
         hidden: Feature::ALL.to_vec(),
     });
     assert!(all.iter().any(|f| f == "delete-title"), "{all:?}");
@@ -325,4 +346,37 @@ async fn as_released_only_an_administrator_deletes_with_a_confirmed_list_and_a_s
         (r.status, &r.json()["code"]),
         (StatusCode::BAD_REQUEST, &json!("list_missing"))
     );
+}
+
+/// Asking for it has a name of its own: only with requests of our own that are on, and only where titles can be deleted at all.
+#[tokio::test]
+async fn asking_for_it_is_named_while_our_own_requests_are_on() {
+    use engine_domain::requests::{ArrKind, ArrRepo, ArrService};
+    let named = async |w: &World| {
+        let bob = w.login("bob").await;
+        let r = w.send(call(Method::GET, "/system", &bob, None)).await;
+        let l = r.json()["features"].as_array().unwrap().clone();
+        l.iter().any(|f| f == "delete-requests")
+    };
+    for (released, want) in [(OPEN, true), (SHUT, false)] {
+        let (w, store) = rig_with(released);
+        assert!(!named(&w).await, "requests are not set up");
+        let radarr = ArrService {
+            id: Id::from_bytes([1; 16]),
+            kind: ArrKind::Radarr,
+            name: "r".into(),
+            url: "http://127.0.0.1:9".into(),
+            api_key_enc: None,
+            profile_id: None,
+            root_folder: None,
+            is_4k: false,
+            is_default: true,
+            tags: vec![],
+            series_type: None,
+            minimum_availability: None,
+            extras: Default::default(),
+        };
+        ArrRepo::insert(&store, &radarr).unwrap();
+        assert_eq!(named(&w).await, want);
+    }
 }

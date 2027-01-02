@@ -31,7 +31,100 @@ pub struct HwInfo {
     pub report: Option<HwReport>,
 }
 
+/// What an administrator decided about the card. Everything left at its default follows the hardware test; nothing here
+/// switches on what that test did not prove.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct Tuning {
+    /// A node of the report (`/dev/dri/renderD129`), `nvenc`, or `none` for the processor. Left out: the first that works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// Codecs the card must not read: `h264`, `hevc`, `hevc10`, `av1`, `vp9`, `mpeg2`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decode_off: Vec<String>,
+    /// HDR colours are always made on the processor.
+    pub tone_map_on_cpu: bool,
+    /// Burned-in subtitles and deinterlacing are always done on the processor.
+    pub filters_on_cpu: bool,
+    /// The low-power encoder of an Intel chip stays off.
+    pub low_power_off: bool,
+    /// How far a conversion runs ahead of the player, in seconds (10 to 300). Left out: 22.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead_seconds: Option<u32>,
+    /// How carefully the processor converts: one of [`PRESETS`], from quick to small. Left out: `veryfast`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_preset: Option<String>,
+    /// Picture quality of the processor's H.264, 16 (best) to 32. Left out: 23.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_crf: Option<u32>,
+    /// Threads of one conversion on the processor, 1 to 64. Left out: ffmpeg decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_threads: Option<u32>,
+}
+
+/// What [`Tuning::cpu_preset`] may be.
+pub const PRESETS: [&str; 6] = [
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+];
+
+impl Tuning {
+    /// The part an encode on the processor follows. Only words and numbers from fixed lists come out.
+    pub(crate) fn cpu(&self) -> crate::chain::CpuEnc {
+        let preset = self.cpu_preset.as_deref();
+        crate::chain::CpuEnc {
+            preset: preset.and_then(|p| PRESETS.into_iter().find(|k| *k == p)),
+            crf: self.cpu_crf.map(|c| c.clamp(16, 32)),
+            threads: self.cpu_threads.map(|n| n.clamp(1, 64)),
+            fdk_aac: false,
+        }
+    }
+}
+
+/// What [`Tuning::decode_off`] may name.
+pub const DECODERS: [&str; 6] = ["h264", "hevc", "hevc10", "av1", "vp9", "mpeg2"];
+
 impl HwInfo {
+    /// This result the way the administrator wants it used. The report itself stays whole.
+    #[must_use]
+    pub fn tuned(&self, t: &Tuning) -> HwInfo {
+        let Some(mut r) = self.report.clone() else {
+            return self.clone();
+        };
+        if let Some(card) = t.card.as_deref() {
+            r.devices.retain(|d| match card {
+                "none" => false,
+                "nvenc" => d.node.is_none(),
+                _ => d.node.as_deref() == Some(card),
+            });
+        }
+        for d in &mut r.devices {
+            for c in &t.decode_off {
+                let caps = match c.as_str() {
+                    "h264" => &mut d.caps.h264,
+                    "hevc" => &mut d.caps.hevc8,
+                    "hevc10" => &mut d.caps.hevc10,
+                    "av1" => &mut d.caps.av1,
+                    "vp9" => &mut d.caps.vp9,
+                    "mpeg2" => &mut d.caps.mpeg2,
+                    _ => continue,
+                };
+                caps.dec = crate::report::Support::No;
+            }
+            if t.tone_map_on_cpu {
+                d.tonemap = None;
+            }
+            d.low_power &= !t.low_power_off;
+            d.overlay &= !t.filters_on_cpu;
+            d.deinterlace &= !t.filters_on_cpu;
+        }
+        HwInfo::from_report(&self.key, r)
+    }
+
     pub fn none(key: &str) -> Self {
         HwInfo {
             key: key.into(),
@@ -51,9 +144,7 @@ impl HwInfo {
     /// Takes the transcoder's choice out of a probe result: the first device that encodes H.264
     /// through QSV, VAAPI or NVENC (NVENC is argv-tested only: no NVIDIA card in the lab).
     pub fn from_report(key: &str, r: HwReport) -> Self {
-        let pick = r.devices.iter().find(|d| {
-            d.usable() && matches!(d.method, Some(Method::Qsv | Method::Vaapi | Method::Nvenc))
-        });
+        let pick = HwInfo::cards(&r).into_iter().next();
         let mut i = HwInfo::none(key);
         if let Some(d) = pick {
             i.kind = match d.method {
@@ -68,6 +159,19 @@ impl HwInfo {
         }
         i.report = Some(r);
         i
+    }
+
+    /// The cards the transcoder could take, in the order it would.
+    pub fn cards(r: &HwReport) -> Vec<&DeviceReport> {
+        let fits = |d: &&DeviceReport| {
+            d.usable() && matches!(d.method, Some(Method::Qsv | Method::Vaapi | Method::Nvenc))
+        };
+        r.devices.iter().filter(fits).collect()
+    }
+
+    /// How a card is named in the setting: its node, or `nvenc`, which has none.
+    pub fn card_id(d: &DeviceReport) -> &str {
+        d.node.as_deref().unwrap_or("nvenc")
     }
 
     /// The chosen device's row of the report.
@@ -90,6 +194,16 @@ impl HwInfo {
     pub fn low_power(&self) -> bool {
         self.device_report()
             .is_some_and(|d| d.low_power && d.vendor == "intel")
+    }
+
+    /// Does the chosen device lay a subtitle over the picture in video memory?
+    pub fn overlays(&self) -> bool {
+        self.device_report().is_some_and(|d| d.overlay)
+    }
+
+    /// Does the chosen device deinterlace?
+    pub fn deinterlaces(&self) -> bool {
+        self.device_report().is_some_and(|d| d.deinterlace)
     }
 
     /// May the chosen device encode HEVC (10-bit with `ten_bit`)? Only what a run proved.

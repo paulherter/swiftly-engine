@@ -257,14 +257,22 @@ async fn off_the_own_library_stays_as_it_is() {
     assert_eq!(r.status, StatusCode::OK);
 }
 
-/// The loudness of the own music brings nothing from outside: it is there without the switch, and on
-/// until an administrator says otherwise.
+/// The loudness of the own music and what sounds alike bring nothing from outside: they are there
+/// without the switch, and on until an administrator says otherwise.
 #[tokio::test]
 async fn off_the_loudness_of_the_own_music_is_still_there() {
+    the_switch_of_the_own_music("/admin/music-loudness").await;
+}
+
+#[tokio::test]
+async fn off_the_songs_that_sound_alike_are_still_there() {
+    the_switch_of_the_own_music("/admin/music-sound").await;
+}
+
+async fn the_switch_of_the_own_music(path: &str) {
     let mut w = world();
     w.app = without_music(&w);
     let (root, bob) = (w.login("root").await, w.login("bob").await);
-    let path = "/admin/music-loudness";
     let r = w.send(get(path).token(&bob)).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     let r = w.send(get(path).token(&root)).await;

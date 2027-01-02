@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use engine_domain::meta::field;
+use engine_domain::namesakes::{SongKey, one_name};
 use engine_domain::{
     Candidate, ChildCounts, Confidence, EngineError, Id, ItemKind, ItemRow, ItemUpsert, Numbers,
     ParentRef, Provider, Result, UserItemData,
@@ -9,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::ids::new_id;
-use crate::repo::{file, misc, missing, versions};
+use crate::repo::{belongings, file, misc, missing, versions};
 use crate::sql::{DbResult, get_enum, get_id, get_json, get_opt_id, idb, to_i64, to_json};
 use crate::sync::Tx;
 
@@ -137,6 +138,15 @@ fn numbers_batch(
 /// Full rows (numbers, provider ids, files) for the given ids, in the given order. Unknown ids
 /// are skipped. One statement per table and chunk of 500 ids, however many ids come in.
 pub fn load_items(c: &Connection, ids: &[Id]) -> Result<Vec<ItemRow>> {
+    load(c, ids, true)
+}
+
+/// [`load_items`] without the files.
+pub fn load_bare(c: &Connection, ids: &[Id]) -> Result<Vec<ItemRow>> {
+    load(c, ids, false)
+}
+
+fn load(c: &Connection, ids: &[Id], with_files: bool) -> Result<Vec<ItemRow>> {
     let mut rows: HashMap<Id, ItemRow> = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(CHUNK) {
         let mut stmt = c
@@ -167,7 +177,11 @@ pub fn load_items(c: &Connection, ids: &[Id]) -> Result<Vec<ItemRow>> {
     }
     let found: Vec<Id> = rows.keys().copied().collect();
     let mut provider: HashMap<Id, Vec<(Provider, String)>> = HashMap::new();
-    let mut files = file::of_items(c, &found)?;
+    let mut files = if with_files {
+        file::of_items(c, &found)?
+    } else {
+        HashMap::new()
+    };
     for chunk in found.chunks(CHUNK) {
         let mut stmt = c
             .prepare_cached(&format!( // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
@@ -250,6 +264,37 @@ pub fn resolve(c: &Connection, id: Id) -> Result<Option<Id>> {
         }
     }
     Ok(None)
+}
+
+/// Starts at the pictures, so that one pass over them is all it takes. The limits are those of `Resolution::of`; between HD
+/// and 1080p a wide film counts by its width, an old one by its height.
+pub fn size_counts(c: &Connection) -> Result<[engine_domain::SizeCounts; 2]> {
+    let mut st = c
+        .prepare_cached(
+            "SELECT kind, best, COUNT(*) FROM (
+               SELECT i.kind AS kind, MAX(CASE WHEN ms.width >= 3800 OR ms.height >= 2100 THEN 3
+                 WHEN ms.width < 1200 THEN 0 WHEN ms.width >= 1800 OR ms.height >= 1000 THEN 2 ELSE 1 END) AS best
+               FROM media_stream ms JOIN file f ON f.id = ms.file_id JOIN item i ON i.id = f.item_id
+               WHERE ms.kind = 'video' AND ms.width > 0 AND ms.height > 0 AND f.missing_since IS NULL
+                 AND i.kind IN ('movie', 'episode')
+               GROUP BY i.id)
+             GROUP BY kind, best",
+        )
+        .db()?;
+    let mut out = [engine_domain::SizeCounts::default(); 2];
+    let mut rows = st.query([]).db()?;
+    while let Some(r) = rows.next().db()? {
+        let kind: String = r.get(0).db()?;
+        let n = u64::try_from(r.get::<_, i64>(2).db()?).unwrap_or(0);
+        let to = &mut out[usize::from(kind == "episode")];
+        match r.get::<_, i64>(1).db()? {
+            3 => to.uhd = n,
+            2 => to.p1080 = n,
+            1 => to.p720 = n,
+            _ => to.sd = n,
+        }
+    }
+    Ok(out)
 }
 
 pub fn by_id(c: &Connection, id: Id) -> Result<Option<ItemRow>> {
@@ -1082,14 +1127,21 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
         } else {
             parent_id
         };
-        let old_key: String = tx
+        let (old_key, old_parent): (String, Option<Id>) = tx
             .conn()
             .query_row(
-                "SELECT content_key FROM item WHERE id = ?1",
+                "SELECT content_key, parent_id FROM item WHERE id = ?1",
                 [idb(&id)],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, get_opt_id(r, 1)?)),
             )
             .db()?;
+        let music = matches!(
+            up.kind,
+            ItemKind::Artist | ItemKind::Album | ItemKind::Track
+        );
+        if music && let (Some(old), Some(new)) = (old_parent, parent_id) {
+            belongings::went(tx, up.library, old, new)?;
+        }
         // A version of a film shares the key of the others; what the scan read is its own one.
         let joined = versions::own_key(tx.conn(), id)?.is_some();
         let content_key = if joined && up.kind == ItemKind::Movie {
@@ -1101,9 +1153,16 @@ fn upsert_one(tx: &mut Tx<'_>, up: &ItemUpsert, done: &[Id], position: usize) ->
             }
             up.content_key.clone()
         };
-        if old_key != content_key && same_item_media(tx, id, up)? {
+        if old_key != content_key {
             // Same item, new identity (re-typed or re-matched): the watched state follows.
-            keep_user_data(tx, id, &old_key, &content_key)?;
+            if music {
+                if same_item_media(tx, id, up)? || same_song(tx.conn(), id, up)? {
+                    belongings::key_changed(tx, id, &old_key, &content_key)?;
+                }
+                belongings::playlists_follow(tx, id, &content_key)?;
+            } else if same_item_media(tx, id, up)? {
+                keep_user_data(tx, id, &old_key, &content_key)?;
+            }
         }
         tx.conn()
             .execute(
@@ -1366,6 +1425,38 @@ fn same_item_media(tx: &mut Tx<'_>, id: Id, up: &ItemUpsert) -> Result<bool> {
     Ok(false)
 }
 
+/// Whether what is at the place of a song is that song still, though the file is another (new tags, a
+/// better copy) and so is its key (another artist of the name, a corrected title): as long as
+/// before, and one more thing is as it was; or called as before, and about as long.
+fn same_song(c: &Connection, id: Id, up: &ItemUpsert) -> Result<bool> {
+    let old: Option<(String, Option<i64>)> = c
+        .query_row(
+            "SELECT i.logical_key, (SELECT m.duration_ms FROM file f JOIN media_info m ON m.file_id = f.id \
+             WHERE f.item_id = i.id AND m.duration_ms > 0 LIMIT 1) FROM item i WHERE i.id = ?1",
+            [idb(&id)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .db()?;
+    let Some((logical, was)) = old else {
+        return Ok(false);
+    };
+    let (Some(a), Some(b)) = (SongKey::parse(&logical), SongKey::parse(&up.logical_key)) else {
+        return Ok(false);
+    };
+    let now = (up.files.iter())
+        .filter_map(|f| f.media.as_ref()?.duration_ms)
+        .find(|d| *d > 0);
+    let apart = was.zip(now).map(|(a, b)| ((a - b).abs(), a.max(b)));
+    let same = one_name(a.title) == one_name(b.title);
+    let close = apart.is_none_or(|(d, long)| d * 50 <= long);
+    let one_more = a.artist == b.artist || a.album == b.album || (a.disc, a.no) == (b.disc, b.no);
+    Ok(
+        (same && (close || (a.artist, a.album) == (b.artist, b.album)))
+            || (one_more && apart.is_some_and(|(d, _)| d <= 100)),
+    )
+}
+
 /// Moves the user data from `old_key` to `new_key` unless another item still lives under
 /// `old_key` (then that item keeps it).
 pub(crate) fn keep_user_data(
@@ -1457,6 +1548,7 @@ pub fn set_content_key(tx: &mut Tx<'_>, id: Id, new_key: &str) -> Result<()> {
             .db()?;
         tx.touch_item(item_id);
         move_user_data(tx, &old_key, &new_item_key)?;
+        belongings::playlists_follow(tx, item_id, &new_item_key)?;
     }
     Ok(())
 }
@@ -1661,6 +1753,19 @@ macro_rules! rule_tag_sql {
     };
 }
 
+/// What the rows `h` of `item_unread` say about `i`, whose parent is `p` and grandparent `g`:
+/// `engine_domain::NFO_UNREAD`, or `RATING_UNREAD` while none of the three has a rating.
+macro_rules! unread_sql {
+    () => {
+        "SELECT DISTINCT i.id, char(1) || char(1) || CASE WHEN h.nfo = 1 THEN 'nfo' ELSE 'rating' END \
+         FROM item i LEFT JOIN item p ON p.id = i.parent_id LEFT JOIN item g ON g.id = p.parent_id \
+         JOIN item_unread h ON h.item_id IN (i.id, p.id, g.id) \
+         WHERE (h.nfo = 1 OR (h.rating = 1 AND COALESCE(NULLIF(i.official_rating, ''), \
+               NULLIF(p.official_rating, ''), NULLIF(g.official_rating, '')) IS NULL)) AND i.id IN "
+    };
+}
+
+/// The tags that decide who may see an item. A title that is unread has a mark among them.
 pub fn inherited_tags(c: &Connection, id: Id) -> Result<Vec<String>> {
     let mut stmt = c
         .prepare_cached(concat!(
@@ -1671,34 +1776,103 @@ pub fn inherited_tags(c: &Connection, id: Id) -> Result<Vec<String>> {
                UNION SELECT parent_id FROM item WHERE id = (SELECT parent_id FROM item WHERE id = ?1))",
         ))
         .db()?;
-    stmt.query_map(params![idb(&id)], |r| r.get(0))
+    let mut tags: Vec<String> = stmt
+        .query_map(params![idb(&id)], |r| r.get(0))
         .db()?
         .collect::<std::result::Result<_, _>>()
-        .db()
+        .db()?;
+    let mut unread = c.prepare_cached(concat!(unread_sql!(), "(?1)")).db()?;
+    for mark in unread
+        .query_map(params![idb(&id)], |r| r.get::<_, String>(1))
+        .db()?
+    {
+        tags.push(mark.db()?);
+    }
+    Ok(tags)
 }
 
-/// [`inherited_tags`] for many items, one statement per chunk.
-pub fn inherited_tags_many(c: &Connection, ids: &[Id]) -> Result<HashMap<Id, Vec<String>>> {
-    let mut out: HashMap<Id, Vec<String>> = HashMap::new();
+/// The rating of the parent of each item, or else of its grandparent; items without one are left out.
+pub fn ratings_above(c: &Connection, ids: &[Id]) -> Result<HashMap<Id, String>> {
+    let mut out = HashMap::new();
     for chunk in ids.chunks(CHUNK) {
-        let mut stmt = c
-            .prepare_cached(&format!(
-                // lint-security: allow SEC-55 (only "?" placeholders and a fixed text are interpolated)
-                "SELECT DISTINCT i.id, {} FROM item i LEFT JOIN item p ON p.id = i.parent_id \
-                 JOIN item_value v ON v.kind = 'tag' AND v.item_id IN (i.id, i.parent_id, p.parent_id) \
-                 WHERE i.id IN ({})",
-                rule_tag_sql!(),
-                marks(chunk.len())
-            ))
-            .db()?;
+        let sql = format!(
+            // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+            "SELECT i.id, COALESCE(NULLIF(p.official_rating, ''), NULLIF(g.official_rating, '')) AS r \
+             FROM item i CROSS JOIN item p ON p.id = i.parent_id LEFT JOIN item g ON g.id = p.parent_id \
+             WHERE i.id IN ({}) AND r IS NOT NULL",
+            marks(chunk.len())
+        );
+        let mut stmt = c.prepare_cached(&sql).db()?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(id_params(chunk)), |r| {
                 Ok((get_id(r, 0)?, r.get::<_, String>(1)?))
             })
             .db()?;
         for row in rows {
-            let (id, tag) = row.db()?;
-            out.entry(id).or_default().push(tag);
+            let (id, rating) = row.db()?;
+            out.insert(id, rating);
+        }
+    }
+    Ok(out)
+}
+
+/// The marks of [`inherited_tags_many`] alone. Most of the time nothing is unread: then it is one look.
+pub fn unread_marks_many(c: &Connection, ids: &[Id]) -> Result<HashMap<Id, Vec<String>>> {
+    let mut out: HashMap<Id, Vec<String>> = HashMap::new();
+    let any: bool = c
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM item_unread)")
+        .db()?
+        .query_row([], |r| r.get(0))
+        .db()?;
+    if any {
+        for chunk in ids.chunks(CHUNK) {
+            let sql = format!(
+                // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+                "{}({})",
+                unread_sql!(),
+                marks(chunk.len())
+            );
+            read_marks(c, &sql, chunk, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+fn read_marks(
+    c: &Connection,
+    sql: &str,
+    ids: &[Id],
+    out: &mut HashMap<Id, Vec<String>>,
+) -> Result<()> {
+    let mut stmt = c.prepare_cached(sql).db()?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(id_params(ids)), |r| {
+            Ok((get_id(r, 0)?, r.get::<_, String>(1)?))
+        })
+        .db()?;
+    for row in rows {
+        let (id, tag) = row.db()?;
+        out.entry(id).or_default().push(tag);
+    }
+    Ok(())
+}
+
+/// [`inherited_tags`] for many items, one statement per chunk.
+pub fn inherited_tags_many(c: &Connection, ids: &[Id]) -> Result<HashMap<Id, Vec<String>>> {
+    let mut out: HashMap<Id, Vec<String>> = HashMap::new();
+    for chunk in ids.chunks(CHUNK) {
+        let tags = format!(
+            // lint-security: allow SEC-55 (only "?" placeholders and a fixed text are interpolated)
+            "SELECT DISTINCT i.id, {} FROM item i LEFT JOIN item p ON p.id = i.parent_id \
+                 JOIN item_value v ON v.kind = 'tag' AND v.item_id IN (i.id, i.parent_id, p.parent_id) \
+                 WHERE i.id IN ({})",
+            rule_tag_sql!(),
+            marks(chunk.len())
+        );
+        // lint-security: allow SEC-55 (only "?" placeholders are interpolated)
+        let unread = format!("{}({})", unread_sql!(), marks(chunk.len()));
+        for sql in [tags, unread] {
+            read_marks(c, &sql, chunk, &mut out)?;
         }
     }
     Ok(out)

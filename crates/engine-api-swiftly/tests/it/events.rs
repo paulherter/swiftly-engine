@@ -95,7 +95,7 @@ async fn hello_gets_welcome_then_a_scan_change_arrives() {
     let mut ws = open(addr, &token, None).await;
     let welcome = of_type(&mut ws, "welcome").await;
     assert!(welcome["cursor"].is_string());
-    assert_eq!(welcome["serverId"], w.core.config().server_id.to_string());
+    assert_eq!(welcome["serverId"], w.core.server_id().to_string());
     let ids = w.add_movies(&titles("Fresh", 1));
     let page = of_type(&mut ws, "changes").await;
     assert!(page.to_string().contains(&ids[0].to_string()), "{page}");

@@ -66,7 +66,7 @@ pub async fn plan(
     a: Authed,
     V1Json(req): V1Json<p::PlanRequest>,
 ) -> Result<Json<p::PlanResponse>, ApiError> {
-    Ok(Json(plan_for(&st, a.session, a.local, req).await?))
+    Ok(Json(plan_for(&st, a.session, a.local, a.from, req).await?))
 }
 
 /// The plan of one item for one person.
@@ -74,6 +74,7 @@ pub(crate) async fn plan_for(
     st: &V1State,
     s: engine_core::Session,
     local: bool,
+    from: String,
     mut req: p::PlanRequest,
 ) -> Result<p::PlanResponse, ApiError> {
     let out = blocking(&st.core, move |c| {
@@ -126,10 +127,19 @@ pub(crate) async fn plan_for(
                         req.file_id = c.version_at_place(&s, req.item_id, at)?;
                     }
                 }
-                c.prepare_play_limited(&s, req.item_id, req.file_id, cap_bps)?
+                // A player with the whole list begins with the best file: the others are levels of it.
+                let fit = cap_bps.filter(|_| !req.levels);
+                c.prepare_play_limited(&s, req.item_id, req.file_id, fit)?
             }
         };
         let caps_max_height = caps.max_height;
+        let known_line = c.line_of(s.user.id, &from);
+        let line = req.max_bitrate_kbps.or(known_line);
+        let free = (
+            std::sync::Arc::clone(&caps),
+            c.capped_bitrate(&s, local, None),
+        );
+        let screen = caps.display_width.zip(caps.display_height);
         let limit_asked = req
             .max_bitrate_kbps
             .map(|k| u64::from(k) * 1000)
@@ -143,14 +153,31 @@ pub(crate) async fn plan_for(
             _ => caps,
         };
         req.max_bitrate_kbps = cap_bps.map(|b| u32::try_from(b / 1000).unwrap_or(u32::MAX));
-        let (decision, source) = c.decide_plan_sub(
+        let (decision, source) = c.decide_plan_ask(
             &grant.session,
             &s,
             &caps,
-            req.audio_index,
-            req.subtitle_index,
-            req.burn_subtitle,
+            engine_core::PlanAsk {
+                audio_index: req.audio_index,
+                subtitle_index: req.subtitle_index,
+                burn_subtitle: req.burn_subtitle,
+                failed: &req.failed,
+            },
         )?;
+        let mut decision = decision;
+        // The address of a player that takes no list.
+        let converts = decision.method == p::PlayMethod::Transcode;
+        let burning = decision.subtitle.as_ref().is_some_and(|x| {
+            matches!(
+                x.delivery,
+                p::SubtitleDelivery::BurnedIn | p::SubtitleDelivery::NeedsTranscode
+            )
+        });
+        let choice = if req.levels && !burning && req.failed.is_empty() {
+            plan_levels(c, &s, &grant, &source, &mut decision, &req, line, &free)?
+        } else {
+            engine_core::levels::LevelPlan::default()
+        };
         let own_audio = decision.audio_index.filter(|_| req.audio_index.is_none());
         if !req.probe {
             c.note_plan(&grant.session.id, decision.method, own_audio);
@@ -361,13 +388,13 @@ pub(crate) async fn plan_for(
         Ok(p::PlanResponse {
             url: if optimized {
                 crate::optimized::master_url(&grant.session.id, &grant.sig)
-            } else if decision.method == p::PlayMethod::Transcode {
+            } else if converts {
                 crate::optimized::transcode_url(
                     &grant.session.id,
                     &grant.sig,
                     &engine_core::optimized::TranscodeParams {
                         max_kbps: req.max_bitrate_kbps,
-                        max_height: caps_max_height,
+                        max_height: shown_height(screen, source.info.as_ref(), caps_max_height),
                         audio_index: decision.audio_index.and_then(|n| i32::try_from(n).ok()),
                         subtitle_index: req.subtitle_index.and_then(|n| i32::try_from(n).ok()),
                         burn: burned,
@@ -380,8 +407,6 @@ pub(crate) async fn plan_for(
                 file_url(&grant.session.id, &grant.sig)
             },
             optimized,
-            expires_at: grant.session.expires_at,
-            play_session_id: grant.session.id,
             capabilities_id: caps_id,
             method: decision.method,
             reasons: decision.reasons,
@@ -402,13 +427,130 @@ pub(crate) async fn plan_for(
             versions,
             parts,
             ladder_url,
+            levels_url: (!choice.levels.is_empty()).then(|| {
+                let at = &grant.session.id;
+                crate::optimized::levels_url(at, &grant.sig, &choice.ask)
+            }),
+            follow_line: choice.follow,
+            levels: choice.levels.iter().map(plan_level).collect(),
+            line_kbps: known_line.filter(|_| req.levels),
             segments,
             trickplay,
             chapters,
+            expires_at: grant.session.expires_at,
+            play_session_id: grant.session.id,
         })
     })
     .await?;
     Ok(out)
+}
+
+fn plan_level(l: &engine_core::levels::Level) -> p::PlanLevel {
+    use engine_core::levels::LevelKind as K;
+    p::PlanLevel {
+        id: l.id(),
+        kind: match l.kind {
+            K::Original => "original",
+            K::File => "file",
+            K::Prepared => "prepared",
+            K::Live => "live",
+        }
+        .into(),
+        name: l.name(),
+        width: l.width,
+        height: l.height,
+        bitrate_kbps: l.kbps,
+        hdr: l.hdr,
+        file_id: matches!(l.kind, K::Original | K::File).then_some(l.file),
+    }
+}
+
+/// The levels of the film of this plan. Where they should play now, `decision` says what happens to the one that starts: `free` are
+/// the capabilities and the limit of the person without the speed of the line, which decides nothing any more.
+#[allow(clippy::too_many_arguments)]
+fn plan_levels(
+    c: &engine_core::Core,
+    s: &engine_core::Session,
+    grant: &engine_core::PlayGrant,
+    source: &engine_core::SourceView,
+    decision: &mut engine_core::Decision,
+    req: &p::PlanRequest,
+    line: Option<u32>,
+    (caps, cap): &(std::sync::Arc<p::Capabilities>, Option<u64>),
+) -> Result<engine_core::levels::LevelPlan, EngineError> {
+    let mut open = (**caps).clone();
+    open.max_bitrate = *cap;
+    let (by_itself, _) = c.decide_plan_ask(
+        &grant.session,
+        s,
+        &open,
+        engine_core::PlanAsk {
+            audio_index: req.audio_index,
+            subtitle_index: req.subtitle_index,
+            burn_subtitle: req.burn_subtitle,
+            failed: &req.failed,
+        },
+    )?;
+    let plays = matches!(
+        by_itself.method,
+        p::PlayMethod::DirectPlay | p::PlayMethod::DirectStream | p::PlayMethod::RemuxAudio
+    );
+    let ask = engine_core::levels::LevelAsk {
+        audio: decision.audio_index,
+        max_height: caps.max_height,
+        max_kbps: cap.map(|b| u32::try_from(b / 1000).unwrap_or(u32::MAX)),
+        start_ms: Some(u32::try_from(req.start_ms.unwrap_or(0).max(0)).unwrap_or(0)),
+        ..Default::default()
+    };
+    let mut plan = c.plan_levels(s, source, grant.session.item, caps, ask, line, plays)?;
+    plan.follow &= req.automatic;
+    plan.ask.first_kbps = plan.start(line).map(|l| l.kbps);
+    if plan.follow {
+        if plan
+            .start(line)
+            .is_some_and(|l| l.kind != engine_core::levels::LevelKind::Live)
+        {
+            decision.method = p::PlayMethod::DirectStream;
+            decision.reasons = if plays { by_itself.reasons } else { Vec::new() };
+        }
+        if !req.probe {
+            c.warm_levels(s, grant.session.item, &plan.levels);
+        }
+    }
+    Ok(plan)
+}
+
+/// The height a converted picture is made for: as large as the film is on that screen, at least 720 lines.
+fn shown_height(
+    screen: Option<(u32, u32)>,
+    info: Option<&engine_domain::Tier1Info>,
+    most: Option<u32>,
+) -> Option<u32> {
+    let film = info
+        .and_then(|i| {
+            i.streams
+                .iter()
+                .find(|s| s.kind == Some(engine_domain::StreamKind::Video))
+        })
+        .map(engine_domain::StreamRow::upright);
+    let (Some((sw, sh)), Some((Some(w), Some(h)))) = (screen, film) else {
+        return most;
+    };
+    if sw.min(sh).min(w).min(h) == 0 {
+        return most;
+    }
+    // A phone is turned for the film: the long side of the one goes to the long side of the other.
+    let (sw, sh) = if (sw > sh) == (w > h) {
+        (sw, sh)
+    } else {
+        (sh, sw)
+    };
+    let fits = (u64::from(h) * u64::from(sw) / u64::from(w)).min(sh.into());
+    let fits = u32::try_from(fits).unwrap_or(u32::MAX).max(720);
+    if fits >= h {
+        return most;
+    }
+    Some(most.map_or(fits, |m| m.min(fits)))
 }
 
 pub async fn progress(
@@ -417,6 +559,14 @@ pub async fn progress(
     V1Path(id): V1Path<Id>,
     V1Json(req): V1Json<p::ProgressRequest>,
 ) -> Result<StatusCode, ApiError> {
+    if let Some(kbps) = req.line_kbps.filter(|k| (1..=10_000_000).contains(k)) {
+        let (user, from) = (a.session.user.id, a.from.clone());
+        blocking(&st.core, move |c| {
+            c.line_record(user, &from, kbps);
+            Ok(())
+        })
+        .await?;
+    }
     report(
         st,
         a,
@@ -794,4 +944,36 @@ pub async fn search(
         }
     }
     Ok(Json(res))
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::shown_height;
+
+    #[test]
+    fn a_converted_picture_is_no_larger_than_the_screen() {
+        let film = |w, h| engine_domain::Tier1Info {
+            streams: vec![engine_domain::StreamRow {
+                kind: Some(engine_domain::StreamKind::Video),
+                width: Some(w),
+                height: Some(h),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let of = |screen, w, h, most| shown_height(Some(screen), Some(&film(w, h)), most);
+        assert_eq!(of((1366, 768), 1920, 1080, None), Some(768));
+        assert_eq!(of((1920, 1080), 3840, 2160, None), Some(1080));
+        assert_eq!(of((1920, 1080), 3840, 1600, None), Some(800));
+        assert_eq!(of((1179, 2556), 3840, 2160, None), Some(1179));
+        // No larger than the file, the app's own limit counts, and a tiny screen still gets a decent picture.
+        assert_eq!(of((3840, 2160), 1920, 1080, None), None);
+        assert_eq!(of((1920, 1080), 3840, 2160, Some(720)), Some(720));
+        assert_eq!(of((800, 480), 1920, 1080, None), Some(720));
+        assert_eq!(
+            shown_height(None, Some(&film(3840, 2160)), Some(900)),
+            Some(900)
+        );
+        assert_eq!(of((0, 0), 3840, 2160, None), None);
+    }
 }

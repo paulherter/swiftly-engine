@@ -106,4 +106,9 @@ describe('report helpers', () => {
     expect(looksLikeImportPath('/etc/passwd')).toBe(false);
     expect(looksLikeImportPath('/config/import/../x')).toBe(false);
   });
+  it('takes what the server found itself, wherever its folder is', () => {
+    const found = ['/srv/swiftly/config/import/jellyfin/data/jellyfin.db'];
+    expect(looksLikeImportPath(found[0], found)).toBe(true);
+    expect(looksLikeImportPath('/srv/swiftly/other.db', found)).toBe(false);
+  });
 });

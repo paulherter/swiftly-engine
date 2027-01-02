@@ -13,9 +13,10 @@ const chrome = (): Support => ({
 });
 
 describe('buildCaps', () => {
-  it('lists a codec only when its 10-bit profile plays too', () => {
+  it('names the codecs that play in 8 bit only', () => {
     const c = buildCaps(chrome());
-    expect(c.videoCodecs).toEqual(['h264', 'vp9', 'av1']);
+    expect(c.videoCodecs).toEqual(['h264', 'hevc', 'vp9', 'av1']);
+    expect(c.eightBitCodecs).toEqual(['hevc']);
     expect(c.audioCodecs).toEqual(['aac', 'mp3', 'opus', 'flac']);
     expect(c.containers).toEqual(['mp4', 'm4v', 'webm']);
   });
@@ -28,6 +29,11 @@ describe('buildCaps', () => {
     expect([c.mse, c.swVideo, c.maxSwHeight, c.wasmAudio]).toEqual([true, true, 1080, false]);
     expect(buildCaps({ ...chrome(), sideAudio: true }).wasmAudio).toBe(true);
     expect(buildCaps({ ...chrome(), softwareDecode: false }).maxSwHeight).toBeUndefined();
+  });
+  it('names the codecs of a Matroska file and of a stream where they are fewer', () => {
+    const c = buildCaps({ ...chrome(), audioInMkv: { ...chrome().audio, mp3: false, flac: false }, audioInStream: { ...chrome().audio, mp3: true }, videoInStream: { h264: true, hevc: true, vp9: false, av1: true } });
+    expect([c.mkvAudioCodecs, c.streamAudioCodecs, c.streamVideoCodecs]).toEqual([['aac', 'opus'], ['aac', 'opus', 'flac'], ['h264', 'hevc', 'av1']]);
+    expect(JSON.parse(JSON.stringify(buildCaps(chrome())))).not.toHaveProperty('mkvAudioCodecs');
   });
   it('the fallback plays H.264/AAC in MP4 and nothing else', () => {
     const c = buildCaps(fallbackSupport());

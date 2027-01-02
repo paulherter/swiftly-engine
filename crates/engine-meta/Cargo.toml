@@ -21,8 +21,9 @@ quick-xml = "0.42"
 engine-requests = { path = "../engine-requests" }
 
 [dev-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 engine-db = { path = "../engine-db", features = ["testing"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util", "time"] }
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 

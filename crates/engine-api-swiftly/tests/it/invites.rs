@@ -234,7 +234,7 @@ async fn claim_with_a_device_answers_the_login() {
     );
     let v = r.json();
     assert_eq!(v["user"]["name"], "bob");
-    assert_eq!(v["serverId"], w.core.config().server_id.to_string());
+    assert_eq!(v["serverId"], w.core.server_id().to_string());
     let t = v["token"].as_str().unwrap().to_owned();
     let me = w.send(get("/me").token(&t)).await.json();
     assert_eq!(me["user"]["name"], "bob");

@@ -4,12 +4,16 @@ import { noticeAge, noticeHref, noticePage, noticeSign, noticeText, unreadBadge 
 const tr = (s: string, v: Record<string, string | number> = {}) => s.replace(/\{(\w+)\}/g, (_, k) => String(v[k]));
 
 describe('notice text', () => {
+  it('names the account that ended, and leads to where it is linked again', () => {
+    expect(noticeText({ event: 'account_refused', args: { service: 'Last.fm' } }, tr)).toEqual({ title: 'Last.fm ist nicht mehr verbunden', sub: '' });
+  });
   it('words a request and keeps the artist as second line', () => {
     expect(noticeText({ event: 'request_available', args: { title: 'Dune' } }, tr)).toEqual({ title: '„Dune“ ist jetzt da', sub: '' });
     expect(noticeText({ event: 'music_request_declined', args: { title: 'Kid A', artist: 'Radiohead' } }, tr)).toEqual({ title: '„Kid A“ wurde abgelehnt', sub: 'Radiohead' });
   });
   it('a failed request names the reason', () => {
     expect(noticeText({ event: 'request_failed', args: { title: 'X', reason: 'Nicht gefunden' } }, tr).sub).toBe('Nicht gefunden');
+    expect(noticeText({ event: 'music_request_failed', args: { title: 'X', reason: 'Lidarr does not know this album.' } }, tr).sub).toBe('Lidarr kennt dieses Album nicht.');
   });
   it('new episode: code and name', () => {
     expect(noticeText({ event: 'new_episode', args: { title: 'Severance', subtitle: 'Hello', season: 2, episode: 3 } }, tr)).toEqual({ title: 'Neue Folge: Severance', sub: 'S2 · F3 · Hello' });
@@ -26,6 +30,7 @@ describe('notice text', () => {
     expect(noticeText({ event: 'password_needed', args: { count: 1, names: 'Anna' } }, tr)).toEqual({ title: 'Eine Person braucht einen Einladungslink', sub: 'Anna' });
     expect(noticeText({ event: 'plugin_message', args: { plugin: 'Watched films', text: 'Done' } }, tr)).toEqual({ title: 'Watched films', sub: 'Done' });
     expect(noticeHref({ event: 'password_needed', itemId: null, requestId: null, issueId: null })).toBe('/settings/people');
+    expect(noticeHref({ event: 'update_available', itemId: null, requestId: null, issueId: null })).toBe('/settings/system');
   });
   it('every notice the server can send has words of its own', () => {
     // The list of NOTICE_EVENTS in crates/engine-domain/src/notify.rs.

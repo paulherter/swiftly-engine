@@ -19,6 +19,7 @@ use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
 use tokio::sync::Semaphore;
 
 use crate::covers::sniff;
+use crate::mb_line::Urgency;
 use crate::musicbrainz::{MbError, MusicBrainzClient, is_uuid};
 
 pub const WIKIDATA_HOST: &str = "www.wikidata.org";
@@ -334,7 +335,7 @@ pub struct ArtistPictures<T> {
 impl<T: HttpTransport + Clone> ArtistPictures<T> {
     pub fn new(transport: T, dir: PathBuf) -> Self {
         ArtistPictures {
-            mb: MusicBrainzClient::new(transport.clone()),
+            mb: MusicBrainzClient::new(transport.clone()).at(Urgency::Pictures),
             transport,
             dir,
             gate: Semaphore::new(PARALLEL),

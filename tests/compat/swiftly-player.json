@@ -1,8 +1,7 @@
 {
  "client": "swiftly-player",
- "note": "Calls of Swiftly Player (as of 2026-12-21): crates swiftly-jellyfin, swiftly-music (jellyfin_source), swiftly-sync (SyncPlay: the engine has none and answers 403 like a Jellyfin account without the right), swiftly-livetv; remote control and hand-over use real sessions ({session} = the signed-in device). The engine-client calls (/swiftly/v1) are in swiftly-player-engine.json, the Seerr calls (/api/v1) in swiftly-player-seerr.json. Only the JellyTwiggy plugin routes are known gaps: they belong to a third-party Jellyfin plugin. Playlist writes may answer 404 here: the replay seed has no playlist store (tests in engine-server playlists.rs cover them on a real database).",
+ "note": "Calls of Swiftly Player (as of 2026-12-21): crates swiftly-jellyfin, swiftly-music (jellyfin_source), swiftly-sync (SyncPlay), swiftly-livetv; remote control and hand-over use real sessions ({session} = the signed-in device). The engine-client calls (/swiftly/v1) are in swiftly-player-engine.json, the Seerr calls (/api/v1) in swiftly-player-seerr.json. Only the JellyTwiggy plugin routes are known gaps: they belong to a third-party Jellyfin plugin. Playlist writes may answer 404 here: the replay seed has no playlist store (tests in engine-server playlists.rs cover them on a real database).",
  "known_gap": [
-  "GET /JellyTwiggy/LibraryResolutions",
   "GET /JellyTwiggy/SystemMetrics",
   "GET /JellyTwiggy/Items/{item}/Watchers"
  ],
@@ -467,17 +466,11 @@
   },
   {
    "method": "GET",
-   "path": "/SyncPlay/List",
-   "accept": [
-    403
-   ]
+   "path": "/SyncPlay/List"
   },
   {
    "method": "POST",
    "path": "/SyncPlay/New",
-   "accept": [
-    403
-   ],
    "body": {
     "GroupName": "Abend"
    }
@@ -485,9 +478,7 @@
   {
    "method": "POST",
    "path": "/SyncPlay/Join",
-   "accept": [
-    403
-   ],
+   "data404": true,
    "body": {
     "GroupId": "00000000000000000000000000000000"
    }
@@ -495,9 +486,6 @@
   {
    "method": "POST",
    "path": "/SyncPlay/SetNewQueue",
-   "accept": [
-    403
-   ],
    "body": {
     "PlayingQueue": [
      "{item}"
@@ -509,25 +497,16 @@
   {
    "method": "POST",
    "path": "/SyncPlay/Unpause",
-   "accept": [
-    403
-   ],
    "body": {}
   },
   {
    "method": "POST",
    "path": "/SyncPlay/Pause",
-   "accept": [
-    403
-   ],
    "body": {}
   },
   {
    "method": "POST",
    "path": "/SyncPlay/Seek",
-   "accept": [
-    403
-   ],
    "body": {
     "PositionTicks": 100
    }
@@ -535,9 +514,6 @@
   {
    "method": "POST",
    "path": "/SyncPlay/Ready",
-   "accept": [
-    403
-   ],
    "body": {
     "When": "2026-12-21T10:00:00.0000000Z",
     "PositionTicks": 0,
@@ -548,9 +524,6 @@
   {
    "method": "POST",
    "path": "/SyncPlay/Buffering",
-   "accept": [
-    403
-   ],
    "body": {
     "When": "2026-12-21T10:00:00.0000000Z",
     "PositionTicks": 0,
@@ -561,9 +534,6 @@
   {
    "method": "POST",
    "path": "/SyncPlay/Ping",
-   "accept": [
-    403
-   ],
    "body": {
     "Ping": 20
    }
@@ -571,9 +541,6 @@
   {
    "method": "POST",
    "path": "/SyncPlay/Leave",
-   "accept": [
-    403
-   ],
    "body": {}
   },
   {

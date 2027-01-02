@@ -25,7 +25,7 @@
 <Cells title={t('Musik')}>
   <Choice n="music" title={t('Überblenden')} level list={CROSSFADE_CHOICES.map((n) => [n, n === 0 ? t('Aus') : t('{n} Sekunden', { n })])} value={music.crossfadeSec} change={(n) => music.setCrossfade(n)} />
   <Choice n="sliders" title={t('Klang')} list={EQ_PRESETS.map((p) => [p, NAMES[p]])} value={music.eq.preset} change={pick} />
-  {#if music.eq.preset !== 'off'}
+  {#if music.eq.preset === 'custom'}
     <div class="s-cell s-bare eq">
       {#each bandsOf(music.eq) as db, i (i)}
         <label>

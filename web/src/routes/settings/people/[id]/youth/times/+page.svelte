@@ -17,7 +17,7 @@
     const to = clockMinutes(v.to);
     if (from === undefined || to === undefined) return t('Uhrzeit wie 16:00.');
     if (from >= to) return t('„Bis“ muss nach „Von“ liegen.');
-    if (!(await one.set({ accessSchedules: [...all, { day: v.day, startMinute: from, endMinute: to }] }))) return t('Das hat nicht geklappt');
+    if (!(await one.addHours({ day: v.day, startMinute: from, endMinute: to }))) return t('Das hat nicht geklappt');
   }
 </script>
 

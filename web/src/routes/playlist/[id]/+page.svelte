@@ -13,6 +13,7 @@
   import { toast } from '#lib/parts/toast';
   import Art from '#lib/ui/Art.svelte';
   import NameSheet from '#lib/ui/NameSheet.svelte';
+  import More from '#lib/ui/music/More.svelte';
   import StateView from '#lib/ui/StateView.svelte';
   import TitlePage from '#lib/title/TitlePage.svelte';
   import { plain, stands } from '#lib/state/ground.svelte';
@@ -20,8 +21,8 @@
   import type { Playlist, PlaylistRow } from '#lib/api/playlists';
   import { seriesOf } from '#lib/api/series';
   import { tileHref, type SeriesRef } from '#lib/home-rules';
-  import { playlistLine, rowLine, wideOf } from '#lib/list-rules';
-  import { playlistPage, type PlaylistPage as Data } from '#lib/pages';
+  import { playlistLine, rowLine, titleCount, wideOf } from '#lib/list-rules';
+  import { PLAYLIST_PART, playlistPage, type PlaylistPage as Data } from '#lib/pages';
   import { Visit } from '#lib/state/visit.svelte';
   import { t } from '#lib/i18n';
   import { edgeScroll, moved, slotAt, slotWhile } from '#lib/reorder-rules';
@@ -64,6 +65,27 @@
     }
   }
 
+  let growing = false;
+  /** The next part, once the end of the list is near. */
+  async function more() {
+    const was = view.kind === 'ready' ? view.data : undefined;
+    if (growing || !was?.next) return;
+    growing = true;
+    const of = id;
+    try {
+      const p = await v1.playlist(of, { limit: PLAYLIST_PART, cursor: was.next });
+      const now = of === visit.id && visit.view.kind === 'ready' ? visit.view.data : undefined;
+      // Moved or taken out in the meantime: the end of the list asks again.
+      if (now?.next !== was.next) return;
+      const have = new Set(now?.rows.map((r) => r.entryId));
+      visit.put({ playlist: p.playlist, rows: [...(now?.rows ?? []), ...p.items.filter((r) => !have.has(r.entryId))], ...(p.nextCursor ? { next: p.nextCursor } : {}) });
+    } catch {
+      // The next look at the end of the list tries again.
+    } finally {
+      growing = false;
+    }
+  }
+
   async function change(data: Data, rows: PlaylistRow[], call: () => Promise<unknown>, before: Map<string, DOMRect> = places()) {
     visit.put({ ...data, rows });
     void glide(before);
@@ -84,15 +106,17 @@
     void change(data, moved(data.rows, from, to), () => v1.moveEntry(id, data.rows[from].entryId, to));
   }
   function drop(data: Data, at: number) {
+    // The part behind begins one place earlier then.
+    const next = data.next && { next: `o${Number(data.next.slice(1)) - 1}` };
     void change(
-      data,
+      { ...data, ...next },
       data.rows.filter((_, n) => n !== at),
       () => v1.removeFromPlaylist(id, [data.rows[at].entryId])
     );
   }
   // Alt and an arrow move the row the cursor is in; the cursor goes with it.
   function keys(e: KeyboardEvent, data: Data, n: number) {
-    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    if (data.playlist.auto || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
     e.preventDefault();
     const el = e.target as HTMLElement;
     move(data, n, n + (e.key === 'ArrowUp' ? -1 : 1));
@@ -111,7 +135,7 @@
     e.stopPropagation();
   };
   function press(e: PointerEvent, data: Data, from: number) {
-    if (e.button !== 0 || drag || (e.pointerType !== 'mouse' && !(e.target as Element).closest('[data-pull]'))) return;
+    if (data.playlist.auto || e.button !== 0 || drag || (e.pointerType !== 'mouse' && !(e.target as Element).closest('[data-pull]'))) return;
     const row = e.currentTarget as HTMLElement;
     const off = () => {
       window.removeEventListener('pointermove', look);
@@ -225,7 +249,7 @@
       ]
     });
   function rowMenu(b: HTMLElement, data: Data, n: number) {
-    if (drag || justPulled()) return;
+    if (data.playlist.auto || drag || justPulled()) return;
     const rows: (MenuRow | false)[] = [
       n > 0 && { n: 'up', label: t('Nach oben'), pick: () => move(data, n, n - 1) },
       n < data.rows.length - 1 && { n: 'down', label: t('Nach unten'), pick: () => move(data, n, n + 1) },
@@ -243,7 +267,7 @@
   {@const data = view.data}
   {@const first = data.rows[0]}
   {@const items = data.rows.map((r) => r.item)}
-  <TitlePage name={title} meta={playlistLine(items)} picture={wideOf(items.map((i) => series[i.id] ?? i))} tint={first ? null : 220}>
+  <TitlePage name={title} meta={data.next ? titleCount(data.playlist.itemCount) : playlistLine(items)} picture={wideOf(items.map((i) => series[i.id] ?? i))} tint={first ? null : 220}>
     {#snippet act()}
       {#if first}<Btn full n="play" href={playHref(first.item.id)}>{t('Abspielen')}</Btn>{/if}
       <div class="s-cols">
@@ -259,16 +283,17 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <li class="s-lrow s-c" class:lift={drag?.from === n} data-entry={r.entryId} use:hold={(el) => rowMenu(el, data, n)} onpointerdown={(e) => press(e, data, n)} onclickcapture={afterPull} onkeydown={(e) => keys(e, data, n)}>
             <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-            <a href={itemHref(r)} draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
+            <a href={itemHref(r)} draggable="false" aria-keyshortcuts={data.playlist.auto ? undefined : 'Alt+ArrowUp Alt+ArrowDown'}>
               <span class="mini s-c"><Art id={pic.id} kind="primary" width={96} of={pic} has={!!pic.images?.primary || (!ref && !!r.item.image)} /></span>
               <span class="s-two"><b>{r.item.title}</b><span>{rowLine(r.item, ref)}</span></span>
             </a>
-            <button type="button" class="s-b" data-pull aria-label="{t('Mehr')}: {r.item.title}" aria-haspopup="menu" onclick={(e) => rowMenu(e.currentTarget, data, n)}><Sign n="dots" /></button>
+            {#if !data.playlist.auto}<button type="button" class="s-b" data-pull aria-label="{t('Mehr')}: {r.item.title}" aria-haspopup="menu" onclick={(e) => rowMenu(e.currentTarget, data, n)}><Sign n="dots" /></button>{/if}
           </li>
         {/each}
       </ul>
+      {#if data.next}<More at={data.rows.length} {more} />{/if}
     {:else}
-      <State n="playlist" title={t('Hier ist noch nichts')} text={t('Leg Filme über „Mehr“ in die Liste.')} />
+      <State n="playlist" title={t('Hier ist noch nichts')} text={data.playlist.auto ? undefined : t('Leg Filme über „Mehr“ in die Liste.')} />
     {/if}
   </TitlePage>
   {#if naming}<NameSheet title={t('Umbenennen')} initial={title} action={t('Sichern')} save={rename} close={() => (naming = false)} />{/if}

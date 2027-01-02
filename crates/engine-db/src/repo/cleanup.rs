@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use engine_domain::delete_asks::{MusicTitle, MusicTitleFile};
 use engine_domain::requests::{CleanupFacts, LibraryFile, RequestKind};
 use engine_domain::{Id, Result};
 use rusqlite::{Connection, OptionalExtension, named_params};
@@ -329,4 +330,79 @@ pub fn mark_gone(tx: &mut Tx<'_>, files: &[Id], at: i64) -> Result<()> {
         level = up;
     }
     Ok(())
+}
+
+/// See `CleanupRepo::music_title`.
+pub fn music_title(c: &Connection, id: Id) -> Result<Option<MusicTitle>> {
+    use rusqlite::OptionalExtension;
+    let head: Option<(String, String, Option<String>, Option<i32>)> = c
+        .query_row(
+            "SELECT i.kind, i.title, CASE i.kind WHEN 'album' THEN p.title WHEN 'track' THEN g.title END, \
+             CASE i.kind WHEN 'album' THEN (SELECT year FROM album WHERE item_id = i.id) END \
+             FROM item i LEFT JOIN item p ON p.id = i.parent_id LEFT JOIN item g ON g.id = p.parent_id \
+             WHERE i.id = ?1 AND i.kind IN ('artist', 'album', 'track') AND i.missing_since IS NULL",
+            [idb(&id)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .db()?;
+    let Some((kind, title, artist, year)) = head else {
+        return Ok(None);
+    };
+    // The songs that are meant, and their files: of its own, or the one a song is a part of.
+    let mut st = c
+        .prepare(
+            "WITH song AS (SELECT t.id, t.parent_id FROM item t LEFT JOIN item a ON a.id = t.parent_id \
+                 WHERE t.kind = 'track' AND t.missing_since IS NULL AND ?1 IN (t.id, a.id, a.parent_id)), \
+             held AS (SELECT f.id AS file, s.parent_id AS album FROM song s JOIN file f ON f.item_id = s.id \
+                 UNION SELECT q.file_id, s.parent_id FROM song s JOIN cue_track q ON q.item_id = s.id) \
+             SELECT f.id, d.path, f.name, f.size, \
+                 (SELECT external_id FROM provider_ref WHERE item_id = h.album AND provider = 'musicbrainz_release_group'), \
+                 EXISTS (SELECT 1 FROM item o WHERE o.kind = 'track' AND o.missing_since IS NULL \
+                     AND o.id NOT IN (SELECT id FROM song) \
+                     AND (o.id = f.item_id OR o.id IN (SELECT item_id FROM cue_track WHERE file_id = f.id))), l.roots \
+             FROM held h JOIN file f ON f.id = h.file JOIN dir d ON d.id = f.dir_id JOIN library l ON l.id = d.library_id \
+             WHERE f.missing_since IS NULL AND f.kind = 'audio' GROUP BY f.id ORDER BY d.path, f.name",
+        )
+        .db()?;
+    let mut files = st
+        .query_map([idb(&id)], |r| {
+            let size: i64 = r.get(3)?;
+            Ok(MusicTitleFile {
+                file: get_id(r, 0)?,
+                path: std::path::Path::new(&r.get::<_, String>(1)?).join(r.get::<_, String>(2)?),
+                size: u64::try_from(size).unwrap_or(0),
+                group: r.get(4)?,
+                shared: r.get(5)?,
+                roots: get_json(r, 6)?,
+                items: Vec::new(),
+            })
+        })
+        .db()?
+        .map(|r| r.db())
+        .collect::<Result<Vec<_>>>()?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut st = c
+        .prepare(
+            "WITH song AS (SELECT item_id AS id FROM file WHERE id = ?1 UNION SELECT item_id FROM cue_track WHERE file_id = ?1), \
+             album AS (SELECT parent_id AS id FROM item WHERE id IN (SELECT id FROM song)) \
+             SELECT id FROM (SELECT id FROM song UNION SELECT id FROM album \
+                 UNION SELECT parent_id FROM item WHERE id IN (SELECT id FROM album)) WHERE id IS NOT NULL",
+        )
+        .db()?;
+    for f in &mut files {
+        let rows = st.query_map([idb(&f.file)], |r| get_id(r, 0)).db()?;
+        f.items = rows.map(|r| r.db()).collect::<Result<_>>()?;
+    }
+    Ok(Some(MusicTitle {
+        more: false,
+        id,
+        kind: kind.parse().map_err(engine_domain::EngineError::Db)?,
+        title,
+        artist,
+        year,
+        files,
+    }))
 }

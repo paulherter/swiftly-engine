@@ -11,8 +11,6 @@ export const notifyEn: Record<string, string> = {
   "Anfrage verfügbar": "Request available",
   "{n} Ereignisse": "{n} events",
   "Zuletzt gesendet {when}": "Last sent {when}",
-  "{name} bearbeiten": "Edit {name}",
-  "Trag die Adresse ein.": "Enter the address.",
   "Wähl mindestens ein Ereignis.": "Pick at least one event.",
 };
 

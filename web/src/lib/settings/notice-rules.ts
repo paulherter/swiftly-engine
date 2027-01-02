@@ -1,43 +1,67 @@
-// What a person may set for their notices: which rows there are, and the four values a row can have.
+// What a person may set for their notices: a few topics, each with the events the server keeps behind it.
 import type { NoticePref } from '../api/notices';
 import { t } from '../i18n';
 import type { SignName } from '../parts/Sign.svelte';
 
-export type Say = 'both' | 'bell' | 'alert' | 'off';
-export const SAYS = (): [Say, string][] => [['both', t('Glocke und Hinweis')], ['bell', t('Nur Glocke')], ['alert', t('Nur Hinweis')], ['off', t('Aus')]];
-export const sayOf = (p: Pick<NoticePref, 'inbox' | 'alert'>): Say => (p.inbox ? (p.alert ? 'both' : 'bell') : p.alert ? 'alert' : 'off');
-export const prefOf = (event: string, s: Say): NoticePref => ({ event, inbox: s === 'both' || s === 'bell', alert: s === 'both' || s === 'alert' });
+/** `here`: aloud once it is there, the steps before that only in the bell. `own`: a mixture of before, kept until the topic is changed. */
+export type Say = 'on' | 'here' | 'bell' | 'off' | 'own';
+type How = 'both' | 'bell' | 'alert' | 'off';
+const howOf = (p: NoticePref): How => (p.inbox ? (p.alert ? 'both' : 'bell') : p.alert ? 'alert' : 'off');
 
-export type NoticeRow = { event: string; n: SignName; title: string; /** the same about music: it follows this row */ also?: string };
-export type NoticeGroup = { title: string; rows: NoticeRow[] };
-/** The groups for this person: nothing about requests or problems where the server has none. Requests for films and for music share their rows. */
+export type NoticeTopic = {
+  id: 'mine' | 'episodes' | 'problems' | 'asked' | 'reported' | 'version';
+  n: SignName;
+  title: string;
+  /** the events that are said aloud by themselves */
+  loud: string[];
+  /** the ones that only stand in the bell by themselves */
+  quiet?: string[];
+};
+export type NoticeGroup = { title?: string; rows: NoticeTopic[] };
+
+/** The topics for this person: nothing about requests or problems where the server has none. Requests for films and for music share theirs. */
 export function noticeGroups({ admin, requests, music = false }: { admin: boolean; requests: boolean; music?: boolean }): NoticeGroup[] {
   const asks = requests || music;
-  const all: (NoticeGroup | false)[] = [
-    asks && {
-      title: t('Deine Anfragen'),
-      rows: [
-        { event: 'request_approved', also: 'music_request_approved', n: 'check', title: t('Freigegeben') },
-        { event: 'request_available', also: 'music_request_available', n: 'playO', title: t('Jetzt da') },
-        { event: 'request_declined', also: 'music_request_declined', n: 'close', title: t('Abgelehnt') },
-        { event: 'request_failed', also: 'music_request_failed', n: 'warnO', title: t('Fehlgeschlagen') }
-      ]
-    },
-    {
-      title: asks ? t('Außerdem') : t('Mitteilungen'),
-      rows: [
-        { event: 'new_episode', n: 'series', title: t('Neue Folge') },
-        ...(requests ? [{ event: 'issue_comment', n: 'bubble', title: t('Antwort auf ein Problem') } as const, { event: 'issue_resolved', n: 'check', title: t('Problem gelöst') } as const] : [])
-      ]
-    },
-    admin && {
-      title: t('Als Administrator'),
-      rows: [
-        ...(asks ? [{ event: 'request_pending', also: 'music_request_pending', n: 'requests', title: t('Neue Anfrage') } as const] : []),
-        ...(requests ? [{ event: 'issue_created', n: 'report', title: t('Problem gemeldet') } as const] : []),
-        { event: 'update_available', n: 'reload', title: t('Neue Version') }
-      ]
-    }
-  ];
-  return all.filter((g): g is NoticeGroup => !!g);
+  const own: NoticeTopic[] = [{ id: 'episodes', n: 'series', title: t('Neue Folgen'), loud: ['new_episode'] }];
+  if (asks)
+    own.unshift({
+      id: 'mine',
+      n: 'requests',
+      title: t('Meine Anfragen'),
+      loud: ['request_available', 'music_request_available', 'delete_request_done', 'delete_request_declined'],
+      quiet: ['request_approved', 'request_declined', 'request_failed', 'music_request_approved', 'music_request_declined', 'music_request_failed']
+    });
+  if (requests) own.push({ id: 'problems', n: 'bubble', title: t('Gemeldete Probleme'), loud: ['issue_resolved'], quiet: ['issue_comment'] });
+  if (!admin) return [{ rows: own }];
+  const boss: NoticeTopic[] = [{ id: 'version', n: 'reload', title: t('Neue Version'), loud: ['update_available'] }];
+  if (requests) boss.unshift({ id: 'reported', n: 'report', title: t('Neue Probleme'), loud: ['issue_created'] });
+  if (asks) boss.unshift({ id: 'asked', n: 'requests', title: t('Neue Anfragen'), loud: ['request_pending', 'music_request_pending', 'delete_request_pending'] });
+  return [{ rows: own }, { title: t('Als Administrator'), rows: boss }];
 }
+
+const of = (r: NoticeTopic, prefs: NoticePref[], names = [...r.loud, ...(r.quiet ?? [])]) => prefs.filter((p) => names.includes(p.event)).map(howOf);
+/** What a topic says now; null = this server knows none of its events. */
+export function sayOf(r: NoticeTopic, prefs: NoticePref[]): Say | null {
+  const all = of(r, prefs);
+  if (!all.length) return null;
+  const every = (list: How[], how: How) => list.every((x) => x === how);
+  if (every(all, 'both')) return 'on';
+  if (every(all, 'bell')) return 'bell';
+  if (every(all, 'off')) return 'off';
+  // As the server has it for everybody who never changed anything.
+  if (r.quiet && every(of(r, prefs, r.loud), 'both') && every(of(r, prefs, r.quiet), 'bell')) return r.id === 'mine' ? 'here' : 'on';
+  return 'own';
+}
+/** What is sent for a topic: only events this server knows. */
+export const prefsFor = (r: NoticeTopic, s: Exclude<Say, 'own'>, prefs: NoticePref[]): NoticePref[] =>
+  prefs
+    .filter((p) => r.loud.includes(p.event) || r.quiet?.includes(p.event))
+    .map(({ event }) => ({ event, inbox: s !== 'off', alert: s === 'on' || (s === 'here' && r.loud.includes(event)) }));
+
+/** The values a topic can have. A mixture of before stands there as long as it is one. */
+export const says = (r: NoticeTopic, now: Say): [Say, string][] => [
+  ...(now === 'own' ? [['own', t('Eigene')] as [Say, string]] : []),
+  ...((r.id === 'mine' ? [['on', t('Alle Schritte')], ['here', t('Wenn es da ist')]] : [['on', t('An')]]) as [Say, string][]),
+  ['bell', t('Nur Glocke')],
+  ['off', t('Aus')]
+];

@@ -166,6 +166,11 @@ pub trait FileRepo: Send + Sync {
         }
         Ok(out)
     }
+    /// How much every video file is worth keeping previews for, higher is more: when the title came
+    /// or was last watched by anyone (ms), and a month more for every play, up to a year.
+    fn preview_worth(&self) -> Result<HashMap<Id, i64>> {
+        Ok(HashMap::new())
+    }
     /// Chapter marks of a file as `(start_ms, name)`, in order.
     fn chapters(&self, _file_id: Id) -> Result<Vec<(i64, Option<String>)>> {
         Ok(Vec::new())
@@ -248,6 +253,10 @@ pub trait ItemRepo: Send + Sync {
     /// its id, otherwise a fresh id is made (never computed from keys). `InBatch` parents must
     /// stand before their children. Files are matched by `(dir, name)` and keep their ids.
     fn upsert_batch(&self, batch: Vec<ItemUpsert>) -> Result<Vec<Id>>;
+    /// Films, then episodes, by the size of their picture; over the whole server.
+    fn size_counts(&self) -> Result<[crate::SizeCounts; 2]> {
+        Ok(Default::default())
+    }
     /// Resolves unknown ids through `item_redirect`.
     fn by_id(&self, id: Id) -> Result<Option<ItemRow>>;
     /// Runs `f` so that all reads it makes share one read transaction (one snapshot, one BEGIN and
@@ -394,6 +403,38 @@ pub trait ItemRepo: Send + Sync {
         }
         Ok(out)
     }
+    /// What of [`ItemRepo::inherited_tags_many`] decides for a person without tag rules: the marks of
+    /// unread titles alone.
+    fn unread_marks_many(&self, items: &[Id]) -> Result<HashMap<Id, Vec<String>>> {
+        self.inherited_tags_many(items)
+    }
+    /// The rating each of these takes from its parent, or else from its grandparent.
+    fn ratings_above(&self, items: &[Id]) -> Result<HashMap<Id, String>> {
+        let rows = self.by_ids(items)?;
+        let mut above: HashMap<Id, ItemRow> = HashMap::new();
+        let mut next: Vec<Id> = rows.values().filter_map(|x| x.parent_id).collect();
+        for _ in 0..2 {
+            let found = self.by_ids(&next)?;
+            next = found.values().filter_map(|x| x.parent_id).collect();
+            above.extend(found);
+        }
+        let of = |row: &ItemRow| crate::inherited_rating(row, |id| above.get(&id).cloned());
+        Ok(rows
+            .values()
+            .filter_map(|row| Some((row.id, of(row)?)))
+            .collect())
+    }
+    /// The files of rows that were read without them ([`ItemQuery::no_files`]).
+    fn fill_files(&self, rows: &mut [ItemRow]) -> Result<()> {
+        let ids: Vec<Id> = rows.iter().map(|r| r.id).collect();
+        let mut whole = self.by_ids(&ids)?;
+        for row in rows {
+            if let Some(w) = whole.remove(&row.id) {
+                row.files = w.files;
+            }
+        }
+        Ok(())
+    }
     /// Every distinct `tag` value in the library (lower-cased, sorted): suggestions for the
     /// parental tag lists. Stores without tags return none.
     fn all_tags(&self) -> Result<Vec<String>> {
@@ -423,6 +464,49 @@ pub trait ItemRepo: Send + Sync {
     /// containers without a visible child. Returns the ids. Default: nothing.
     fn hide_empty(&self, _library: Id, _at: i64) -> Result<Vec<Id>> {
         Ok(Vec::new())
+    }
+    /// The artists of a library that go by one name (their keys are `key`, or `key:` and more) with
+    /// their songs on disk. Default: knows of none.
+    fn namesakes(&self, _library: Id, _key: &str) -> Result<crate::namesakes::Namesakes> {
+        Ok(crate::namesakes::Namesakes::default())
+    }
+    /// An artist nobody could tell turned out to be the one with this key: the entry gets the key
+    /// and keeps all it has. When there is an entry with the key already, that one gets the user
+    /// data. Default: nothing.
+    fn artist_becomes(&self, _artist: Id, _logical: &str, _content: &str) -> Result<()> {
+        Ok(())
+    }
+    /// The key parts of the artists of a music library (`lisa`, `lisa:<id>`), in the order they
+    /// came. Default: none.
+    fn artist_parts(&self, _library: Id) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// A scan of a music library begins: what is new from here on is told from what was there.
+    /// Default: nothing.
+    fn songs_start_moving(&self, _library: Id) -> Result<()> {
+        Ok(())
+    }
+    /// The scan is over: what people did with albums and artists goes where their songs went since
+    /// [`Self::songs_start_moving`]. To all of the new ones when one became several, unless what a
+    /// person did with the songs says who was meant. Default: nothing.
+    fn songs_have_moved(&self, _library: Id) -> Result<()> {
+        Ok(())
+    }
+    /// The file of this song is gone, and the library has the same song of the same album as another
+    /// file: that one gets all that hung on it. Returns which it is. Default: nothing.
+    fn song_lives_on(&self, _gone: Id) -> Result<Option<Id>> {
+        Ok(None)
+    }
+    /// A lookup found that these albums of one artist are by several of that name, each with the
+    /// MusicBrainz id of who made it: the next scan files them there. Default: nothing.
+    fn albums_are_by(&self, _albums: Vec<(Id, String)>) -> Result<()> {
+        Ok(())
+    }
+    /// Corrects who an artist is. An id or a title set by hand stays. With another id, the picture
+    /// and the text that were fetched for the old one go. Returns whether anything changed.
+    /// Default: nothing.
+    fn settle_artist(&self, _artist: Id, _who: &crate::namesakes::ArtistFix) -> Result<bool> {
+        Ok(false)
     }
     /// A film moved by copy and delete has two entries with the same `logical_key`: `keep` gets the
     /// files, extras, collections and user data of `from`, whose id redirects to it. `false` and
@@ -501,7 +585,24 @@ pub trait PlayEventRepo: Send + Sync {
     fn clear(&self) -> Result<u32>;
 }
 
+/// Whether a person signed in before with this device, or from this address.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Known {
+    pub device: bool,
+    pub address: bool,
+}
+
 pub trait DeviceRepo: Send + Sync {
+    /// Whether `user` signed in with the right password on this device or from this address since `since` (Unix ms).
+    fn known(&self, user: Id, device_id: &str, address: &str, since: i64) -> Result<Known> {
+        let _ = (user, device_id, address, since);
+        Ok(Known::default())
+    }
+    /// Remembers a right password; an empty value is none. Written at most once a day for the same one.
+    fn note_known(&self, user: Id, device_id: &str, address: &str, now: i64) -> Result<()> {
+        let _ = (user, device_id, address, now);
+        Ok(())
+    }
     /// A new login of the same `(user, device_id)` REPLACES the row (token rotation).
     fn replace_on_login(&self, device: Device) -> Result<Device>;
     fn by_token_hash(&self, token_hash: &str) -> Result<Option<Device>>;
@@ -537,6 +638,18 @@ pub trait UserItemDataRepo: Send + Sync {
     }
     fn get_many(&self, user: Id, content_keys: &[String]) -> Result<Vec<UserItemData>>;
     fn list_for_user(&self, user: Id) -> Result<Vec<UserItemData>>;
+    /// Notes that `user` heard this song at `at` (Unix ms). `false`: that play is known already.
+    fn note_heard(&self, _user: Id, _content_key: &str, _at: i64) -> Result<bool> {
+        Ok(true)
+    }
+    /// `user` does not want this series as their next episode until they watch more of it.
+    fn dismiss_next(&self, _user: Id, _series_key: &str, _at: i64) -> Result<()> {
+        Ok(())
+    }
+    /// The series taken out that way and when, by content key.
+    fn dismissed_next(&self, _user: Id) -> Result<HashMap<String, i64>> {
+        Ok(HashMap::new())
+    }
 }
 
 pub trait JobRepo: Send + Sync {

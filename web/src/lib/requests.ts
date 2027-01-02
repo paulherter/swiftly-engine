@@ -7,7 +7,7 @@ import type { ApproveChoices, AutoResult, RequestEdit } from './api/requests';
 /** Words and tone of a request's state (as in the design: orange waits, accent runs, red failed). */
 export type Tone = 'wait' | 'run' | 'ok' | 'bad';
 export type Mark = { text: string; tone: Tone };
-type Standing = { state: RequestStateName; progress?: number | null; error?: string | null; /** the percent is of something else in the request, too */ shared?: boolean; /** nothing of it is out yet */ notOut?: NotOut | null };
+export type Standing = { state: RequestStateName; progress?: number | null; error?: string | null; /** the percent is of something else in the request, too */ shared?: boolean; /** nothing of it is out yet */ notOut?: NotOut | null; /** when it was last searched for (Unix ms) */ searchedAt?: number; /** an administrator said that is all of it */ completed?: boolean };
 
 /** Where a request stands, in the words of Swiftly Player: the short one on a tile and beside a name, the long one where there is room
  * for a line. An approved request with a note was not taken by Radarr or Sonarr yet (`dispatch` in engine-requests keeps the reason
@@ -28,6 +28,7 @@ function words(r: Standing): { short: string; long: string; tone: Tone } {
     case 'partially_available':
       return { short: t('teilweise'), long: t('Teilweise da'), tone: 'run' };
     case 'available':
+      if (r.completed) return { short: t('vollständig'), long: t('Vollständig'), tone: 'ok' };
       return { short: t('da'), long: t('Auf deinem Server'), tone: 'ok' };
     case 'declined':
       return { short: t('abgelehnt'), long: t('Abgelehnt'), tone: 'bad' };
@@ -44,6 +45,19 @@ export function dayText(iso: string, tight = false): string {
 }
 /** "Erscheint am 4. März 2027". */
 export const outWord = (o: NotOut): string => (o.on ? t('Erscheint am {day}', { day: dayText(o.on) }) : t('Noch nicht erschienen'));
+/** A search that goes on for a day or longer says when it last ran: "Vor 3 Tagen gesucht". Empty before that, and for all else. */
+export function searchedWord(r: Pick<Standing, 'searchedAt' | 'notOut'>, now = Date.now()): string {
+  if (!r.searchedAt || r.notOut || now - r.searchedAt < 86_400_000) return '';
+  const days = Math.floor((now - r.searchedAt) / 86_400_000);
+  return days === 1 ? t('Gestern gesucht') : t('Vor {n} Tagen gesucht', { n: days });
+}
+/** What is left of a limit, where one asks. Nothing without one. */
+export function leftWord(rights: Pick<RequestRights, 'left'> | null | undefined, kind: 'movie' | 'tv'): string {
+  const l = rights?.left;
+  if (kind === 'tv' && l?.seasons !== undefined) return l.series === 0 ? leftOf(0) : l.seasons === 1 ? t('Noch 1 Staffel frei') : l.seasons ? t('Noch {n} Staffeln frei', { n: l.seasons }) : leftOf(0);
+  return leftOf(kind === 'tv' ? l?.series : l?.movies);
+}
+export const leftOf = (n: number | undefined): string => (n === undefined ? '' : n === 0 ? t('Dein Limit ist erreicht') : n === 1 ? t('Noch 1 Anfrage frei') : t('Noch {n} Anfragen frei', { n }));
 /** The short word. */
 export const markOf = (r: Standing): Mark => (({ short, tone }) => ({ text: short, tone }))(words(r));
 /** The long word. */
@@ -67,7 +81,7 @@ export function pickRequest(all: RequestRow[], c: Pick<DiscoverCard, 'kind' | 't
 }
 
 /** An old request whose title has left the server since: it no longer says anything, the title can be asked for again. */
-export const isPast = (r: Pick<RequestRow, 'state'> | null, d: Pick<DiscoverDetail, 'inLibrary' | 'only4k' | 'request'>): boolean => r?.state === 'available' && (!d.inLibrary || !!d.only4k) && !d.request;
+export const isPast = (r: Pick<RequestRow, 'state' | 'completed'> | null, d: Pick<DiscoverDetail, 'inLibrary' | 'only4k' | 'request'>): boolean => r?.state === 'available' && !r.completed && (!d.inLibrary || !!d.only4k) && !d.request;
 
 /** The seasons a request can be about, with what already is the case. The specials only where the admin allows them. `mark` 'have' and 'asked' cannot be picked. */
 export interface SeasonPick { number: number; episodes: number; have: number; mark: '' | 'part' | 'have' | 'asked' }
@@ -180,7 +194,7 @@ export function requestWords(r: RequestRow, me: { id: string; name: string } | n
   const by = r.userId && (r.userId === me?.id ? me.name : r.userName);
   const n = r.kind === 'tv' ? r.seasons.map((s) => s.season).sort((a, b) => a - b) : [];
   const why = r.state === 'declined' ? declineNote(r) : sendNote(r.error);
-  return [by ? { by } : null, r.is4k ? { what: '4K' } : null, n.length ? { seasons: n.length === 1 ? seasonName(n[0]) : t('Staffel {n}', { n: n.join(', ') }) } : null, why ? { why } : null].filter((x) => x !== null);
+  return [by ? { by } : null, r.is4k ? { what: '4K' } : null, n.length ? { seasons: n.length === 1 ? seasonName(n[0]) : t('Staffeln {n}', { n: n.join(', ') }) } : null, why ? { why } : null].filter((x) => x !== null);
 }
 
 /** The longest decline reason the server keeps. */
@@ -197,9 +211,13 @@ export function declineNote(r: Pick<RequestRow, 'state' | 'error'>): string {
   return r.state === 'declined' ? (r.error ?? '').trim() : '';
 }
 
+/** What the music service reports in English (engine-requests, `lidarr.rs`), as our own sentence; everything else stays as it is. */
+export const ourWords = (e: string): string =>
+  e === 'Lidarr does not know this album.' ? 'Lidarr kennt dieses Album nicht.' : e === 'Lidarr does not know this artist.' ? 'Lidarr kennt diesen Künstler nicht.' : e;
+
 /** Why a request is not on its way. The server puts the name of the service and its own words into some of these sentences (engine-requests, `dispatch`). */
 export function sendNote(error: string | null | undefined): string {
-  const e = (error ?? '').trim();
+  const e = ourWords((error ?? '').trim());
   let m = /^(.+) ist (gerade )?nicht erreichbar\. Es wird später noch mal versucht\.(?: \((.*?)\)?)?$/s.exec(e);
   if (m) return t('{name} ist gerade nicht erreichbar. Es wird später noch mal versucht.', { name: m[1] }) + (m[3] ? ` (${m[3]})` : '');
   m = /^(.+) antwortet mit Fehler (\d+)\. Es wird später noch mal versucht\.(?: \((.*?)\)?)?$/s.exec(e);
@@ -227,7 +245,7 @@ export const canWithdraw = (r: Pick<RequestRow, 'state'>): boolean => r.state !=
 /** What the question before that has to say: the seasons that go with it, and that the download is under way. */
 export const withdrawNote = (r: Pick<RequestRow, 'kind' | 'seasons' | 'state' | 'progress' | 'error'>): string | undefined => {
   const n = r.kind === 'tv' && r.seasons.length > 1 ? r.seasons.map((s) => s.season).sort((a, b) => a - b) : [];
-  return [n.length ? t('Staffel {n}', { n: n.join(', ') }) : '', r.state === 'processing' && r.progress ? stateLabel(r).text : ''].filter(Boolean).join(' · ') || undefined;
+  return [n.length ? t('Staffeln {n}', { n: n.join(', ') }) : '', r.state === 'processing' && r.progress ? stateLabel(r).text : ''].filter(Boolean).join(' · ') || undefined;
 };
 const FETCHED: RequestStateName[] = ['processing', 'partially_available', 'available'];
 /** What the question of a manager says before a request goes: an own one that is under way is called off, all others leave alone what was fetched. */

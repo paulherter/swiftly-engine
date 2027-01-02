@@ -18,6 +18,7 @@ fn req(id: &str, user: &str, input: &std::path::Path, heavy: bool) -> OpenReques
         input: input.to_path_buf(),
         size: 1,
         mtime_ns: 1,
+        duration: None,
         video: if heavy {
             VideoMode::H264 {
                 max_bitrate: 2_000_000,
@@ -33,9 +34,11 @@ fn req(id: &str, user: &str, input: &std::path::Path, heavy: bool) -> OpenReques
         src_codec: None,
         src_ten_bit: false,
         src_hdr: false,
+        src_dv5: false,
         ass: None,
         deinterlace: false,
         level: None,
+        form: engine_ffmpeg::fmp4::Form::Plain,
     }
 }
 
@@ -693,10 +696,45 @@ fn the_last_piece_holds_the_film_to_its_end() {
     }
 }
 
-/// When each picture of the file is shown, in order.
+/// A film converted from its middle on, with its sound as it is: the sound began at the keyframe before the
+/// place, up to ten seconds early, and the player was ahead of the film by that much until its end.
+#[test]
+fn copied_sound_begins_with_the_converted_picture() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (name, gop) in [("a.mkv", 50), ("b.mkv", 250), ("b.mp4", 250)] {
+        let c = common::clip_gop(d.path(), name, 70, "aac", gop);
+        let mut l = limits();
+        l.wait_timeout = Duration::from_secs(20);
+        let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+        let mut r = req("p1", "u", &c, true);
+        r.audio = AudioMode::Copy;
+        let info = m.open_at(r, 58.5).expect("open");
+        let at = info.plan.index_at(58.5);
+        let start = info.plan.segments[at as usize].start;
+        let f = m.segment("p1", "u", i64::from(at)).expect("segment");
+        let (sound, picture) = (times(&f.path, "a:0"), times(&f.path, "v:0"));
+        for (what, t) in [("sound", &sound), ("picture", &picture)] {
+            assert!(
+                (t[0] - start).abs() < 0.1,
+                "{name} {what}: {} for {start}",
+                t[0]
+            );
+        }
+        m.kill_session("p1", "u");
+    }
+}
+
 fn picture_times(f: &std::path::Path) -> Vec<f64> {
+    times(f, "v:0")
+}
+
+/// When each packet of the stream is shown, in order.
+fn times(f: &std::path::Path, stream: &str) -> Vec<f64> {
     let out = std::process::Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["-v", "error", "-select_streams", stream, "-show_entries"])
         .args(["packet=pts_time", "-of", "csv=p=0"])
         .arg(f)
         .output()
@@ -707,7 +745,7 @@ fn picture_times(f: &std::path::Path) -> Vec<f64> {
         .filter_map(|l| l.trim_end_matches(',').parse().ok())
         .collect();
     t.sort_by(f64::total_cmp);
-    assert!(!t.is_empty(), "no picture in {}", f.display());
+    assert!(!t.is_empty(), "no {stream} in {}", f.display());
     t
 }
 
@@ -1148,6 +1186,7 @@ fn another_level_of_the_same_play_switches_with_its_first_part() {
     let m = manager(d.path(), &ff, limits());
     let at = |kbps: u32| OpenRequest {
         level: Some(kbps),
+        form: engine_ffmpeg::fmp4::Form::Plain,
         video: VideoMode::H264 {
             max_bitrate: kbps * 1000,
             max_height: None,
@@ -1164,6 +1203,7 @@ fn another_level_of_the_same_play_switches_with_its_first_part() {
     // The same film as it is: another kind of session, looked at the same way.
     let copy = OpenRequest {
         level: Some(0),
+        form: engine_ffmpeg::fmp4::Form::Plain,
         ..req("abr", "u", &c, false)
     };
     m.open(copy).expect("the playlist of the original");
@@ -1189,6 +1229,7 @@ fn two_requests_for_another_level_at_once_share_one_session() {
     let m = manager(d.path(), &ff, limits());
     let at = |kbps: u32| OpenRequest {
         level: Some(kbps),
+        form: engine_ffmpeg::fmp4::Form::Plain,
         video: VideoMode::H264 {
             max_bitrate: kbps * 1000,
             max_height: None,
@@ -1232,6 +1273,7 @@ fn the_init_part_of_another_level_starts_where_the_player_is() {
     let m = manager(d.path(), &ff, limits());
     let at = |kbps: u32| OpenRequest {
         level: Some(kbps),
+        form: engine_ffmpeg::fmp4::Form::Plain,
         video: VideoMode::H264 {
             max_bitrate: kbps * 1000,
             max_height: None,
@@ -1283,7 +1325,7 @@ fn an_encode_that_is_ahead_is_slowed_down() {
         ),
     );
     let mut l = limits();
-    l.ahead_segments = 15;
+    l.encode_ahead = 15;
     let m = manager(d.path(), &ff, l);
     m.open(req("pace", "u", &c, true)).expect("open");
     let mut w = m.begin("pace", "u", 0).expect("begin");
@@ -1337,6 +1379,46 @@ fn an_encode_that_is_ahead_is_slowed_down() {
     wait_dead(pid);
 }
 
+/// Paused, a conversion makes two more parts and then rests, and goes on with the film or with the next part asked for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_paused_film_lets_the_card_rest() {
+    let Some((d, c)) = setup(60) else { return };
+    let ff = fake_ffmpeg(
+        d.path(),
+        "case \"$*\" in *framecrc*) exit 0;; esac; for n in 0 1 2 3; do echo x > $n.m4s; done; sleep 300",
+    );
+    let m = manager(d.path(), &ff, limits());
+    m.open(req("p", "u", &c, true)).expect("open");
+    let mut w = m.begin("p", "u", 0).expect("begin");
+    assert!(m.poll(&mut w).is_ok());
+    let pid = m.job_pid("p", "u").expect("job");
+    let t = Instant::now();
+    while !m.session_path("p", "u").join("3.m4s").is_file() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let halted = || {
+        m.pace(0);
+        m.tick();
+        std::thread::sleep(Duration::from_millis(50));
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        s.rsplit(')')
+            .next()
+            .is_some_and(|r| r.trim_start().starts_with('T'))
+    };
+    assert!(!halted());
+    m.set_paused("p", "somebody else", true);
+    assert!(!halted(), "only its own player says so");
+    m.set_paused("p", "u", true);
+    assert!(halted());
+    m.set_paused("p", "u", false);
+    assert!(!halted());
+    m.set_paused("p", "u", true);
+    let _near = m.begin("p", "u", 2).expect("begin");
+    assert!(!halted(), "a jump while it stands needs new parts");
+}
+
 /// A film that begins beside one that fills its store gets the card for its first part; the other one rests only
 /// when it has enough, and goes on as soon as that part is there.
 #[cfg(target_os = "linux")]
@@ -1352,7 +1434,7 @@ fn a_film_that_begins_goes_first() {
         ),
     );
     let mut l = limits();
-    (l.heavy_global, l.heavy_per_user, l.ahead_segments) = (2, 2, 23);
+    (l.heavy_global, l.heavy_per_user, l.encode_ahead) = (2, 2, 24);
     let m = manager(d.path(), &ff, l);
     let begin = |id: &str, at: i64| {
         let mut w = m.begin(id, "u", at).expect("begin");
@@ -1561,6 +1643,8 @@ fn report_hw(tonemap: Option<&str>, low_power: bool, vendor: &str) -> engine_ffm
         tonemap: tonemap.map(str::to_owned),
         low_power,
         pipeline: false,
+        overlay: false,
+        deinterlace: false,
         device_gid: None,
         errors: Vec::new(),
     };
@@ -1671,7 +1755,15 @@ fn a_third_start_gets_busy_and_the_running_streams_keep_going() {
     m.open(req("b", "u1", &c, true)).expect("second");
     let _ = m.segment("b", "u1", 0);
     assert_eq!(m.running_jobs(), 2);
-    let third = m.open(req("c", "u1", &c, true));
+    // Another quality: the very same one would live on the parts of the first.
+    let other = || OpenRequest {
+        video: VideoMode::H264 {
+            max_bitrate: 1_000_000,
+            max_height: None,
+        },
+        ..req("c", "u1", &c, true)
+    };
+    let third = m.open(other());
     assert!(
         matches!(third, Err(EngineError::Busy { .. })),
         "third is busy"
@@ -1681,8 +1773,7 @@ fn a_third_start_gets_busy_and_the_running_streams_keep_going() {
     assert!(m.session_path("b", "u1").exists());
     // Once the streams went quiet, a new start replaces them again.
     m.advance_clock(Duration::from_secs(6));
-    m.open(req("c", "u1", &c, true))
-        .expect("quiet sessions are replaced");
+    m.open(other()).expect("quiet sessions are replaced");
 }
 
 /// Keyframes at 10.416667 s (250 frames at 24 fps) are listed in the plan with six decimals; the
@@ -2263,4 +2354,93 @@ fn the_highest_piece_of_a_crashed_ffmpeg_is_not_served() {
         assert_eq!(info.plan.len(), 10, "{:?}", info.plan);
         assert_eq!(m.segment("torn", "u", 1).is_ok(), whole, "exit {code}");
     }
+}
+
+/// Two people watch the same film in the same quality: one ffmpeg works for both, and only its maker holds a place. When
+/// that one leaves, the other goes on with an ffmpeg of its own.
+#[test]
+fn the_same_conversion_for_two_people_runs_once() {
+    let Some((d, c)) = setup(40) else { return };
+    let mut l = limits();
+    l.heavy_global = 1;
+    l.wait_timeout = Duration::from_secs(20);
+    let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+    m.open(req("a", "anna", &c, true)).expect("open");
+    let first = m.segment("a", "anna", 0).expect("segment");
+    assert_eq!(m.job_starts(), 1);
+
+    m.open(req("b", "ben", &c, true))
+        .expect("no place is needed");
+    let init = m.segment("b", "ben", -1).expect("init");
+    let same = m.segment("b", "ben", 0).expect("segment");
+    assert!(init.len > 100 && same.path != first.path && same.len == first.len);
+    for i in 1..4 {
+        m.segment("b", "ben", i).expect("segment");
+    }
+    assert_eq!(m.job_starts(), 1, "one ffmpeg for both");
+
+    // Another quality is other work, and the only place is taken.
+    let mut other = req("c", "cara", &c, true);
+    other.video = VideoMode::H264 {
+        max_bitrate: 1_000_000,
+        max_height: None,
+    };
+    assert!(matches!(m.open(other), Err(EngineError::Busy { .. })));
+
+    assert!(m.kill_session("a", "anna"));
+    m.segment("b", "ben", 15).expect("goes on alone");
+    assert_eq!(m.job_starts(), 2);
+    // What was taken over is still there.
+    assert_eq!(m.segment("b", "ben", 2).map(|f| f.len > 0), Ok(true));
+}
+
+/// Watching along needs no place, but only where the other one is: elsewhere in the film it is work of its own, and the player
+/// hears that at once instead of at its first part. And when the other one jumps away, the film goes on.
+#[test]
+fn who_watches_along_goes_on_when_the_other_one_jumps() {
+    let Some((d, c)) = setup(120) else { return };
+    let mut l = limits();
+    l.heavy_global = 1;
+    l.far_seek = 2;
+    l.restart_gap = Duration::ZERO;
+    l.wait_timeout = Duration::from_secs(20);
+    let m = manager(d.path(), std::path::Path::new("ffmpeg"), l);
+    m.open(req("a", "anna", &c, true)).expect("open");
+    m.segment("a", "anna", 50).expect("segment");
+    assert!(
+        matches!(
+            m.open(req("c", "cara", &c, true)),
+            Err(EngineError::Busy { .. })
+        ),
+        "the beginning is not being made"
+    );
+
+    m.segment("a", "anna", 0).expect("segment");
+    m.open(req("b", "ben", &c, true)).expect("open");
+    m.segment("b", "ben", 0).expect("segment");
+    let starts = m.job_starts();
+    m.segment("a", "anna", 55).expect("jumps");
+    assert_eq!(m.job_starts(), starts + 1);
+    for i in 1..20 {
+        m.segment("b", "ben", i).expect("goes on");
+    }
+    assert!(m.job_starts() <= starts + 2);
+}
+
+/// The library knows how long a film is, so the first start of an encode asks nobody: one process less to wait for.
+#[test]
+fn a_known_length_saves_the_question_before_the_first_start() {
+    let Some((d, c)) = setup(20) else { return };
+    let m = TranscodeManager::new(
+        "ffmpeg".into(),
+        d.path().join("no-ffprobe"),
+        d.path().join("t"),
+        engine_ffmpeg::HwInfo::none("test"),
+        limits(),
+    );
+    assert!(m.open(req("a", "anna", &c, true)).is_err());
+    let mut r = req("b", "ben", &c, true);
+    r.duration = Some(20.0);
+    assert_eq!(m.open(r).map(|i| i.plan.len()), Ok(10));
+    assert!(m.segment("b", "ben", 0).is_ok());
 }

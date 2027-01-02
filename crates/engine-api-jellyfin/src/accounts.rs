@@ -169,6 +169,7 @@ async fn patch_data(st: AppState, a: Authed, item: Id, body: Bytes) -> ApiResult
             Some(Value::String(t)) => crate::livetv::parse_iso(t).map(Some),
             _ => None,
         },
+        dismissed: false,
     };
     let s = a.session;
     blocking(&st.core, move |c| {
@@ -524,7 +525,7 @@ pub async fn playing_ping(State(st): State<AppState>, a: Authed) -> StatusCode {
 // ---- sessions ----
 
 pub(crate) fn session_json(st: &AppState, v: &SessionView) -> Value {
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let d = &v.device;
     let mut play_state = json!({
         "CanSeek": false, "IsPaused": false, "IsMuted": false,
@@ -847,6 +848,13 @@ async fn policy_inner(st: AppState, a: Authed, user: Id, body: Bytes) -> ApiResu
         if let Some(n) = m.get("remoteclientbitratelimit").and_then(Value::as_i64) {
             // Jellyfin: 0 or less means no limit of the person's own.
             p.remote_client_bitrate_limit = u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+        }
+        if let Some(a) = m
+            .get("syncplayaccess")
+            .and_then(Value::as_str)
+            .and_then(engine_domain::SyncPlayAccess::from_name)
+        {
+            p.sync_play_access = a;
         }
         apply_rights(&m, p)
     };

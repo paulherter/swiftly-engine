@@ -33,6 +33,8 @@ const DUTY_CYCLE_MS: i64 = 20_000;
 pub const RUN_NOW_MS: i64 = 60 * 60 * 1000;
 /// The list of new titles that wait for a free moment never grows beyond this.
 const NEW_MAX: usize = 10_000;
+/// A disk that was read is taken to turn for this long (most are set to sleep later than that).
+const DISK_TURNS_MS: i64 = 10 * 60_000;
 /// So many films and episodes are searched for intros by day, outside the window: two seasons and
 /// more. A library of which more than that came on one day is a new one and waits for the night.
 pub const DAY_MAX: usize = 60;
@@ -296,6 +298,32 @@ fn local_zone(tz_env: Option<&str>) -> Result<tz::TimeZone, tz::Error> {
     }
 }
 
+/// The name of the zone this machine is in: `TZ`, else where /etc/localtime points, else what
+/// /etc/timezone says. Plain UTC is what a container has when nobody said anything: no answer.
+pub fn zone_name(tz_env: Option<&str>, etc: &std::path::Path) -> Option<String> {
+    let name = |v: &str| {
+        let v = v.trim().trim_start_matches(':');
+        let v = v.rsplit_once("zoneinfo/").map_or(v, |x| x.1);
+        let utc = [
+            "",
+            "utc",
+            "gmt",
+            "etc/utc",
+            "etc/gmt",
+            "etc/uct",
+            "universal",
+        ];
+        (!utc.contains(&v.to_lowercase().as_str())).then(|| v.to_owned())
+    };
+    if let Some(v) = tz_env.filter(|v| !v.trim().is_empty()) {
+        return name(v);
+    }
+    std::fs::read_link(etc.join("localtime"))
+        .ok()
+        .and_then(|p| name(p.to_str()?))
+        .or_else(|| name(&std::fs::read_to_string(etc.join("timezone")).ok()?))
+}
+
 /// The tasks of one "run now" hour, by their key on the job board.
 #[derive(Default)]
 struct Asked {
@@ -329,6 +357,8 @@ pub struct Gate {
     /// Unix ms since when it waits for that (0 = it does not); `BUSY_MAX_MS` ends the wait.
     busy_since: AtomicI64,
     last_active_ms: AtomicI64,
+    /// Unix ms of the last own reading in the libraries that [`Gate::note_disk_used`] was told of.
+    disk_used_ms: AtomicI64,
     paused: Arc<AtomicBool>,
     /// What the ffmpeg runs follow: playback pause OR the off part of the duty cycle.
     run_pause: Arc<AtomicBool>,
@@ -391,6 +421,7 @@ impl Gate {
             busy: AtomicBool::new(false),
             busy_since: AtomicI64::new(0),
             last_active_ms: AtomicI64::new(0),
+            disk_used_ms: AtomicI64::new(0),
             paused: Arc::default(),
             run_pause: Arc::default(),
             duty_pct: AtomicU32::new(DEFAULT_DUTY_PCT),
@@ -832,6 +863,22 @@ impl Gate {
         self.paused.load(Ordering::SeqCst)
     }
 
+    /// The server just read files of a library: their disk turns.
+    pub fn note_disk_used(&self) {
+        self.disk_used_ms
+            .store(self.clock.now_ms(), Ordering::SeqCst);
+    }
+
+    /// Somebody played or the server read in the libraries within the last ten minutes, so the
+    /// disks still turn. Also while "run now" lasts: then somebody asked for the work.
+    pub fn disk_used_lately(&self) -> bool {
+        let last = self
+            .disk_used_ms
+            .load(Ordering::SeqCst)
+            .max(self.last_active_ms.load(Ordering::SeqCst));
+        self.run_now_active() || (last > 0 && self.clock.now_ms() - last < DISK_TURNS_MS)
+    }
+
     /// Re-reads playback; paused stays on until it has been quiet for two minutes.
     pub fn refresh(&self) -> bool {
         let now = self.clock.now_ms();
@@ -856,6 +903,7 @@ impl Gate {
 
     /// Remembers titles the scanner just added; ignored until the first full scan is done.
     pub fn note_added(&self, ids: &[Id]) {
+        self.note_disk_used();
         if !self.scan_done.load(Ordering::SeqCst) {
             return;
         }
@@ -1557,6 +1605,21 @@ mod tests {
         g.set_night_job(false);
         assert!(!g.tick());
         assert!(!g.run_flag().load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_machine_names_its_zone_unless_nobody_said_anything() {
+        let etc = tempfile::tempdir().unwrap();
+        let named = |tz| zone_name(tz, etc.path());
+        assert_eq!(named(None), None);
+        std::fs::write(etc.path().join("timezone"), "Asia/Tokyo\n").unwrap();
+        assert_eq!(named(Some(" ")).as_deref(), Some("Asia/Tokyo"));
+        let to = "../usr/share/zoneinfo/America/New_York";
+        std::os::unix::fs::symlink(to, etc.path().join("localtime")).unwrap();
+        assert_eq!(named(None).as_deref(), Some("America/New_York"));
+        let tz = Some(":Europe/Lisbon");
+        assert_eq!(named(tz).as_deref(), Some("Europe/Lisbon"));
+        assert_eq!(named(Some("UTC")), None);
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { radioWants, radioExclude, radioFresh, RADIO_BATCH } from '../music-radi
 import { ApiError } from '../api/client';
 import { errorText } from '../api/error-text';
 import { t } from '../i18n';
+import { toast } from '../parts/toast';
 import { cast } from '../cast/session.svelte';
 import { buildCastMedia, castAudioPlayable, type CastMedia, type CastProblem } from '../cast/rules';
 import type { AudioPlan } from '../api/music';
@@ -88,6 +89,10 @@ interface Preload {
   sessionId: string;
   durationMs: number;
 }
+
+/** A second press this soon after the first is the same press. */
+const AGAIN_MS = 1500;
+const keyOf = (source: string, shuffle: boolean) => `${shuffle ? 'mixed' : 'plain'} ${source}`;
 
 class MusicPlayer {
   queue = $state<Q.Queue>(Q.emptyQueue());
@@ -572,14 +577,40 @@ class MusicPlayer {
     send(60);
   }
 
-  /** Starts a radio from a track, album or artist of the person's own library; it asks for more when the queue runs low. */
-  /** Plays a list that is still on its way, unless the person has gone to the Player half by then. */
-  async playWhenHere(list: Promise<TrackRow[]>, shuffle = false, source = ''): Promise<void> {
-    const left = this.left;
-    const tracks = await list;
-    if (left !== this.left) return;
-    if (shuffle) this.shuffleTracks(tracks, source);
-    else this.playTracks(tracks, 0, false, source);
+  /** The list somebody pressed play on, until its first song plays. */
+  private coming = $state.raw<{ key: string } | null>(null);
+  /** The press that was answered last: pressed again in the same breath it means the same thing. */
+  private pressed = { key: '', at: 0 };
+  /** Whether a press on play of this list is being answered. */
+  starting(source: string, shuffle = false): boolean {
+    const key = keyOf(source, shuffle);
+    return this.coming?.key === key || (this.status === 'loading' && this.source === source && this.pressed.key === key && this.queue.position === 0);
+  }
+  /** Plays a list that is still on its way, unless the person has gone to the Player half or to another list by then. The same press
+   *  again while it is on its way, or right after, changes nothing. */
+  async playWhenHere(get: () => Promise<TrackRow[]>, { source = '', shuffle = false }: { source?: string; shuffle?: boolean } = {}): Promise<'started' | 'nothing' | 'left'> {
+    const key = keyOf(source, shuffle);
+    if (this.starting(source, shuffle) || (this.source === source && this.pressed.key === key && Date.now() - this.pressed.at < AGAIN_MS && this.active)) return 'left';
+    const me = (this.coming = { key });
+    const [left, started] = [this.left, this.started];
+    this.unlock();
+    try {
+      const tracks = await get();
+      if (me !== this.coming || left !== this.left || started !== this.started) return 'left';
+      if (!tracks.length) return 'nothing';
+      this.pressed = { key, at: Date.now() };
+      if (shuffle) this.shuffleTracks(tracks, source);
+      else this.playTracks(tracks, 0, false, source);
+      return 'started';
+    } finally {
+      if (me === this.coming) this.coming = null;
+    }
+  }
+  /** Safari lets an element play later only if it was touched while the finger was down. */
+  private unlock(): void {
+    const a = this.el();
+    if (!a.src && !this.castOn) a.load();
+    void this.ctx?.resume();
   }
 
   /** Counts the lists that were started: what belongs to one of them does not land behind the next. */
@@ -597,6 +628,7 @@ class MusicPlayer {
     this.queueChanged();
   }
 
+  /** Starts a radio from a track, album or artist of the person's own library; it asks for more when the queue runs low. */
   async startRadio(seed: string): Promise<boolean> {
     const left = this.left;
     const first = await v1.musicRadio(seed, [], RADIO_BATCH);
@@ -697,8 +729,9 @@ class MusicPlayer {
         } catch (e) {
           if (mine !== this.token) return;
           // The browser wants a tap first (autoplay rule): the song waits, paused.
-          if ((e as DOMException).name === 'NotAllowedError') this.status = 'paused';
-          else throw e;
+          if ((e as DOMException).name !== 'NotAllowedError') throw e;
+          this.status = 'paused';
+          void toast(t('Dein Browser wartet: Drück noch einmal auf Abspielen'), 'warn');
         }
       } else this.status = 'paused';
     } catch (e) {

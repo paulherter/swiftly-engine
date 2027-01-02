@@ -23,7 +23,7 @@
   async function load() {
     lists = loading;
     lists = await settle(
-      () => v1.playlists().then((l) => l.filter((x) => (x.media === 'audio') === music).sort((a, b) => b.updatedAt - a.updatedAt)),
+      () => v1.playlists().then((l) => l.filter((x) => (x.media === 'audio') === music && !x.auto).sort((a, b) => b.updatedAt - a.updatedAt)),
       (l) => l.length === 0
     );
     if (lists.kind === 'empty') step = 'new';

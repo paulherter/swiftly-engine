@@ -375,7 +375,7 @@ describe('the seasons of a series that is here in part', () => {
   });
   it('names who asked, the seasons and the reason', () => {
     const r = req('declined', [[4, 'declined'], [3, 'declined']], { userId: 'b', userName: 'Ben', error: 'Zu groß.' });
-    expect(requestWords(r, { id: 'me', name: 'Ich' })).toEqual([{ by: 'Ben' }, { seasons: t('Staffel {n}', { n: '3, 4' }) }, { why: 'Zu groß.' }]);
+    expect(requestWords(r, { id: 'me', name: 'Ich' })).toEqual([{ by: 'Ben' }, { seasons: t('Staffeln {n}', { n: '3, 4' }) }, { why: 'Zu groß.' }]);
     expect(requestWords({ ...r, userName: undefined, state: 'approved', error: null, seasons: [] }, null)).toEqual([]);
   });
 });

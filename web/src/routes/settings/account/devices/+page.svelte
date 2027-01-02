@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { meApi, type SignIn } from '#lib/api/me';
   import { t } from '#lib/i18n';
@@ -34,6 +36,7 @@
 
 <Wait {view} again={() => void load()}>
   {#snippet children(list)}
+    <Cells><Cell n="tv" title={t('Gerät verbinden')} verb={t('Code eingeben')} end="go" onclick={() => void goto(resolve('/connect'))} /></Cells>
     <Cells>
       {#each list as d (d.id)}
         <Cell n={deviceSign({ deviceName: d.name, app: d.app })} title={name(d)} sub={[d.app, d.current ? t('Dieser Browser') : agoText(d.lastSeenAt)].filter(Boolean).join(' · ')}>

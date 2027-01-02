@@ -557,3 +557,233 @@ fn ten_thousand_entries_load_fast() {
     core.remove_from_playlist(&s, p.id, &[e]).unwrap();
     assert_eq!(core.playlist(&s, p.id).unwrap().entry_count, 9_999);
 }
+
+/// SE-062: a playlist from a file. What is missing stands beside the playlist: every list an older app or another API reads has
+/// real songs only, and a song that comes takes its place by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_from_a_file_shows_others_only_what_is_there() {
+    if !have_ffmpeg() {
+        eprintln!("skipped: ffmpeg not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let road = r.join("media/Music/Band/Road");
+    media(&road.join("01 - One.flac"), true, "One");
+    media(&road.join("02 - Two.flac"), true, "Two");
+    let cfg = Config {
+        config_dir: r.join("config"),
+        cache_dir: r.join("cache"),
+        media_dir: r.join("media"),
+        ffprobe: "ffprobe".into(),
+        ffmpeg: "ffmpeg".into(),
+        admin_user: Some("alice".into()),
+        admin_password: Some("correct horse".into()),
+        ..Config::default()
+    };
+    let app = boot_with_key(&cfg, default_scanner(), None);
+    wait_scan(&app).await;
+    app.start_background();
+    let rt = &app.router;
+    let t = login(rt, "alice", "correct horse").await;
+    let v1 = |p: &str| format!("/swiftly/v1{p}");
+    let file = json!({"fileName": "Road_Trip.csv", "text": "Track Name,Artist Name(s)\nThree,Band\nOne,Band\nFour,Band\nTwo,Band\n"});
+    let (st, p) = call(
+        rt,
+        Method::POST,
+        &v1("/playlists/import/preview"),
+        Some(&t),
+        Some(file.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(
+        (&p["name"], &p["found"], &p["missing"]),
+        (&json!("Road Trip"), &json!(2), &json!(2))
+    );
+    assert!(p["before"].is_null());
+    let mut body = file.clone();
+    body["name"] = json!("Road Trip");
+    let (st, made) = call(
+        rt,
+        Method::POST,
+        &v1("/playlists/import"),
+        Some(&t),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let id = made["playlistId"].as_str().unwrap().to_owned();
+
+    // The list says itself that it came from a file; only then is there a reason to ask what is missing.
+    let (_, plain) = call(
+        rt,
+        Method::POST,
+        &v1("/playlists"),
+        Some(&t),
+        Some(json!({"name": "By hand", "media": "audio"})),
+    )
+    .await;
+    let plain = plain["id"].as_str().unwrap().to_owned();
+    for (list, want) in [(&id, json!(true)), (&plain, Value::Null)] {
+        let url = v1(&format!("/music/playlists/{list}"));
+        let (st, v) = call(rt, Method::GET, &url, Some(&t), None).await;
+        assert_eq!((st, &v["imported"]), (StatusCode::OK, &want), "{v}");
+    }
+
+    let missing = || async {
+        let (st, m) = call(
+            rt,
+            Method::GET,
+            &v1(&format!("/playlists/{id}/missing")),
+            Some(&t),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{m}");
+        m["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["title"].as_str().unwrap().to_owned(),
+                    s["before"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let names = || async {
+        let (_, j) = call(
+            rt,
+            Method::GET,
+            &format!("/Playlists/{id}/Items"),
+            Some(&t),
+            None,
+        )
+        .await;
+        let (_, s) = call(
+            rt,
+            Method::GET,
+            &v1(&format!("/playlists/{id}")),
+            Some(&t),
+            None,
+        )
+        .await;
+        let (_, m) = call(
+            rt,
+            Method::GET,
+            &v1(&format!("/music/playlists/{id}")),
+            Some(&t),
+            None,
+        )
+        .await;
+        let n: Vec<String> = j["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect();
+        // All three say the same number of songs.
+        assert_eq!(j["TotalRecordCount"], n.len());
+        assert_eq!(
+            (s["total"].as_u64(), s["items"].as_array().map(Vec::len)),
+            (Some(n.len() as u64), Some(n.len())),
+            "{s}"
+        );
+        assert_eq!(
+            (
+                m["playlist"]["trackCount"].as_u64(),
+                m["tracks"].as_array().map(Vec::len)
+            ),
+            (Some(n.len() as u64), Some(n.len())),
+            "{m}"
+        );
+        n
+    };
+    assert_eq!(names().await, ["One", "Two"]);
+    assert_eq!(
+        missing().await,
+        [("Three".to_owned(), 0), ("Four".to_owned(), 1)]
+    );
+
+    // Somebody else finds neither the list nor what is missing in it.
+    let (st, _) = call(
+        rt,
+        Method::POST,
+        "/Users/New",
+        Some(&t),
+        Some(json!({"Name": "bob", "Password": "battery staple"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob = login(rt, "bob", "battery staple").await;
+    let mut into = body.clone();
+    into["into"] = json!(id);
+    for (m, path, b) in [
+        (Method::GET, format!("/playlists/{id}/missing"), None),
+        (
+            Method::POST,
+            format!("/playlists/{id}/missing/remove"),
+            Some(json!({"ids": []})),
+        ),
+        (
+            Method::POST,
+            format!("/playlists/{id}/missing/request"),
+            None,
+        ),
+        (Method::POST, "/playlists/import".into(), Some(into)),
+    ] {
+        let (st, b) = call(rt, m, &v1(&path), Some(&bob), b).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{path} {b}");
+    }
+    // No service is connected: there is nothing to ask with.
+    let (st, _) = call(
+        rt,
+        Method::POST,
+        &v1(&format!("/playlists/{id}/missing/request")),
+        Some(&t),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // A file that is no list says so, and nothing else happens.
+    let (st, e) = call(
+        rt,
+        Method::POST,
+        &v1("/playlists/import/preview"),
+        Some(&t),
+        Some(json!({"fileName": "a.png", "text": "\u{0}\u{1}PNG"})),
+    )
+    .await;
+    assert!(st.is_client_error(), "{st} {e}");
+
+    // The same file again knows its playlist.
+    let (_, p) = call(
+        rt,
+        Method::POST,
+        &v1("/playlists/import/preview"),
+        Some(&t),
+        Some(file),
+    )
+    .await;
+    assert_eq!(
+        p["before"],
+        json!({"playlistId": id, "name": "Road Trip", "found": 0, "missing": 0})
+    );
+
+    // The song comes, by whatever way.
+    media(&road.join("04 - Four.flac"), true, "Four");
+    let (st, _) = call(rt, Method::POST, "/Library/Refresh", Some(&t), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let since = Instant::now();
+    while missing().await.len() == 2 {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "it never took its place"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(names().await, ["One", "Four", "Two"]);
+    assert_eq!(missing().await, [("Three".to_owned(), 0)]);
+}

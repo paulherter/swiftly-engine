@@ -386,11 +386,20 @@ async fn backup_now(
     }
 }
 
+/// The words of the system, the database and the engine for a disk without room.
+fn no_room(why: &str) -> bool {
+    let why = why.to_lowercase();
+    ["disk full", "disk is full", "no space left", "quota"]
+        .iter()
+        .any(|w| why.contains(w))
+}
+
 fn backup_error(e: BackupError) -> ApiError {
     match e {
         BackupError::NotFound => EngineError::NotFound.into(),
         BackupError::Busy => invalid("Es läuft schon eine Sicherung."),
         BackupError::Invalid(why) => invalid(&why),
+        BackupError::Failed(why) if no_room(&why) => ApiError(EngineError::DiskFull),
         BackupError::Failed(_) => ApiError(EngineError::Io("backup failed".into())),
     }
 }

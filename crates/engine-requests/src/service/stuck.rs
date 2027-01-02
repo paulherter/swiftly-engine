@@ -110,6 +110,17 @@ impl Requests {
             .unwrap_or_default()
     }
 
+    /// When each of these was last searched for (Unix ms): only of those that wait and of which nothing loads.
+    pub fn searched_at(&self, rows: &[Request]) -> Vec<Option<i64>> {
+        let all = self.alive_map();
+        rows.iter()
+            .map(|r| {
+                let waits = r.state == RequestState::Processing && r.progress.is_none();
+                all.get(&r.id.to_string()).copied().filter(|_| waits)
+            })
+            .collect()
+    }
+
     fn save_alive(&self, m: &BTreeMap<String, i64>) {
         if let Ok(v) = serde_json::to_value(m) {
             let _ = self.c.settings.set(ALIVE_KEY, v, self.now());

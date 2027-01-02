@@ -387,6 +387,16 @@ impl Maintenance {
                 tracing::info!(dir = %rule.dir.display(), removed = rep.removed, freed_mb = rep.freed_bytes >> 20, "cache trimmed");
             }
         }
+        // The previews have a rule of their own: what is watched and new stays, however old.
+        match crate::mediajobs::tend_previews(&self.store, &self.cfg.cache_dir) {
+            Ok((removed, bytes)) => {
+                kept += bytes;
+                if removed > 0 {
+                    tracing::info!(removed, kept_mb = bytes >> 20, "previews tidied");
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "previews not tidied"),
+        }
         st.cache_freed += freed;
         st.cache_kept = kept;
         st.cache.set(now, Ok(()));
@@ -425,7 +435,6 @@ impl Maintenance {
             unit,
         };
         vec![
-            rule("trickplay", gb(cfg.cache_trickplay_max_gb), Unit::Child),
             rule("thumbs", gb(cfg.cache_meta_max_gb), Unit::File),
             rule("tmdb", gb(cfg.cache_meta_max_gb), Unit::File),
             // The resized images are also kept by their own service; this is the backstop
@@ -707,7 +716,7 @@ impl Maintenance {
                 "proxy_unlisted",
                 Lost::Unlisted,
                 "Der Server vertraut dem Proxy {} nicht. Wer über ihn kommt, zählt deshalb als außen.",
-                "Trag {} unter trusted_proxies in der engine.toml ein und starte den Server neu (docs/FAQ.md).",
+                "Öffne Verbindungen, Fernzugriff und vertrau {}, wenn er deiner ist (docs/OWN-DOMAIN.md).",
             ),
             (
                 "proxy_quiet",

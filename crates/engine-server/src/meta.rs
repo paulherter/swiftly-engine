@@ -4,13 +4,15 @@
 //! local images.
 
 use std::any::Any;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
-use engine_domain::{Id, MetaRepo};
-use engine_meta::{BlockingIdentifier, MetaEnv, MetaJob, TmdbClient};
+use engine_api_jellyfin::tasks::{TaskFailure, TaskStats};
+use engine_domain::{Id, ItemKind, MetaRepo, PosterWishes};
+use engine_meta::{BlockingIdentifier, MetaEnv, MetaJob, TmdbClient, Urgency};
 use swiftly_net::redact::Secret;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Notify;
@@ -22,6 +24,17 @@ const KINDS: [&str; 6] = ["movie", "series", "season", "episode", "album", "arti
 const BATCH: u32 = 50;
 /// Portraits fetched before the worker looks for new titles again.
 const PORTRAITS: usize = 20;
+/// Titles without a poster asked for at once: the order is looked up again after them.
+const POSTERS: u32 = 200;
+/// Titles whose other pictures are fetched between two batches of seasons and episodes.
+const REST: usize = 25;
+/// Titles whose NFO files are read in one go, and how often somebody looks for new ones.
+const UNREAD: u32 = 200;
+const UNREAD_TICK: Duration = Duration::from_secs(2);
+/// Files that could not be read are tried again after every scan, and after this time.
+const UNREAD_AGAIN: Duration = Duration::from_secs(3600);
+/// Titles named in the task when something is wrong with them.
+const UNREAD_LISTED: u32 = 50;
 /// Items are refreshed after a week at the earliest.
 const REFRESH_MS: i64 = 7 * 24 * 3600 * 1000;
 /// Set once the first pass with a TMDB key has run.
@@ -41,6 +54,11 @@ const PROFILE_BUDGET: u32 = 12;
 const RENEW_BUDGET: u32 = 2;
 /// Artist pictures (and album covers) fetched again per round after the cache was emptied.
 const LOST_MUSIC: u32 = 12;
+
+/// Covers of library albums fetched per round.
+const NEW_COVERS: u32 = 6;
+/// Artists read from outside per round before somebody opens them, about ten requests each.
+const WARM_BUDGET: u32 = 2;
 
 /// Where Docker setups keep the TMDB token when `SWIFTLY_TMDB_KEY_FILE` is not set.
 const DEFAULT_KEY_FILE: &str = "/config/tmdb-key";
@@ -227,6 +245,19 @@ struct Tally {
     failed: u32,
 }
 
+impl Tally {
+    /// `None`: the title failed.
+    fn count(&mut self, done: Option<&engine_meta::Outcome>) {
+        match done {
+            None => self.failed += 1,
+            Some(engine_meta::Outcome::Updated { online: true, .. }) => self.online += 1,
+            Some(engine_meta::Outcome::NoMatch) => self.no_match += 1,
+            Some(engine_meta::Outcome::Deferred) => self.deferred += 1,
+            Some(_) => self.local_only += 1,
+        }
+    }
+}
+
 /// Keeps the worker's runtime alive; dropping it stops the worker without blocking.
 pub struct MetaRuntime(Option<Runtime>);
 
@@ -243,14 +274,27 @@ type PlayingSource = Arc<std::sync::OnceLock<Box<dyn Fn(i64) -> bool + Send + Sy
 
 /// Wakes the metadata worker.
 #[derive(Clone, Default)]
-pub struct MetaWake(Arc<Notify>, PlayingSource, WindowSource);
+pub struct MetaWake(
+    Arc<Notify>,
+    PlayingSource,
+    WindowSource,
+    Arc<PosterWishes>,
+    /// NFO files that could not be read are tried again.
+    Arc<AtomicBool>,
+);
 
 /// Says whether background work may run now (night window, nobody plays).
 type WindowSource = Arc<std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>>;
 
 impl MetaWake {
     pub fn wake(&self) {
+        self.4.store(true, Ordering::Relaxed);
         self.0.notify_one();
+    }
+
+    /// Where the lists say which titles somebody looks at without a poster.
+    pub fn poster_wishes(&self) -> Arc<PosterWishes> {
+        Arc::clone(&self.3)
     }
 
     /// The MusicBrainz look-ups run only while this says yes (the gate's night/idle window).
@@ -359,7 +403,7 @@ pub fn start(
         crate::net::Transport::new().ok().map(|t| {
             Arc::new(engine_meta::MusicBrainzJob::new(
                 env.clone(),
-                engine_meta::MusicBrainzClient::new(t),
+                engine_meta::MusicBrainzClient::new(t).at(Urgency::Background),
             ))
         })
     };
@@ -370,7 +414,7 @@ pub fn start(
         crate::net::Transport::new().ok().map(|t| {
             Arc::new(engine_meta::ArtistProfileJob::new(
                 env.clone(),
-                engine_meta::MusicBrainzClient::new(t.clone()),
+                engine_meta::MusicBrainzClient::new(t.clone()).at(Urgency::Background),
                 t,
             ))
         })
@@ -399,8 +443,30 @@ pub fn start(
             handle: rt.handle().clone(),
         }) as Arc<dyn engine_domain::music_requests::MusicIdentifier>
     });
+    // The artists of the library, ready before somebody opens them. Beside the worker: it waits behind
+    // everybody who asks MusicBrainz for something.
+    if let Some(warmer) = env
+        .cache_dir
+        .parent()
+        .and_then(|dir| artist_warmer(env.clone(), dir))
+    {
+        let window = Arc::clone(&wake.2);
+        rt.spawn(async move {
+            let allowed = move || window.get().is_some_and(|f| f());
+            loop {
+                tokio::time::sleep(TICK).await;
+                match warmer.run_pass(WARM_BUDGET, &allowed).await {
+                    Ok(0) => {}
+                    Ok(read) => tracing::debug!(read, "artists read from outside"),
+                    Err(e) => tracing::debug!(error = %e, "reading artists from outside waits"),
+                }
+            }
+        });
+    }
     let ctx = Arc::new(Ctx {
-        offline: Arc::new(MetaJob::<engine_meta::NoNet>::new(env.clone(), None)),
+        offline: Arc::new(
+            MetaJob::<engine_meta::NoNet>::new(env.clone(), None).with_net_later(online.is_some()),
+        ),
         online,
         mb,
         profile,
@@ -410,10 +476,19 @@ pub fn start(
         paused_until,
         tmdb_lang,
         wake: Arc::clone(&wake.0),
+        scanned: Arc::clone(&wake.4),
         playing: Arc::clone(&wake.1),
+        wishes: Arc::clone(&wake.3),
         status: Box::new(status),
         problem: Box::new(tmdb_problem),
         tasks,
+    });
+    let first = Arc::clone(&ctx);
+    rt.spawn(async move {
+        while let Err(e) = tokio::spawn(unread_worker(Arc::clone(&first))).await {
+            tracing::error!(error = %e, "the NFO reader stopped, restarting");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
     });
     // Supervisor: if the worker loop ever dies, say so and start it again.
     rt.spawn(async move {
@@ -447,7 +522,11 @@ struct Ctx {
     /// `de-DE` style; the backfill runs again when it differs from the one it last ran in.
     tmdb_lang: String,
     wake: Arc<Notify>,
+    /// Woken since the files that could not be read were tried last.
+    scanned: Arc<AtomicBool>,
     playing: PlayingSource,
+    /// Titles without a poster that somebody looks at.
+    wishes: Arc<PosterWishes>,
     status: Box<dyn Fn(String) + Send + Sync>,
     problem: Box<dyn Fn(Option<swiftly_proto::v1::Problem>) + Send + Sync>,
     /// The job board the passes are recorded on.
@@ -545,8 +624,144 @@ impl Ctx {
     }
 }
 
+impl Ctx {
+    /// Reads the NFO files of titles nobody looked at yet, with `again` also those that failed.
+    /// Until then people with limits do not see them, so this waits for nothing else.
+    async fn read_unread(&self, again: bool) {
+        let mut left = if again {
+            self.env.meta.unread(true, u32::MAX).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        loop {
+            let mut ids = self.env.meta.unread(false, UNREAD).unwrap_or_default();
+            if ids.is_empty() {
+                ids = left.split_off(left.len().saturating_sub(UNREAD as usize));
+            }
+            if ids.is_empty() {
+                return;
+            }
+            let job = Arc::clone(&self.offline);
+            match tokio::task::spawn_blocking(move || job.read_first(&ids)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "NFO files were not read");
+                    return;
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "reading NFO files panicked");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Which titles people with limits do not see because their NFO file or rating can not be read.
+    fn show_unread(&self) {
+        let (Some(board), Ok((failed, list))) =
+            (&self.tasks, self.env.meta.unread_problems(UNREAD_LISTED))
+        else {
+            return;
+        };
+        board.set_stats(
+            "metadata",
+            TaskStats {
+                failed,
+                failures: list
+                    .into_iter()
+                    .map(|u| TaskFailure {
+                        title: u.title,
+                        reason_text: crate::tasks::unread_reason_text(&u.why),
+                        reason: u.why,
+                    })
+                    .collect(),
+                counted_ms: (self.env.clock)(),
+                ..TaskStats::default()
+            },
+        );
+    }
+
+    /// Films and series without a poster, before everything else: what somebody looks at right now,
+    /// then in the order of the start page and the libraries.
+    async fn posters(
+        &self,
+        before: i64,
+        seen: &mut HashSet<Id>,
+        tally: &mut Tally,
+        mut step: impl FnMut(),
+    ) {
+        let Some(job) = &self.online else { return };
+        let mut queue: VecDeque<Id> = VecDeque::new();
+        let open = |id: Id| {
+            matches!(self.env.items.by_id(id), Ok(Some(r))
+                if matches!(r.kind, ItemKind::Movie | ItemKind::Series)
+                    && r.metadata_at.is_none_or(|at| at < before))
+        };
+        let next = || {
+            if self.paused() {
+                return None;
+            }
+            while let Some(id) = self.wishes.take() {
+                if open(id) && seen.insert(id) {
+                    return Some(id);
+                }
+            }
+            if queue.is_empty() {
+                let limit = u32::try_from(seen.len()).unwrap_or(0) + POSTERS;
+                let all = self.env.meta.without_poster(before, limit);
+                queue.extend(all.unwrap_or_default());
+            }
+            while let Some(id) = queue.pop_front() {
+                if seen.insert(id) {
+                    return Some(id);
+                }
+            }
+            None
+        };
+        let done = |o: Option<engine_meta::Outcome>| {
+            tally.count(o.as_ref());
+            step();
+        };
+        job.run_posters(next, done).await;
+    }
+
+    /// The other pictures of titles that have their poster, [`REST`] titles at once; true while more
+    /// are left.
+    async fn rest_of_pictures(&self) -> bool {
+        let (Some(job), false) = (&self.online, self.paused()) else {
+            return false;
+        };
+        let job = Arc::clone(job);
+        match tokio::spawn(async move { job.fetch_rest(REST).await }).await {
+            Ok(Ok(more)) => more,
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "fetching pictures failed");
+                false
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "the picture task panicked");
+                false
+            }
+        }
+    }
+}
+
 fn pending(meta: &Arc<dyn MetaRepo>, before: i64, limit: u32) -> Vec<Id> {
     meta.pending_meta(&KINDS, before, limit).unwrap_or_default()
+}
+
+async fn unread_worker(c: Arc<Ctx>) {
+    let mut tried: Option<std::time::Instant> = None;
+    loop {
+        let again = c.scanned.swap(false, Ordering::Relaxed)
+            || tried.is_none_or(|t| t.elapsed() > UNREAD_AGAIN);
+        if again {
+            tried = Some(std::time::Instant::now());
+        }
+        c.read_unread(again).await;
+        c.show_unread();
+        tokio::time::sleep(UNREAD_TICK).await;
+    }
 }
 
 async fn worker(c: Arc<Ctx>) {
@@ -598,35 +813,45 @@ async fn worker(c: Arc<Ctx>) {
             (c.env.clock)() - REFRESH_MS
         };
         // One pass: every pending item once. Items that fail are logged and skipped.
-        let mut seen: std::collections::HashSet<Id> = std::collections::HashSet::new();
-        let mut failures = 0u32;
+        let mut seen: HashSet<Id> = HashSet::new();
         let mut tally = Tally::default();
+        // Posters come first only where a title has none yet, a weekly refresh is no reason.
+        let posters_before = if backfill { i64::MAX } else { i64::MIN };
         // One recorded run per pass that had work.
         let mut record: Option<crate::tasks::RunGuard> = None;
         loop {
+            let open = pending(&c.env.meta, before, 10_000).len() as u64;
+            if record.is_none() && open > 0 {
+                record = c.tasks.as_ref().and_then(|b| b.begin("metadata"));
+            }
+            let (mut done, all) = (seen.len() as u64, seen.len() as u64 + open);
+            let mut step = || {
+                done += 1;
+                if let Some(r) = &record {
+                    r.progress(done, all.max(done));
+                }
+            };
+            // Posters, then a batch of the rest: backdrops and faces beside seasons and episodes.
+            c.posters(posters_before, &mut seen, &mut tally, &mut step)
+                .await;
+            let rest = c.rest_of_pictures().await;
             let ids = pending(
                 &c.env.meta,
                 before,
                 u32::try_from(seen.len()).unwrap_or(0) + BATCH,
             );
             let fresh: Vec<Id> = ids.into_iter().filter(|i| !seen.contains(i)).collect();
-            if fresh.is_empty() {
+            if fresh.is_empty() && !rest {
                 break;
             }
-            if record.is_none() {
-                record = c.tasks.as_ref().and_then(|b| b.begin("metadata"));
-            }
             for id in fresh {
-                seen.insert(id);
-                match c.run_item(id).await {
-                    None => {
-                        failures += 1;
-                        tally.failed += 1;
-                    }
-                    Some(engine_meta::Outcome::Updated { online: true, .. }) => tally.online += 1,
-                    Some(engine_meta::Outcome::NoMatch) => tally.no_match += 1,
-                    Some(engine_meta::Outcome::Deferred) => tally.deferred += 1,
-                    Some(_) => tally.local_only += 1,
+                // Somebody looks at titles without a poster: those first.
+                if !c.wishes.is_empty() {
+                    c.posters(posters_before, &mut seen, &mut tally, || {})
+                        .await;
+                }
+                if seen.insert(id) {
+                    tally.count(c.run_item(id).await.as_ref());
                 }
                 tokio::task::yield_now().await;
             }
@@ -638,15 +863,15 @@ async fn worker(c: Arc<Ctx>) {
             }
         }
         if let Some(r) = record.take() {
-            r.finish(if failures == 0 {
+            r.finish(if tally.failed == 0 {
                 Ok(())
             } else {
-                Err(format!("{failures} titles failed"))
+                Err(format!("{} titles failed", tally.failed))
             });
         }
         // Only a clean pass counts as the backfill; with errors (or a key that went bad meanwhile)
         // it runs again on the next pass, so a TMDB outage never leaves the gaps for good.
-        if backfill && failures == 0 && !c.paused() {
+        if backfill && tally.failed == 0 && !c.paused() {
             let _ = c.env.settings.set(
                 BACKFILL_KEY,
                 serde_json::Value::String(c.tmdb_lang.clone()),
@@ -705,6 +930,14 @@ async fn worker(c: Arc<Ctx>) {
             && let Err(e) = m.restore_covers(LOST_MUSIC).await
         {
             tracing::warn!(error = %e, "lost album covers can not be listed");
+        }
+        // Library albums nobody gave a cover yet.
+        if let Some(m) = &c.music {
+            match m.fill_covers(NEW_COVERS).await {
+                Ok(0) => {}
+                Ok(found) => tracing::info!(found, "albums got a cover"),
+                Err(e) => tracing::warn!(error = %e, "albums without a cover can not be listed"),
+            }
         }
         // Artist and album ids by name: only while the window is open, never while someone plays.
         if let Some(mb) = &c.mb {
@@ -786,6 +1019,30 @@ pub fn music_search(
             m as Arc<dyn engine_domain::music_requests::MusicAlbumInfo>,
         )
     })
+}
+
+/// Finds the songs of an imported playlist; none while MusicBrainz is switched off.
+pub fn playlist_songs() -> Option<Arc<dyn engine_domain::playlist_import::SongFinder>> {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
+        return None;
+    }
+    let client = engine_meta::MusicBrainzClient::new(crate::net::Transport::new().ok()?);
+    Some(Arc::new(engine_meta::PlaylistSongs::new(client)))
+}
+
+/// Reads the artists of the library into the folders [`music_search`] and [`song_catalog`] look into.
+fn artist_warmer(
+    env: MetaEnv,
+    cache_dir: &std::path::Path,
+) -> Option<engine_meta::ArtistWarmer<crate::net::Transport>> {
+    if variable(MUSICBRAINZ_ENV) == Some(false) {
+        return None;
+    }
+    let t = crate::net::Transport::new().ok()?;
+    let albums = engine_meta::MusicSearch::new(engine_meta::MusicBrainzClient::new(t.clone()))
+        .with_shelf(cache_dir.join("discographies"));
+    let songs = engine_meta::Songs::new(t, cache_dir.join("songs"));
+    Some(engine_meta::ArtistWarmer::new(env, albums, songs))
 }
 
 /// The "Neu erschienen" source (new albums of the library's artists); none while MusicBrainz is

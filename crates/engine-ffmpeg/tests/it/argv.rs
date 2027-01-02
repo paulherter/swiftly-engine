@@ -20,10 +20,13 @@ fn spec(video: VideoMode, audio: AudioMode, hw: Hw, input: &str) -> JobSpec {
         burn_sub: None,
         burn_size: None,
         hw_decode: false,
+        hw_overlay: false,
+        hw_deinterlace: false,
         tone: None,
         low_power: false,
         ass: None,
         deinterlace: false,
+        cpu: Default::default(),
     }
 }
 
@@ -309,7 +312,11 @@ mod hw_decode {
     #[test]
     fn gpu_decode_keeps_frames_on_the_gpu_and_scales_there() {
         for (hw, dec, scale) in [
-            (Hw::Qsv, "-hwaccel qsv", "vpp_qsv=w=-1:h=1080:format=nv12"),
+            (
+                Hw::Qsv,
+                "-hwaccel vaapi",
+                "-vf hwmap,format=qsv,vpp_qsv=w=-1:h=1080:format=nv12",
+            ),
             (
                 Hw::Vaapi,
                 "-hwaccel vaapi",
@@ -334,6 +341,26 @@ mod hw_decode {
                 "{l}"
             );
         }
+    }
+
+    #[test]
+    fn quick_sync_reads_from_the_start_and_vaapi_after_a_jump() {
+        let mut s = spec(heavy(Some(720)), AudioMode::Copy, Hw::Qsv, "/m/a.mkv");
+        s.hw_decode = true;
+        s.start_time = 0.0;
+        s.start_segment = 0;
+        let l = line(&s);
+        assert!(l.contains("-hwaccel qsv") && !l.contains("hwmap"), "{l}");
+        s.start_time = 8.0;
+        s.start_segment = 4;
+        let l = line(&s);
+        assert!(
+            l.contains("-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi")
+                && l.contains("-vf hwmap,format=qsv,vpp_qsv=")
+                && l.contains("-c:v h264_qsv")
+                && !l.contains("-hwaccel qsv"),
+            "{l}"
+        );
     }
 
     #[test]
@@ -472,13 +499,19 @@ mod tc3 {
                 Hw::Qsv,
                 ToneMap::QsvVpp,
                 true,
-                "vpp_qsv=w=-1:h=1080:format=p010,vpp_qsv=format=nv12:tonemap=1:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709",
+                "hwmap,format=qsv,vpp_qsv=w=-1:h=1080:format=p010,vpp_qsv=format=nv12:tonemap=1:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709",
             ),
             (
                 Hw::Vaapi,
                 ToneMap::OpenCl,
                 true,
                 "scale_vaapi=w=-2:h=1080,hwmap=derive_device=opencl,tonemap_opencl=tonemap=hable:desat=0:peak=100:format=nv12:p=bt709:t=bt709:m=bt709,hwmap=derive_device=vaapi:reverse=1:extra_hw_frames=16,format=vaapi",
+            ),
+            (
+                Hw::Vaapi,
+                ToneMap::Placebo,
+                true,
+                "hwmap=derive_device=vulkan,format=vulkan,libplacebo=w=-2:h=1080:format=nv12:tonemapping=bt.2390:peak_detect=0:upscaler=bilinear:downscaler=bilinear:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,hwmap=derive_device=drm,format=drm_prime,hwmap=derive_device=vaapi,format=vaapi",
             ),
             // Software decode, upload, GPU tone mapping.
             (
@@ -668,7 +701,7 @@ mod tc3 {
         fn the_graph_is_well_formed_and_carries_no_user_text(
             hw in prop::sample::select(vec![Hw::None, Hw::Qsv, Hw::Vaapi, Hw::Nvenc]),
             tone in prop::option::of(prop::sample::select(vec![
-                ToneMap::Vaapi, ToneMap::QsvVpp, ToneMap::OpenCl, ToneMap::Cuda, ToneMap::Tonemapx, ToneMap::Zscale])),
+                ToneMap::Vaapi, ToneMap::QsvVpp, ToneMap::OpenCl, ToneMap::Placebo, ToneMap::Cuda, ToneMap::Tonemapx, ToneMap::Zscale])),
             dec in any::<bool>(),
             burn in prop::option::of(0u32..300),
             ass in prop::option::of(0u32..300),
@@ -765,4 +798,166 @@ fn converted_sound_keeps_to_the_sample_rate_limit() {
         let want = format!("aformat=sample_rates={first}");
         assert!(rates.starts_with(&want), "{limit}: {rates}");
     }
+}
+
+/// A graphics chip that draws the subtitle over the film itself reads, shrinks, maps and writes the
+/// picture without one frame coming back to the CPU.
+#[test]
+fn a_burned_in_subtitle_stays_on_the_card_that_can_lay_it_over() {
+    let enc = VideoMode::H264 {
+        max_bitrate: 8_000_000,
+        max_height: Some(1080),
+    };
+    let mut j = spec(enc, AudioMode::Copy, Hw::Qsv, "/m/a.mkv");
+    j.hw_decode = true;
+    j.hw_overlay = true;
+    j.burn_sub = Some(2);
+    j.burn_size = Some((3840, 1600));
+    j.tone = Some(ToneMap::QsvVpp);
+    let l = line(&j);
+    assert!(
+        l.contains(
+            "[0:s:2]scale=2592:1080,format=bgra,hwupload=extra_hw_frames=64[sub];[0:v:0]hwmap,format=qsv,vpp_qsv=w=-1:h=1080"
+        ) && l.contains("[t];[t][sub]overlay_qsv=eof_action=pass:repeatlast=0[v]")
+            && l.contains("-hwaccel vaapi")
+            && l.contains("-map [v]"),
+        "{l}"
+    );
+    assert!(
+        !l.contains("tonemapx") && !l.contains("zscale") && !l.contains(" -vf "),
+        "{l}"
+    );
+
+    // A styled one is drawn on a transparent picture of its own, by the clock of the film.
+    j.burn_sub = None;
+    j.ass = Some(AssBurn { sub_pos: 1 });
+    let l = line(&j);
+    assert!(
+        l.contains("alphasrc=s=2592x1080:r=10:start=18.000,format=bgra,subtitles=filename=src.mkv:si=1:fontsdir=fonts:alpha=1:sub2video=1,setpts=PTS-18.000/TB,format=bgra,hwupload")
+            && l.contains("-hwaccel vaapi")
+            && l.contains("-map [v]"),
+        "{l}"
+    );
+
+    // Not proven, a step down to the CPU, or colours made on the CPU: all of it there, as before.
+    for change in [
+        (|j: &mut JobSpec| j.hw_overlay = false) as fn(&mut JobSpec),
+        |j| j.hw_decode = false,
+        |j| j.tone = Some(ToneMap::Tonemapx),
+        |j| j.burn_size = None,
+    ] {
+        let mut k = j.clone();
+        change(&mut k);
+        let l = line(&k);
+        assert!(
+            !l.contains("overlay_qsv") && !l.contains("-hwaccel "),
+            "{l}"
+        );
+        assert!(l.contains("-map 0:v:0") && l.contains("subtitles="), "{l}");
+    }
+}
+
+#[test]
+fn a_card_that_deinterlaces_keeps_the_picture() {
+    let enc = VideoMode::H264 {
+        max_bitrate: 8_000_000,
+        max_height: Some(720),
+    };
+    for (hw, want) in [
+        (
+            Hw::Qsv,
+            "-vf hwmap,format=qsv,deinterlace_qsv=mode=advanced,vpp_qsv=w=-1:h=720",
+        ),
+        (
+            Hw::Vaapi,
+            "-vf deinterlace_vaapi=auto=1,scale_vaapi=w=-2:h=720",
+        ),
+    ] {
+        let mut j = spec(enc, AudioMode::Copy, hw, "/m/a.ts");
+        j.deinterlace = true;
+        j.hw_decode = true;
+        j.hw_deinterlace = true;
+        let l = line(&j);
+        assert!(
+            l.contains(want) && l.contains("-hwaccel ") && !l.contains("bwdif"),
+            "{l}"
+        );
+        j.hw_deinterlace = false;
+        let l = line(&j);
+        assert!(l.contains("bwdif") && !l.contains("-hwaccel "), "{l}");
+    }
+}
+
+#[test]
+fn a_changed_cpu_encode_changes_nothing_on_a_card() {
+    let enc = VideoMode::H264 {
+        max_bitrate: 8_000_000,
+        max_height: None,
+    };
+    let mut j = spec(enc, AudioMode::Copy, Hw::None, "/m/a.mkv");
+    assert!(line(&j).contains("-preset veryfast -crf 23") && !line(&j).contains("-threads:v"));
+    j.cpu = engine_ffmpeg::chain::CpuEnc {
+        preset: Some("fast"),
+        crf: Some(20),
+        threads: Some(2),
+        fdk_aac: false,
+    };
+    let l = line(&j);
+    assert!(
+        l.contains("-preset fast -crf 20") && l.contains("-threads:v 2"),
+        "{l}"
+    );
+    j.hw = Hw::Qsv;
+    let l = line(&j);
+    assert!(
+        l.contains("-preset veryfast") && !l.contains("-threads:v"),
+        "{l}"
+    );
+}
+
+#[test]
+fn stereo_is_written_by_the_light_encoder_where_there_is_one() {
+    let aac = |channels| AudioMode::Aac {
+        channels,
+        bitrate: 256_000,
+        max_rate: None,
+    };
+    let mut j = spec(
+        VideoMode::Copy { hevc: false },
+        aac(2),
+        Hw::None,
+        "/m/a.mkv",
+    );
+    assert!(line(&j).contains("-c:a aac "));
+    j.cpu.fdk_aac = true;
+    let l = line(&j);
+    assert!(l.contains("-c:a libfdk_aac "), "{l}");
+    j.audio = aac(6);
+    assert!(line(&j).contains("-c:a aac "));
+}
+
+#[test]
+fn sound_leaves_its_run_in_out_at_the_start_of_the_film() {
+    let aac = AudioMode::Aac {
+        channels: 2,
+        bitrate: 256_000,
+        max_rate: None,
+    };
+    let h264 = VideoMode::H264 {
+        max_bitrate: 5_000_000,
+        max_height: None,
+    };
+    let mut j = spec(h264, aac, Hw::None, "/m/a.mkv");
+    j.start_time = 0.0;
+    j.start_segment = 0;
+    let l = line(&j);
+    assert!(l.contains("-bsf:a noise=drop=lt(pts\\,0)"), "{l}");
+    j.start_time = 8.0;
+    j.start_segment = 2;
+    let l = line(&j);
+    assert!(!l.contains("-bsf:a"), "{l}");
+    j.start_time = 0.0;
+    j.audio = AudioMode::Copy;
+    let l = line(&j);
+    assert!(!l.contains("-bsf:a"), "{l}");
 }

@@ -10,12 +10,15 @@
   import { toast } from '#lib/parts/toast';
   import { activityLine } from '#lib/settings/activity-line';
   import Wait from '#lib/settings/Wait.svelte';
+  import More from '#lib/ui/music/More.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
 
   type Data = { entries: ActivityEntry[]; total: number; next: string | null };
   let view = $state<Load<Data>>(loading);
   let names = $state<Record<string, string>>({});
   let busy = $state(false);
+  /** a part did not come: the next try is a press */
+  let stuck = $state(false);
 
   async function load() {
     view = loading;
@@ -28,11 +31,13 @@
   async function more(d: Data) {
     if (!d.next || busy) return;
     busy = true;
+    stuck = false;
     try {
       const r = await admin.activity(d.next);
       const seen = new Set(d.entries.map((e) => e.id));
       view = { kind: 'ready', data: { entries: [...d.entries, ...r.entries.filter((e) => !seen.has(e.id))], total: r.total, next: r.nextCursor ?? null } };
     } catch {
+      stuck = true;
       toast(t('Das hat nicht geklappt'), 'warn');
     }
     busy = false;
@@ -50,6 +55,6 @@
         <Cell n={activitySign(e)} title={line.title} sub={[line.sub, when(e.at)].filter(Boolean).join(' · ')} />
       {:else}<Cell tone="nix" title={t('Noch nichts passiert')} />{/each}
     </Cells>
-    {#if d.next}<Cells><Cell n="hist" title={t('Mehr laden')} disabled={busy} onclick={() => void more(d)} /></Cells>{/if}
+    {#if d.next}{#if stuck}<Cells><Cell n="hist" title={t('Mehr laden')} disabled={busy} onclick={() => void more(d)} /></Cells>{:else}<More more={() => void more(d)} at={d.entries.length} />{/if}{/if}
   {/snippet}
 </Wait>

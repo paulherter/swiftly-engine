@@ -129,6 +129,7 @@ pub(crate) fn read(users: &Connection, library: &Path) -> Result<SrcDb> {
     let lib = open_library(library)?;
     let mut db = SrcDb::default();
     read_users(users, &mut db)?;
+    crate::signins::read(users, &mut db)?;
     let (embedded, keys) = read_items(&lib, &mut db)?;
     crate::scale::settle(&mut db);
     crate::scale::drop_false_zeros(&mut db);

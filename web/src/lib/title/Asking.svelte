@@ -14,7 +14,7 @@
   import type { Known } from './outside';
   import Sign from '../parts/Sign.svelte';
   import { toast } from '../parts/toast';
-  import { aheadOf, askError, askNow, canWithdraw, foundNothing, isAhead, isOpen, keepNote, keptText, mayAsk, outWord, removeNote, requestWords, saysItself, seasonPicks, seasonStanding, seasonState, stateLabel, wholeOnly, withdrawNote } from '../requests';
+  import { aheadOf, askError, askNow, canWithdraw, foundNothing, isAhead, isOpen, keepNote, keptText, leftWord, mayAsk, outWord, removeNote, requestWords, saysItself, searchedWord, seasonPicks, seasonStanding, seasonState, stateLabel, wholeOnly, withdrawNote } from '../requests';
   import { features } from '../state/features.svelte';
   import { session } from '../state/session.svelte';
   import AskedBy from './AskedBy.svelte';
@@ -41,6 +41,7 @@
   let sheet = $state<'' | 'ask' | 'edit' | 'with' | 'decline' | 'delete'>('');
   let busy = $state(false);
   let gone = false;
+  let place: HTMLElement | undefined = $state();
   onDestroy(() => (gone = true));
 
   const c = $derived(d.card);
@@ -60,13 +61,19 @@
   const unknown = $derived(head && tv && !pick && !seasonPicks(d).length);
   /** Why there is no button, in words. */
   const no = $derived(
-    bare === 'off' || !mayAsk(rights, c.kind) ? (tv ? t('Du darfst keine Serien anfragen. Ein Verwalter kann es dir erlauben.') : t('Du darfst keine Filme anfragen. Ein Verwalter kann es dir erlauben.'))
+    bare === 'off' || !mayAsk(rights, c.kind) ? (tv ? t('Du darfst keine Serien anfragen. Ein Administrator kann es dir erlauben.') : t('Du darfst keine Filme anfragen. Ein Administrator kann es dir erlauben.'))
     : d.waitsForService ? t('{name} ist nicht verbunden. Ohne geht Anfragen nicht.', { name: tv ? 'Sonarr' : 'Radarr' })
     : ''
   );
   const dead = $derived(stage === 'declined' || stage === 'failed');
   const kept = $derived(d.onWatchlist ?? c.onWatchlist ?? false);
-  const extra = $derived(!!r && !!stage && (manage || (mine && r.state === 'pending' && !(tv && wholeOnly(d)))));
+  /** Something of it can still come: an administrator may say that is all. */
+  const partly: RequestStateName[] = ['approved', 'processing', 'partially_available', 'failed'];
+  const extra = $derived(!!r && ((!!stage && (manage || (mine && r.state === 'pending' && !(tv && wholeOnly(d))))) || (isAdmin && (!!r.completed || (tv && partly.includes(r.state))))));
+  /** What is left of the person's limit; read again after they asked. */
+  let after = $state.raw<RequestRights | null>(null);
+  const left = $derived(leftWord(after ?? rights, c.kind));
+  const searched = $derived(r && stage ? searchedWord(r) : '');
   /** One's own request goes with one press; for who manages requests it stands in the menu. */
   const back = $derived(!!r && !!stage && mine && canWithdraw(r) && !manage);
   /** Kept for later, as long as nobody asked for it. */
@@ -87,9 +94,12 @@
   async function took(request: RequestRow | null, word: string, was = r) {
     const { kind, tmdbId } = c;
     put({ request }, was);
+    if (left) void v1.rights().then((x) => (after = x), () => {});
     // A line said while the sheet is still open would leave with it.
     await tick();
     toast(word);
+    // The button that was pressed is gone: who works with the keyboard goes on at the line in its place, not at the top of the page.
+    if (!gone && document.activeElement === document.body) place?.focus({ preventScroll: true });
     const now = await v1.discoverDetail(kind, tmdbId).catch(() => null);
     if (now && !gone) put({ d: now }, was);
   }
@@ -152,6 +162,8 @@
     const back = !wipe && !!x && mine && canWithdraw(x) && !filesToo(x);
     const rows: (MenuRow | false | null | undefined)[] = [
       x?.state === 'pending' && { n: 'pencil', label: t('Bearbeiten'), pick: () => (sheet = 'edit') },
+      x && isAdmin && tv && partly.includes(x.state) && { n: 'check', label: t('Als vollständig markieren'), pick: () => void doing(() => v1.completeRequest(x.id), t('Als vollständig markiert'), x) },
+      x && isAdmin && x.completed && { n: 'ccw', label: t('Doch nicht vollständig'), pick: () => void doing(() => v1.notCompleteRequest(x.id), t('Nicht mehr als vollständig markiert'), x) },
       x && manage && back && { n: x.state === 'declined' ? 'trash' : 'ccw', label: backWord(x), pick: () => void withdraw(x) },
       x && manage && !back && { n: 'requests', label: t('Anfrage löschen'), warn: !wipe, pick: () => void remove(x) },
       ...beside,
@@ -162,7 +174,7 @@
 </script>
 
 {#snippet says(word: string, part?: number | null)}
-  <div class="s-side-btn s-wait s-c">{word}{#if part}<i class="s-done"><i style="transform: scaleX({Math.min(100, part) / 100})"></i></i>{/if}</div>
+  <div class="s-side-btn s-wait s-c" tabindex="-1" bind:this={place}>{word}{#if part}<i class="s-done"><i style="transform: scaleX({Math.min(100, part) / 100})"></i></i>{/if}</div>
 {/snippet}
 {#snippet column(n: 'sliders' | 'close' | 'ccw' | 'trash' | 'bookmarkO' | 'bookmarkF', word: string, run: () => void, on?: boolean)}
   <button type="button" class="s-col-btn s-press" aria-pressed={on} disabled={busy} onclick={run}><Sign {n} /><span>{word}</span></button>
@@ -193,6 +205,7 @@
     <p class="no" role="status">{t('Von dieser Serie sind noch keine Staffeln bekannt.')}</p>
   {:else}
     <Btn full n="plus" {busy} onclick={wish}>{dead ? t('Nochmal anfragen') : askNow()}</Btn>
+    {#if left}<p class="by">{left}</p>{/if}
   {/if}
 {:else if dead}
   <!-- What was declined is here all the same: there is nothing to ask for, only to read. -->
@@ -211,6 +224,7 @@
   </div>
 {/if}
 {#if !head && ahead}<p class="by">{outWord(ahead)}</p>{/if}
+{#if searched}<p class="by">{searched.charAt(0).toUpperCase() + searched.slice(1)}</p>{/if}
 {#if !head && r && stage && requestWords(r, session.user).length}<p class="by"><AskedBy request={r} /></p>{/if}
 
 {#if sheet === 'ask'}<RequestSheet card={c} detail={d} first={season === undefined ? [] : [season]} done={(x) => void took(x, t('Angefragt'))} late={() => void reload()} close={() => (sheet = '')} />{/if}

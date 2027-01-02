@@ -192,6 +192,66 @@ impl Core {
         Ok(Walk::new(eps, data))
     }
 
+    /// [`Core::walk`] for many series at once. The rows have no files.
+    pub(crate) fn walks(&self, s: &Session, series: &[Id]) -> Result<HashMap<Id, Walk>> {
+        let mut out = HashMap::with_capacity(series.len());
+        for some in series.chunks(100) {
+            let mut q = ItemQuery {
+                recursive: true,
+                kinds: vec![ItemKind::Episode],
+                no_files: true,
+                ..ItemQuery::default()
+            };
+            q.filter.below = vec![some.to_vec()];
+            let eps = self.all_visible_rows(s, q)?;
+            let keys: Vec<String> = eps.iter().map(|e| e.content_key.clone()).collect();
+            let data: HashMap<String, UserItemData> =
+                (self.r().data.get_many(s.user.id, &keys)?.into_iter())
+                    .map(|d| (d.content_key.clone(), d))
+                    .collect();
+            // Of every season the series it stands in; the bound ends a broken chain.
+            let mut top: HashMap<Id, Id> = some.iter().map(|id| (*id, *id)).collect();
+            let mut up: HashMap<Id, Id> = HashMap::new();
+            let mut next: Vec<Id> = eps.iter().filter_map(|e| e.parent_id).collect();
+            for _ in 0..4 {
+                next.retain(|id| !top.contains_key(id) && !up.contains_key(id));
+                next.sort_unstable();
+                next.dedup();
+                if next.is_empty() {
+                    break;
+                }
+                let found = self.r().items.by_ids(&next)?;
+                next = found.values().filter_map(|r| r.parent_id).collect();
+                up.extend(found.values().filter_map(|r| Some((r.id, r.parent_id?))));
+            }
+            for id in up.keys() {
+                let mut at = *id;
+                for _ in 0..5 {
+                    if let Some(show) = top.get(&at).copied() {
+                        top.insert(*id, show);
+                        break;
+                    }
+                    let Some(above) = up.get(&at) else { break };
+                    at = *above;
+                }
+            }
+            let mut of: HashMap<Id, Vec<ItemRow>> = HashMap::new();
+            for e in eps {
+                if let Some(show) = e.parent_id.and_then(|p| top.get(&p)) {
+                    of.entry(*show).or_default().push(e);
+                }
+            }
+            for (show, eps) in of {
+                // The same episode may stand in two copies of a series: both need what was seen of it.
+                let own = (eps.iter())
+                    .filter_map(|e| data.get(&e.content_key).cloned())
+                    .collect();
+                out.insert(show, Walk::new(eps, own));
+            }
+        }
+        Ok(out)
+    }
+
     /// Where a series goes on for this person. `None` when it has no episode, `NotFound` when it is
     /// no visible series.
     pub fn series_next(&self, s: &Session, series: Id) -> Result<Option<SeriesNext>> {
@@ -259,4 +319,4 @@ impl Core {
 
 #[cfg(test)]
 #[path = "next_tests.rs"]
-mod tests;
+pub(crate) mod tests;

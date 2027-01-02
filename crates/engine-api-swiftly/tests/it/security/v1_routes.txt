@@ -3,6 +3,7 @@
 # USER every signed-in person, USER_X like USER but answers 500 in the test world (needs a server-wired service).
 ANON /health
 ANON /system
+ANON /outside/probe/{nonce}
 ADMIN /system/health
 ANON /setup
 ANON /auth/login
@@ -19,6 +20,7 @@ USER /items/{id}/people
 USER /items/{id}/similar
 USER /items/{id}/next
 USER /items/{id}/extras
+USER /items/{id}/download
 USER_X /items/{id}/delete-offer
 USER_X /items/{id}/delete-preview
 USER_X /items/{id}/delete
@@ -36,6 +38,7 @@ USER_X /requests/{id}/decline
 USER_X /requests/{id}/retry
 USER_X /requests/{id}/mark-available
 USER_X /requests/{id}/mark-unavailable
+ADMIN /requests/{id}/complete
 USER_X /discover/search
 USER_X /discover/trending
 USER_X /discover/popular
@@ -56,6 +59,7 @@ ADMIN /admin/request-quota
 ADMIN /admin/request-auto-approve
 ADMIN /admin/request-stuck
 ADMIN /admin/request-overrides
+ADMIN /admin/request-overrides/keywords
 ADMIN /admin/request-blocklist
 ADMIN /admin/request-blocklist/{id}
 ADMIN /admin/api-keys
@@ -63,6 +67,9 @@ ADMIN /admin/api-keys/{id}
 ADMIN /admin/activity
 ADMIN /admin/overview
 ADMIN /admin/server
+ADMIN /admin/outside
+ADMIN /admin/outside/check
+ADMIN /admin/outside/proxy
 ADMIN /admin/server-id
 ADMIN /admin/support-bundle
 ADMIN /admin/libraries
@@ -122,6 +129,7 @@ ADMIN /admin/play-history
 ADMIN /admin/resume-from
 ADMIN /admin/advanced
 ADMIN /admin/music-loudness
+ADMIN /admin/music-sound
 ADMIN /admin/requests
 USER_X /requests/watchlist
 USER_X /requests/watchlist/{kind}/{id}
@@ -152,6 +160,7 @@ USER /music-requests/search
 USER /music-requests/songs
 USER /music-requests/songs/{mbid}
 USER /music-requests/suggestions
+ADMIN /admin/music-charts
 ADMIN /admin/music-lidarr
 ADMIN /admin/music-lidarr/test
 ADMIN /admin/music-lidarr/run
@@ -204,9 +213,13 @@ USER /music/mixes/{id}
 USER /music/discover/new-releases
 USER /music/cover/{kind}/{mbid}
 USER /music/artist-picture/{mbid}
+USER /me/plays
+USER /me/watch-sync
+USER /me/watch-sync/simkl/start
 USER /me/scrobbling
 USER /me/scrobbling/lastfm/start
 ANON /me/scrobbling/lastfm/callback
+ADMIN /admin/watch-sync
 ADMIN /admin/scrobbling
 ADMIN /admin/hooks
 ADMIN /admin/hooks/rotate
@@ -221,6 +234,13 @@ ADMIN /admin/plugins/check
 ADMIN /admin/plugins/sources
 ADMIN /admin/plugins/sources/{id}
 ADMIN /admin/plugins/{id}
+USER_X /requests/deletions
+USER_X /requests/deletions/item/{id}
+USER_X /requests/deletions/{id}/withdraw
+USER_X /requests/deletions/{id}/files
+USER_X /requests/deletions/{id}/approve
+USER_X /requests/deletions/{id}/decline
+USER_X /requests/deletions/{id}/done
 USER_X /requests/issues
 USER_X /requests/issues/count
 USER_X /requests/issues/comments/{id}
@@ -248,6 +268,7 @@ ADMIN /admin/notice-relay
 ADMIN /admin/optimized
 ADMIN /admin/optimized/run-now
 ADMIN /admin/optimized/{id}
+SIGNED /play/{id}/levels/{*rest}
 SIGNED /play/{id}/optimized/{*rest}
 SIGNED /play/{id}/original/{*rest}
 SIGNED /play/{id}/transcode/{*rest}
@@ -278,11 +299,21 @@ ADMIN /admin/subtitles
 ADMIN /admin/subtitles/test
 USER /items/{id}/subtitles/search
 USER /items/{id}/subtitles
+USER /items/{id}/subtitles/file
 USER /playlists
 USER /playlists/{id}
 USER /playlists/{id}/items
 USER /playlists/{id}/items/remove
 USER /playlists/{id}/items/{entry}/move
+USER_X /playlists/import/preview
+USER_X /playlists/import
+USER_X /playlists/{id}/missing
+USER_X /playlists/{id}/missing/remove
+USER_X /playlists/{id}/missing/request
+USER_X /music/request-groups
+USER_X /music/request-groups/{id}
+USER_X /music/request-groups/{id}/approve
+USER_X /music/request-groups/{id}/decline
 ADMIN /admin/collections
 ADMIN /admin/collections/{id}
 ADMIN /admin/collections/{id}/items

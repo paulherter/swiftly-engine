@@ -8,9 +8,11 @@
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import Form from '#lib/settings/Form.svelte';
+  import Inbound from '#lib/settings/Inbound.svelte';
   import { href } from '#lib/settings/pages';
   import Wait from '#lib/settings/Wait.svelte';
   import { eventsLine, FIRST_EVENTS } from '#lib/settings/webhook-rules';
+  import { features } from '#lib/state/features.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
 
   let view = $state<Load<NotifyTarget[]>>(loading);
@@ -37,12 +39,13 @@
 
 <Wait {view} again={() => void load()}>
   {#snippet children(list)}
-    <Cells>
+    <Cells title={t('Swiftly meldet')}>
       {#each list as x (x.id)}
         <Cell n="link" title={x.name} sub={x.lastOk === false ? t('Zuletzt nicht angekommen') : eventsLine(x)} badSub={x.lastOk === false} value={x.enabled ? '' : t('Aus')} end="go" href={href(`connections/webhooks/${x.id}`)} />
       {:else}<Cell tone="nix" title={t('Noch keine Webhooks')} />{/each}
       <Cell n="plus" tone="add" title={t('Webhook hinzufügen')} onclick={() => (adding = true)} />
     </Cells>
+    {#if features.on('hooks')}<Inbound />{/if}
   {/snippet}
 </Wait>
 {#if adding}<Form title={t('Webhook hinzufügen')} ok={t('Hinzufügen')} fields={[{ key: 'name', label: t('Name'), max: 80 }, { key: 'url', label: t('Adresse'), placeholder: 'https://example.com/hook' }]} save={add} close={() => (adding = false)} />{/if}

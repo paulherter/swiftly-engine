@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PlaylistWish from '#lib/ui/music/PlaylistWish.svelte';
   import MusicWish from '#lib/ui/music/MusicWish.svelte';
   import { t } from '#lib/i18n';
   import '#lib/ui/music/music.css';
@@ -14,7 +15,7 @@
 <div class="content pad-top barrow" style="gap: 0; padding-bottom: 0">
   <h1 class="libtitle">{t('Anfragen')}</h1>
 </div>
-<div class="under">{#if musicFlag.wish}<MusicWish flush />{/if}</div>
+<div class="under">{#if musicFlag.wish}<PlaylistWish /><MusicWish flush />{/if}</div>
 
 <style>
   .under {

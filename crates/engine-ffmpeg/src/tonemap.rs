@@ -16,6 +16,9 @@ pub enum ToneMap {
     QsvVpp,
     /// `tonemap_opencl` between `hwmap` hops; needs an OpenCL runtime.
     OpenCl,
+    /// `libplacebo` between two maps to Vulkan: the way for AMD, whose video unit maps no colours. It scales in the same
+    /// step and knows Dolby Vision.
+    Placebo,
     /// `tonemap_cuda` (jellyfin-ffmpeg).
     Cuda,
     /// jellyfin-ffmpeg's multi-threaded CPU filter.
@@ -31,6 +34,7 @@ impl ToneMap {
             "tonemap_vaapi" => Some(ToneMap::Vaapi),
             "vpp_qsv" => Some(ToneMap::QsvVpp),
             "tonemap_opencl" => Some(ToneMap::OpenCl),
+            "libplacebo" => Some(ToneMap::Placebo),
             "tonemap_cuda" => Some(ToneMap::Cuda),
             _ => None,
         }
@@ -40,10 +44,19 @@ impl ToneMap {
         !matches!(self, ToneMap::Tonemapx | ToneMap::Zscale)
     }
 
+    /// Does it turn Dolby Vision profile 5 into its real colours? The fixed-function ones of the chips do not know that
+    /// format and paint it purple and green. `Zscale` neither.
+    pub fn reads_dovi(self) -> bool {
+        matches!(
+            self,
+            ToneMap::OpenCl | ToneMap::Placebo | ToneMap::Cuda | ToneMap::Tonemapx
+        )
+    }
+
     /// May this filter run next to that encoder?
     pub fn fits(self, hw: Hw) -> bool {
         match self {
-            ToneMap::Vaapi => hw == Hw::Vaapi,
+            ToneMap::Vaapi | ToneMap::Placebo => hw == Hw::Vaapi,
             ToneMap::QsvVpp => hw == Hw::Qsv,
             ToneMap::OpenCl => matches!(hw, Hw::Vaapi | Hw::Qsv),
             ToneMap::Cuda => hw == Hw::Nvenc,
@@ -56,6 +69,7 @@ impl ToneMap {
             ToneMap::Vaapi => "tonemap_vaapi",
             ToneMap::QsvVpp => "vpp_qsv",
             ToneMap::OpenCl => "tonemap_opencl",
+            ToneMap::Placebo => "libplacebo",
             ToneMap::Cuda => "tonemap_cuda",
             ToneMap::Tonemapx => "tonemapx",
             ToneMap::Zscale => "zscale",
@@ -71,6 +85,12 @@ pub struct CpuFilters {
     pub tonemap: bool,
     /// libass: `subtitles=` (styled ASS burn-in).
     pub subtitles: bool,
+    /// A transparent picture to draw a styled subtitle on, for a card that lays it over itself.
+    pub alphasrc: bool,
+    /// This `tonemapx` reads the Dolby Vision data of a picture: profile 5 comes out in its real colours.
+    pub dovi: bool,
+    /// The encoder `libfdk_aac`: stereo for less than half the work of ffmpeg's own.
+    pub fdk_aac: bool,
 }
 
 impl CpuFilters {
@@ -81,6 +101,9 @@ impl CpuFilters {
             zscale: has("zscale"),
             tonemap: has("tonemap"),
             subtitles: has("subtitles"),
+            alphasrc: has("alphasrc"),
+            dovi: false,
+            fdk_aac: false,
         }
     }
 
@@ -98,14 +121,18 @@ impl CpuFilters {
 
 /// Runs `ffmpeg -filters` once; an ffmpeg that does not start has no filters.
 pub fn detect_cpu_filters(ffmpeg: &Path) -> CpuFilters {
-    let mut c = std::process::Command::new(ffmpeg);
-    crate::proc::clean_env(&mut c);
-    c.args(["-hide_banner", "-filters"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    c.output()
-        .map(|o| CpuFilters::from_filter_list(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default()
+    // Bounded: whoever asks is about to play something.
+    let ask = |args: &[&str]| {
+        let mut c = std::process::Command::new(ffmpeg);
+        c.arg("-hide_banner").args(args);
+        crate::report::run(&mut c, std::time::Duration::from_secs(10))
+            .map(|r| r.out)
+            .unwrap_or_default()
+    };
+    let mut f = CpuFilters::from_filter_list(&ask(&["-filters"]));
+    f.dovi = f.tonemapx && ask(&["-h", "filter=tonemapx"]).contains("apply_dovi");
+    f.fdk_aac = ask(&["-h", "encoder=libfdk_aac"]).contains("Encoder libfdk_aac");
+    f
 }
 
 const SDR: &str = "p=bt709:t=bt709:m=bt709";
@@ -126,6 +153,14 @@ pub fn cpu_chain(t: ToneMap, ten: bool) -> String {
     }
 }
 
+/// VAAPI frames in and out, one Vulkan step between them. The picture never leaves the card: both sides see the same
+/// memory. `peak_detect` is off, it reads every picture twice.
+pub(crate) fn placebo_chain(size: &str, out: &str) -> String {
+    format!(
+        "hwmap=derive_device=vulkan,format=vulkan,libplacebo={size}format={out}:tonemapping=bt.2390:peak_detect=0:upscaler=bilinear:downscaler=bilinear:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,hwmap=derive_device=drm,format=drm_prime,hwmap=derive_device=vaapi,format=vaapi"
+    )
+}
+
 /// GPU frames in (10-bit surfaces), SDR GPU frames out; scales on the GPU first when `height`
 /// is set. `None` for a method that is not a GPU one.
 pub fn gpu_chain(hw: Hw, t: ToneMap, height: Option<u32>, ten: bool) -> Option<String> {
@@ -144,6 +179,10 @@ pub fn gpu_chain(hw: Hw, t: ToneMap, height: Option<u32>, ten: bool) -> Option<S
             // The filter tags the frames bt709 itself; the encoder-side `-color_*` flags cost
             // about a third of the speed on an Intel N100 (3.1x vs 2.1x, 4K HDR10 to 1080p).
             format!("{sc}vpp_qsv=format={out}:tonemap=1:{QSV_SDR}")
+        }
+        (Hw::Vaapi, ToneMap::Placebo) => {
+            let sc = height.map_or(String::new(), |h| format!("w=-2:h={h}:"));
+            placebo_chain(&sc, out)
         }
         (Hw::Vaapi, ToneMap::OpenCl) => {
             let sc = height.map_or(String::new(), |h| format!("scale_vaapi=w=-2:h={h},"));

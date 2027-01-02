@@ -11,7 +11,7 @@ use axum::http::{Method, StatusCode};
 use engine_db::Store;
 use engine_domain::music_requests::{
     CatalogAnswer, ChartRange, KnownBy, MusicArtistHit, MusicAvailabilityRepo, OutPerson, OutSong,
-    SongCatalog, SongRelease,
+    SongCatalog, SongRelease, SongsSoFar,
 };
 use engine_domain::{EngineError, Id, LibraryKind, LibraryRepo, NewLibrary};
 use engine_requests::{MusicRequests, MusicRequestsConfig};
@@ -60,6 +60,7 @@ fn songs() -> Vec<OutSong> {
             duration_ms: Some(200_000),
             on: None,
             also: vec![],
+            album: None,
             cover: Some(ALBUM.into()),
         },
         OutSong {
@@ -75,6 +76,7 @@ fn songs() -> Vec<OutSong> {
                 grade: 0,
             }),
             also: vec![SINGLE.into(), ALBUM.into()],
+            album: None,
             cover: None,
         },
     ]
@@ -145,6 +147,9 @@ impl SongCatalog for Outside {
 /// The library knows no recording id; what is here is found by artist and name.
 struct Have;
 impl MusicAvailabilityRepo for Have {
+    fn songs_missed(&self) -> engine_domain::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
+    }
     fn album_in_library(&self, _: &str) -> engine_domain::Result<bool> {
         Ok(false)
     }
@@ -156,6 +161,9 @@ impl MusicAvailabilityRepo for Have {
 /// As [`Have`], and "First" is there as a whole, whoever asks.
 struct Whole(Id);
 impl MusicAvailabilityRepo for Whole {
+    fn songs_missed(&self) -> engine_domain::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
+    }
     fn album_in_library(&self, a: &str) -> engine_domain::Result<bool> {
         Ok(a == FIRST)
     }
@@ -230,6 +238,7 @@ fn song(title: &str, by: OutPerson, seconds: u64, on: Option<(&str, &str)>) -> O
             grade: 0,
         }),
         also: vec![],
+        album: None,
         cover: None,
     }
 }
@@ -400,6 +409,19 @@ async fn a_source_that_is_away_or_busy_leaves_an_empty_row() {
     }
 }
 
+/// The server waits after a failed call: the person who opens a song did nothing too often.
+#[tokio::test]
+async fn a_song_whose_source_is_paused_blames_the_source() {
+    for sky in [Sky::Away, Sky::Busy] {
+        let w = rig(Some(sky), false);
+        let alice = w.login("alice").await;
+        let at = get(&format!("/music-requests/songs/{HIT}")).token(&alice);
+        let r = w.send(at).await;
+        assert_eq!(r.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(r.json()["code"], "external_failed");
+    }
+}
+
 #[tokio::test]
 async fn who_may_not_request_sees_nothing_from_outside() {
     let w = rig(Some(Sky::Clear), false);
@@ -444,16 +466,22 @@ async fn who_does_not_see_the_library_learns_nothing_about_it() {
     }
 }
 
+/// An id is the artist: an entry of the library without one is not taken for it by its name alone,
+/// it may be another of that name (LISA, LiSA). Who comes without an id is found by the name.
 #[tokio::test]
-async fn an_artist_whose_files_carry_no_id_still_plays_and_is_never_suggested() {
-    let beta = || person(Some(STAR), "Beta Choir");
-    let (w, m) = with_chart(vec![song("Old Windows", beta(), 10, None)]);
+async fn an_artist_without_an_id_is_matched_by_name_only_to_one_without_an_id() {
+    let (w, m) = with_chart(vec![
+        song("Old Windows", person(Some(STAR), "Beta Choir"), 10, None),
+        song("Old Windows", person(None, "Beta Choir"), 10, None),
+    ]);
     let alice = w.login("alice").await;
     let j = read(&w, &alice, "/music-requests/charts").await;
-    assert_eq!(j["items"][0]["track"]["id"], m.wma.to_string());
-    assert!(j["items"][0].get("ask").is_none());
+    let (with, without) = (&j["items"][0], &j["items"][1]);
+    assert!(with["track"].is_null(), "{with}");
+    assert!(with["artists"][0]["libraryArtistId"].is_null(), "{with}");
+    assert_eq!(without["track"]["id"], m.wma.to_string());
     assert_eq!(
-        j["items"][0]["artists"][0]["libraryArtistId"],
+        without["artists"][0]["libraryArtistId"],
         m.artist_b.to_string()
     );
 }
@@ -509,4 +537,125 @@ async fn a_song_says_that_it_comes_with_an_album_somebody_asked_for() {
     assert_eq!(j["coming"]["title"], "Long One");
     assert!(j["coming"]["state"].is_string());
     assert_eq!(j["ask"]["mbid"], SINGLE, "it can still be asked for");
+}
+
+/// Nobody outside tells which songs are heard most: `Err(None)` for good, `Err(Some)` in a moment, `Ok` never.
+struct Mute(Result<(), Option<u64>>);
+impl SongCatalog for Mute {
+    fn charts(&self, _: ChartRange) -> CatalogAnswer<'_, Vec<OutSong>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn popular(&self, _: &str) -> CatalogAnswer<'_, Vec<OutSong>> {
+        let Err(how) = self.0 else {
+            return Box::pin(std::future::pending());
+        };
+        Box::pin(async move {
+            Err(match how {
+                Some(s) => EngineError::Busy {
+                    retry_after: std::time::Duration::from_secs(s),
+                },
+                None => EngineError::External {
+                    provider: "listenbrainz".into(),
+                },
+            })
+        })
+    }
+    fn find(&self, _: &str) -> CatalogAnswer<'_, Vec<OutSong>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn find_so_far(&self, _: &str) -> CatalogAnswer<'_, SongsSoFar> {
+        let busy = EngineError::Busy {
+            retry_after: std::time::Duration::from_secs(7),
+        };
+        let first = SongsSoFar {
+            songs: songs(),
+            whole: false,
+        };
+        let r = self.0.map(|()| first).map_err(|_| busy);
+        Box::pin(async { r })
+    }
+    fn song(&self, _: &str) -> CatalogAnswer<'_, Option<OutSong>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn similar(&self, _: &str) -> CatalogAnswer<'_, Vec<MusicArtistHit>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn person(&self, _: &str, _: KnownBy) -> CatalogAnswer<'_, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn the_first_songs_of_a_search_say_that_more_follow_and_a_busy_source_when_to_ask_again() {
+    let look = |mute: Mute| async move {
+        let mut w = rig(None, false);
+        let source: Arc<dyn SongCatalog> = Arc::new(mute);
+        w.app = w.app.clone().layer(Extension(source));
+        let alice = w.login("alice").await;
+        read(&w, &alice, "/music-requests/songs?q=hit&parts=true").await
+    };
+    let j = look(Mute(Ok(()))).await;
+    assert!(!j["items"].as_array().unwrap().is_empty(), "{j}");
+    assert_eq!(
+        (&j["partial"], &j["retryAfterSecs"]),
+        (&json!(true), &json!(2))
+    );
+    let j = look(Mute(Err(None))).await;
+    assert_eq!((&j["items"], &j["retryAfterSecs"]), (&json!([]), &json!(7)));
+}
+
+#[tokio::test]
+async fn the_songs_of_the_library_stand_in_when_nobody_outside_tells() {
+    let songs = |mute: Mute, query: &'static str| async move {
+        let mut w = rig(None, false);
+        let source: Arc<dyn SongCatalog> = Arc::new(mute);
+        w.app = w.app.clone().layer(Extension(source));
+        let alice = w.login("alice").await;
+        let from = std::time::Instant::now();
+        let path = format!("/music-requests/artists/{ALPHA}/songs{query}");
+        (read(&w, &alice, &path).await, from.elapsed())
+    };
+    let plays = |j: &Value| {
+        let all = j["items"].as_array().unwrap();
+        assert!(all.iter().all(|i| i["track"]["id"].is_string()), "{j}");
+        all.len()
+    };
+    // Refused or away: calm, no error.
+    let (j, _) = songs(Mute(Err(None)), "").await;
+    assert!(plays(&j) > 0 && j.get("away").is_none(), "{j}");
+    // On its way: an app that does not know of parts asks again as before.
+    let (j, _) = songs(Mute(Err(Some(7))), "").await;
+    assert_eq!((plays(&j), &j["retryAfterSecs"]), (0, &json!(7)));
+    let (j, _) = songs(Mute(Err(Some(7))), "?parts=true").await;
+    assert!(plays(&j) > 0);
+    assert_eq!(
+        (&j["partial"], &j["retryAfterSecs"]),
+        (&json!(true), &json!(7))
+    );
+    // A source that never answers holds nobody up.
+    let (j, took) = songs(Mute(Ok(())), "?parts=true").await;
+    assert!(plays(&j) > 0 && j["partial"] == true, "{j}");
+    assert!(took < std::time::Duration::from_millis(1000), "{took:?}");
+}
+
+#[tokio::test]
+async fn the_cover_is_the_one_of_the_album_and_a_sampler_only_stands_in() {
+    let by = || OutPerson {
+        mbid: Some(STAR.into()),
+        name: "Star".into(),
+    };
+    let mut known = song("Hit", by(), 180, Some((SINGLE, "Hit")));
+    known.cover = Some(HIT.into());
+    let mut album = known.clone();
+    album.album = Some(FIRST.into());
+    let (w, _) = with_chart(vec![known, album]);
+    let alice = w.login("alice").await;
+    let j = read(&w, &alice, "/music-requests/charts").await;
+    let group = |g: &str| json!(format!("/swiftly/v1/music/cover/release-group/{g}"));
+    assert_eq!(j["items"][0]["coverUrl"], group(SINGLE));
+    assert_eq!(j["items"][1]["coverUrl"], group(FIRST));
+    assert_eq!(
+        j["items"][1]["coverFallbackUrl"],
+        format!("/swiftly/v1/music/cover/release/{HIT}")
+    );
 }

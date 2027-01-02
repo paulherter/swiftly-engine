@@ -849,6 +849,7 @@ fn with_settings(
         discover: None,
     })
     .with_cleanup(s())
+    .with_delete_asks(s())
 }
 
 fn input(kind: ArrKind, is_4k: bool, key: &str) -> ArrInput {

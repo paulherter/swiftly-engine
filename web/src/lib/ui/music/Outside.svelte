@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { v1 } from '../../api/client';
   import type { NearArtist, NewReleases, OutRow } from '../../api/music';
   import { t } from '../../i18n';
@@ -25,16 +25,16 @@
       const wait = r.data.retryAfterSecs;
       if (wait !== undefined && tries++ < 3) retry = setTimeout(askNews, Math.min(Math.max(wait, 5), 120) * 1000);
     });
-  onMount(() => {
-    if (features.music) askNews();
-  });
   onDestroy(() => clearTimeout(retry));
   const may = $derived(!!musicFlag.rights?.request);
+  $effect(() => {
+    if (may && features.music) untrack(askNews);
+  });
   $effect(() => (may ? askRow<NearArtist>('near:me', () => v1.outSuggestions(), (r) => (near = r)) : undefined));
 </script>
 
 {#if may}<Charts />{/if}
-{#if news?.available && news.items.length}
+{#if may && news?.available && news.items.length}
   <Rail title={news.title || t('Neu erschienen')} shape="cover">{#each news.items as r (r.mbid)}<ReleaseTile release={r} />{/each}</Rail>
 {/if}
 {#if may && near?.items.length}

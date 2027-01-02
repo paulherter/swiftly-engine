@@ -5,7 +5,7 @@ const who = vi.hoisted(() => ({ user: { isAdmin: true } as { isAdmin: boolean } 
 vi.mock('../state/session.svelte', () => ({ session: who }));
 vi.mock('../state/music.svelte', () => ({ musicFlag: { available: false, pages: false } }));
 vi.mock('../state/features.svelte', () => ({ features: { ready: true, on: () => false } }));
-const { allPages, findRows, movedTo, OLD_PAGES, pageOf, visiblePages } = await import('./pages');
+const { allPages, findRows, movedTo, nowAt, OLD_PAGES, pageOf, visiblePages } = await import('./pages');
 
 const ROUTES = 'src/routes/settings';
 const folders = (at = ''): string[] =>
@@ -21,8 +21,17 @@ describe('the pages of the settings', () => {
     expect(movedTo('people/abc')).toBe('/settings/people/abc');
     expect(movedTo('something/else')).toBe('/settings/overview');
   });
+  it('leads from every page that went to the one it is now', () => {
+    const went = { music: 'requests/music', subtitles: 'playback', 'subtitles/look': 'playback/subtitles', 'libraries/subtitles': 'connections/subtitles', 'requests/tmdb': 'connections/tmdb', 'connections/move': 'system/move', 'connections/move/plex': 'system/move/plex', 'people/abc/limits': 'people/abc', 'connections/inbound': 'connections/webhooks', 'requests/auto': 'requests/limits' };
+    for (const [was, now] of Object.entries(went)) {
+      expect(nowAt(was), was).toBe(now);
+      expect(nowAt(now), now).toBeUndefined();
+      expect(pageOf(`/settings/${now}`)).toBeDefined();
+    }
+    for (const p of allPages()) expect(nowAt(p.path), p.path).toBeUndefined();
+  });
   it('knows every page there is, and no other', () => {
-    for (const f of folders()) expect(pageOf(`/settings/${f}`)?.path, f).toBe(f.includes('[') ? f.slice(0, f.indexOf('/[')) : f);
+    for (const f of folders().filter((x) => x !== '[...rest]')) expect(pageOf(`/settings/${f}`)?.path, f).toBe(f.includes('[') ? f.slice(0, f.indexOf('/[')) : f);
     for (const p of allPages()) expect(existsSync(`${ROUTES}/${p.path}/+page.svelte`), p.path).toBe(true);
   });
   it('shows and finds nothing of the server for a person without the right', () => {

@@ -1,10 +1,7 @@
 // Library switches, the fuller edit sheet and "Metadaten aktualisieren".
 export const libOptsEn: Record<string, string> = {
-  'Ordner beobachten': 'Watch folders',
-  'NFO-Dateien lesen': 'Read NFO files',
   Kapitelbilder: 'Chapter pictures',
   'Vorschau beim Spulen': 'Preview while scrubbing',
-  'Intro und Abspann finden': 'Find intro and credits',
   Land: 'Country',
   Studios: 'Studios',
   Tags: 'Tags',

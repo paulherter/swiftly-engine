@@ -333,8 +333,11 @@ fn video_and_music_quota_count_separately() {
             ..
         })
     ));
+    assert_eq!(r.music.quota_left(&bob).unwrap(), Some(2));
+    assert_eq!(r.music.quota_left(&r.admin).unwrap(), None);
     r.music.create(&bob, album(MB1)).unwrap();
     r.music.create(&bob, album(MB2)).unwrap();
+    assert_eq!(r.music.quota_left(&bob).unwrap(), Some(0));
     assert!(matches!(
         r.music.create(&bob, album(MB3)),
         Err(EngineError::Refused {
@@ -523,6 +526,9 @@ fn bad_input_is_refused() {
 /// The library holds the album MB1 and the recording MB3.
 struct Shelf;
 impl engine_domain::music_requests::MusicAvailabilityRepo for Shelf {
+    fn songs_missed(&self) -> engine_domain::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
+    }
     fn album_in_library(&self, g: &str) -> engine_domain::Result<bool> {
         Ok(g == MB1)
     }

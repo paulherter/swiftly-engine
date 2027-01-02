@@ -9,6 +9,7 @@
   import { stands } from '#lib/state/ground.svelte';
   import { keepShown, loading, recall, remember, settle, type Load } from '#lib/state/load';
   import { musicFlag } from '#lib/state/music.svelte';
+  import AppCard from '#lib/ui/AppCard.svelte';
   import Rail from '#lib/ui/Rail.svelte';
   import StateView from '#lib/ui/StateView.svelte';
   import { fetchAndPlay } from '#lib/ui/music/actions';
@@ -52,7 +53,7 @@
     <Outside />
     {#if d.mixes.length}
       <Rail title={t('Deine Mixe')} shape="cover">
-        {#each d.mixes as m (m.id)}<MusicTile href={resolve('/music/mix/[id]', { id: m.id })} cover={m.cover} name={mixName(m)} sub={mixSub(m)} onplay={() => void fetchAndPlay(v1.musicMix(m.id), `mix:${m.id}`)} />{/each}
+        {#each d.mixes as m (m.id)}<MusicTile href={resolve('/music/mix/[id]', { id: m.id })} cover={m.cover} name={mixName(m)} sub={mixSub(m)} of={`mix:${m.id}`} onplay={() => void fetchAndPlay({ first: () => v1.musicMix(m.id) }, `mix:${m.id}`)} />{/each}
       </Rail>
     {/if}
     {@render albums(t('Zuletzt hinzugefügt'), d.added, `${resolve('/music/albums')}?sort=newest`)}
@@ -64,6 +65,7 @@
         <Genres names={d.genres} />
       </section>
     {/if}
+    <AppCard music row />
   {:else}
     <StateView state={view} retry={load}>
       {#snippet skeleton()}

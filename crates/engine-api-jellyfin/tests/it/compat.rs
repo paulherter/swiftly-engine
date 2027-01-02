@@ -206,10 +206,14 @@ async fn ext_route_and_authorization_header_serve_ranges_too() {
 async fn download_needs_the_permission_and_is_an_attachment() {
     let w = world();
     let t = w.login("alice").await;
+    let at = w.root.join("movies/Movie (2020).mkv");
+    assert!(at.exists() && !engine_domain::in_use::is_in_use(&at));
     let r = w
         .send(get(&format!("/Items/{}/Download?api_key={t}", w.movie)).header("range", "bytes=0-9"))
         .await;
     assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    // The next piece may come later: until then nobody deletes the file.
+    assert!(engine_domain::in_use::is_in_use(&at));
     assert_eq!(r.body, bytes_of(MOVIE_SIZE)[..10]);
     let cd = r.headers["content-disposition"].to_str().unwrap();
     assert!(
@@ -280,7 +284,7 @@ async fn polled_routes_answer_like_jellyfin() {
     let w = world();
     let t = w.login("alice").await;
     let r = w.send(get("/SyncPlay/List").token(&t)).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "no SyncPlay right");
+    assert_eq!((r.status, r.json()), (StatusCode::OK, json!([])));
     assert_eq!(
         w.send(Req {
             headers: vec![],

@@ -26,6 +26,8 @@ const ANON: &[&str] = &[
     "/auth/quick-connect",
     "/auth/quick-connect/poll",
     "/images/{id}/{kind}",
+    // The question the server asks itself over its own domain: 404 for every number it did not just draw.
+    "/outside/probe/{nonce}",
     // Invite links: the 256-bit secret in the address is the proof (IMP-4).
     "/invites/{token}",
     "/invites/{token}/claim",
@@ -92,6 +94,7 @@ async fn anonymous_set_is_the_fixed_list() {
             .replace("{token}", &"0".repeat(64))
             .replace("{kind}", "primary")
             .replace("{code}", "ABC123")
+            .replace("{nonce}", "abc")
             .replace("{mbid}", "aaaaaaaa-1111-1111-1111-111111111111")
             .replace("{sig}", "abc")
             .replace("{entry}", &id)

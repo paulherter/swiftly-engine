@@ -12,4 +12,7 @@ describe('the line under a name', () => {
     expect(personLine(who({ isAdmin: true }))).toBe(t('Administrator'));
     expect(personLine(who({}))).toBe(t('Noch nie angemeldet'));
   });
+  it('says what the day under a name means', () => {
+    expect(personLine(who({ lastLoginAt: Date.now() - 3 * 3_600_000 }))).toMatch(/^Last here: .*3/);
+  });
 });

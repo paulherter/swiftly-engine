@@ -1,13 +1,16 @@
 mod arr;
 mod arr_flow;
+mod charts;
 mod discover_rows;
 mod discover_services;
 mod issues;
 mod lidarr;
+mod lidarr_alone;
 mod lidarr_song;
 mod lidarr_wide;
 mod music;
 mod one_place;
+mod playlist_import;
 mod real_arr;
 mod service;
 mod slskd;

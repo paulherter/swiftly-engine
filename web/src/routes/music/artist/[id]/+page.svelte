@@ -9,14 +9,14 @@
   import { frame } from '#lib/state/frame.svelte';
   import { stands } from '#lib/state/ground.svelte';
   import { likes } from '#lib/state/likes.svelte';
-  import { artistPage } from '#lib/pages';
-  import { Visit } from '#lib/state/visit.svelte';
+  import { artistPage, relatedOf } from '#lib/pages';
+  import { answer, taken, Visit } from '#lib/state/visit.svelte';
   import { musicFlag } from '#lib/state/music.svelte';
   import { OutArtist } from '#lib/state/out-artist.svelte';
-  import { session } from '#lib/state/session.svelte';
   import Rail from '#lib/ui/Rail.svelte';
   import About from '#lib/ui/music/About.svelte';
   import { artistTracks, fetchAndPlay } from '#lib/ui/music/actions';
+  import { askDeleteRows } from '#lib/ui/music/ask-delete.svelte';
   import { adminRows } from '#lib/ui/music/admin-rows.svelte';
   import ArtistDetail from '#lib/ui/music/ArtistDetail.svelte';
   import ArtistRows from '#lib/ui/music/ArtistRows.svelte';
@@ -33,8 +33,9 @@
   let related = $state<{ similar: ArtistCard[]; appearsOn: AlbumCard[] }>({ similar: [], appearsOn: [] });
   $effect(() => {
     const i = id;
-    related = { similar: [], appearsOn: [] };
-    v1.musicRelated(i).then((r) => i === id && (related = r), () => {});
+    const old = taken(relatedOf, i);
+    related = old?.kind === 'ready' ? old.data : { similar: [], appearsOn: [] };
+    void answer(relatedOf, i).then((r) => i === id && r.kind === 'ready' && (related = r.data));
   });
   const artist = $derived(view.kind === 'ready' ? view.data.artist : undefined);
   $effect(() => { if (artist) frame.title = artist.name; });
@@ -54,7 +55,8 @@
   // Without a number in the tags the engine knows it only by the one that was looked up.
   const wide = $derived(engineUrl(artist && !artist.mbid && looked ? `/swiftly/v1/music-requests/artists/${looked}/wide` : `/swiftly/v1/music/artists/${id}/wide`));
   const source = $derived(`artist:${id}`);
-  const heard = (d: ArtistPage) => (d.topTracks?.length ? Promise.resolve(d.topTracks) : artistTracks(id));
+  const heard = (d: ArtistPage) => (d.topTracks?.length ? { first: async () => d.topTracks! } : artistTracks(id));
+  const chips = (d: ArtistPage) => [...adminRows(d, () => void visit.load()), ...askDeleteRows(d.artist.id)];
 </script>
 
 <svelte:head><title>{artist?.name ?? t('Künstler')} · Swiftly</title></svelte:head>
@@ -67,15 +69,16 @@
       cover={d.artist.cover}
       {wide}
       facts={[d.albums.length ? albumCount(d.albums.length) : '', songs ? songCount(songs) : ''].filter(Boolean).join(' · ')}
+      {source}
       play={songs ? () => void fetchAndPlay(heard(d), source) : undefined}
-      shuffle={() => void fetchAndPlay(artistTracks(id), source, true)}
+      shuffle={() => void fetchAndPlay(artistTracks(id, true), source, true)}
       keep={{ on: likes.has(d.artist), toggle: () => void likes.set(d.artist, !likes.has(d.artist)) }}
     >
       {#snippet ask()}{#if mbid && (out.open || out.stand)}<Ask kind="artist" {mbid} title={d.artist.name} request={out.stand} row={out.row} count={out.open} partial={out.partial} changed={out.took} look={out.look} />{/if}{/snippet}
       <ArtistRows {out} {mbid} {id} albums={d.albums} top={d.topTracks} alike={related.similar} {source} />
       {#if related.appearsOn.length}<Rail title={t('Erscheint auf')} shape="cover">{#each related.appearsOn as a (a.id)}<MusicTile album={a} />{/each}</Rail>{/if}
       {#if d.overview || d.pictureCredit}<About {d} />{/if}
-      {#if session.user?.isAdmin}<div class="s-chips">{#each adminRows(d, () => void visit.load()) as r, i (i)}{#if r !== 'line'}<Btn kind="side" compact n={r.n} onclick={r.pick}>{r.label}</Btn>{/if}{/each}</div>{/if}
+      {#if chips(d).length}<div class="s-chips">{#each chips(d) as r, i (i)}{#if r !== 'line'}<Btn kind="side" compact n={r.n} onclick={r.pick}>{r.label}</Btn>{/if}{/each}</div>{/if}
     </ArtistDetail>
   {/snippet}
 </Page>

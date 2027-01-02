@@ -174,3 +174,39 @@ fn the_store_reads_by_the_words_that_tell_something() {
     );
     assert_eq!(TitleSearch::new("up").scope(true), TitleScope::All);
 }
+
+/// The quick look at the letters never drops a title that is meant.
+#[test]
+fn other_spellings_survive_the_look_at_the_letters() {
+    let row = |title: &str, artist: Option<&str>, above: &[&str]| TitleRow {
+        id: engine_domain::Id::from_bytes([1; 16]),
+        kind: engine_domain::ItemKind::Movie,
+        title: title.to_owned(),
+        original_title: None,
+        sort_title: title.to_lowercase(),
+        year: None,
+        artist: artist.map(str::to_owned),
+        above: above.iter().map(|a| (*a).to_owned()).collect(),
+    };
+    for (typed, title) in [
+        ("interstelar", "Interstellar"),
+        ("intrestellar", "Interstellar"),
+        ("intersxellxr", "Interstellar"),
+        ("schoener", "Schonor"),
+        ("rock und rool", "Rock & Roll"),
+        ("strasse", "Straße"),
+        ("spiderman 2", "Spider-Man 2"),
+        ("amelei", "Amélie"),
+        ("le a", "The A"),
+    ] {
+        let found = TitleSearch::new(typed).closeness(&row(title, None, &[]), true);
+        assert!(found.is_some(), "{typed} -> {title}");
+    }
+    let creep = row("Creep", None, &["Pablo Honey", "Radiohead"]);
+    assert!(
+        TitleSearch::new("radiohaed crepe")
+            .closeness(&creep, true)
+            .is_some()
+    );
+    assert!(TitleSearch::new("zyxwvu").closeness(&creep, true).is_none());
+}

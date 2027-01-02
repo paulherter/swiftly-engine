@@ -14,10 +14,11 @@
   import { folderChoices, idChoices, namesOf, tagRows } from '#lib/settings/arr-rules';
   import Choice from '#lib/settings/Choice.svelte';
   import Form from '#lib/settings/Form.svelte';
+  import KeywordSheet from '#lib/settings/KeywordSheet.svelte';
   import { href } from '#lib/settings/pages';
   import PickSheet from '#lib/settings/PickSheet.svelte';
   import { place } from '#lib/settings/place.svelte';
-  import { genreRows, isWhole, keywordsOf, languageRows, newRule, serviceOf } from '#lib/settings/rule-rules';
+  import { genreRows, isWhole, languageRows, newRule, serviceOf } from '#lib/settings/rule-rules';
   import Wait from '#lib/settings/Wait.svelte';
   import { loading, settle, type Load } from '#lib/state/load';
 
@@ -27,6 +28,8 @@
   let sheet = $state<'name' | 'keywords' | 'users' | 'genres' | 'languages' | 'tags' | null>(null);
   /** what is on screen is what the server has */
   let kept = $state(id !== 'new');
+  /** the words behind the numbers a rule holds, as far as they are known */
+  const words = $state<Record<number, string>>({});
   async function load() {
     view = loading;
     view = await settle(async () => {
@@ -35,6 +38,7 @@
       if (!rule) throw new Error('no such rule');
       return { rule, all, people: users.map((p): [string, string] => [p.id, p.name]) };
     });
+    if (view.kind === 'ready' && view.data.rule.keywords.length) void admin.keywordNames(view.data.rule.keywords).then((l) => l.forEach((k) => (words[k.id] = k.name)), () => undefined);
     if (arr.view.kind !== 'ready') await arr.load();
   }
   onMount(() => void load());
@@ -83,12 +87,6 @@
       failed();
     }
   }
-  const move = (d: Data, by: -1 | 1) => {
-    const at = d.all.findIndex((r) => r.id === d.rule.id);
-    const all = [...d.all];
-    [all[at], all[at + by]] = [all[at + by], all[at]];
-    void reorder(all, false);
-  };
   async function drop(d: Data) {
     if (await ask(t('„{name}“ löschen?', { name: d.rule.name }), t('Löschen'), { text: t('Bestehende Anfragen bleiben, wie sie sind.') })) await reorder(d.all.filter((r) => r.id !== d.rule.id), true);
   }
@@ -110,7 +108,7 @@
       <Cell n="people" title={t('Person')} value={few(d.people, r.users)} end="menu" onclick={() => (sheet = 'users')} />
       <Cell n="film" title={t('Genre')} value={few(genreRows(r.kind, r.genres), r.genres)} end="menu" onclick={() => (sheet = 'genres')} />
       <Cell n="globe" title={t('Originalsprache')} value={few(languageRows(r.languages), r.languages)} end="menu" onclick={() => (sheet = 'languages')} />
-      <Cell n="tag" title={t('Stichwörter')} value={r.keywords.length ? r.keywords.join(', ') : t('Egal')} end="go" onclick={() => (sheet = 'keywords')} />
+      <Cell n="tag" title={t('Stichwörter')} value={r.keywords.length ? r.keywords.map((k) => words[k] ?? String(k)).join(', ') : t('Egal')} end="menu" onclick={() => (sheet = 'keywords')} />
     </Cells>
     <Cells title={t('Dann')}>
       <Choice n="sliders" title={t('Qualitätsprofil')} list={idChoices(lists?.profiles, r.profileId, same)} value={r.profileId ?? null} disabled={!lists} change={(v) => put({ profileId: v })} />
@@ -119,8 +117,6 @@
     </Cells>
     {#if at >= 0}
       <Cells>
-        {#if at > 0}<Cell n="up" title={t('Nach oben')} onclick={() => move(d, -1)} />{/if}
-        {#if at < d.all.length - 1}<Cell n="down" title={t('Nach unten')} onclick={() => move(d, 1)} />{/if}
         <Cell n="trash" tone="kill" title={t('Regel löschen')} verb={t('Löschen')} onclick={() => void drop(d)} />
       </Cells>
     {/if}
@@ -128,17 +124,7 @@
     {#if sheet === 'name'}
       <Form title={t('Name')} ok={t('Speichern')} fields={[{ key: 'name', label: t('Name'), value: r.name, max: 80 }]} save={async (v) => put({ name: v.name.trim() })} close={() => (sheet = null)} />
     {:else if sheet === 'keywords'}
-      <Form
-        title={t('Stichwörter')}
-        ok={t('Speichern')}
-        fields={[{ key: 'k', label: t('Nummern von TMDB'), value: r.keywords.join(', '), placeholder: '210024', may: true }]}
-        save={async (v) => {
-          const k = keywordsOf(v.k);
-          if (!k) return t('Stichwörter sind Zahlen von TMDB, durch Komma getrennt.');
-          put({ keywords: k });
-        }}
-        close={() => (sheet = null)}
-      />
+      <KeywordSheet chosen={r.keywords} {words} done={(v) => ((sheet = null), v.join() !== r.keywords.join() && put({ keywords: v }))} />
     {:else if sheet === 'users'}
       <PickSheet title={t('Person')} list={d.people} chosen={r.users} done={(v) => ((sheet = null), v.join() !== r.users.join() && put({ users: v }))} />
     {:else if sheet === 'genres'}

@@ -573,6 +573,9 @@ pub struct PlaylistDetail {
     /// There is more: ask again with `after` = this. `playlist` always speaks of the whole list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_after: Option<Id>,
+    /// Songs of it came from a file: `GET /playlists/{id}/missing` has something to say. Left out otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
 }
 
 /// The favourite tracks of the home bundle: the first rows and how many there are in all.
@@ -748,7 +751,7 @@ mod tests {
             json!({"playlist": playlist(), "tracks": [track()], "entryIds": [B]}),
         );
         round::<PlaylistDetail>(
-            json!({"playlist": playlist(), "tracks": [track()], "entryIds": [B], "nextAfter": B}),
+            json!({"playlist": playlist(), "tracks": [track()], "entryIds": [B], "nextAfter": B, "imported": true}),
         );
     }
 

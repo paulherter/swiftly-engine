@@ -111,6 +111,7 @@ fn renaming_a_folder_or_replacing_a_file_keeps_id_progress_and_playlists() {
             created_at: 1,
             updated_at: 1,
             entry_count: 0,
+            rule: None,
         },
         vec![NewEntry {
             item: item.id,

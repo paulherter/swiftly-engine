@@ -26,6 +26,8 @@ const LANGUAGE_KEY: &str = "SwiftlyLanguage";
 pub const ARRIVALS_KEY: &str = "_ArrivalsClosed";
 /// When this person's start page first asked for arrivals (Unix ms): what was here by then is no news.
 const ARRIVALS_SINCE_KEY: &str = "_ArrivalsSince";
+/// The cards in the web pages that lead to the apps, each closed on its own (not Jellyfin fields).
+pub const APP_CARD_KEYS: [&str; 2] = ["_PlayerCardClosed", "_MusicCardClosed"];
 /// The start page looks at the newest requests only: what fell off the end of this list never comes back.
 const MAX_ARRIVALS: usize = 64;
 const SUBTITLE_MODES: [&str; 5] = ["Default", "Always", "OnlyForced", "None", "Smart"];
@@ -601,6 +603,12 @@ impl Core {
             if let Some(keep) = old.config.get(ARRIVALS_SINCE_KEY) {
                 obj.insert(ARRIVALS_SINCE_KEY.to_owned(), keep.clone());
             }
+            for key in APP_CARD_KEYS {
+                obj.remove(key);
+                if let Some(keep) = old.config.get(key) {
+                    obj.insert(key.to_owned(), keep.clone());
+                }
+            }
             obj.remove(crate::TRACKS_KEY);
             if let Some(keep) = old.config.get(crate::TRACKS_KEY) {
                 obj.insert(crate::TRACKS_KEY.to_owned(), keep.clone());
@@ -643,6 +651,8 @@ impl Core {
             "subtitlePosition": pick("SwiftlySubtitlePosition", SUB_POSITIONS),
             "arrivalsClosed": u.config.get(ARRIVALS_KEY).filter(|l| l.is_array()).cloned().unwrap_or_else(|| serde_json::json!([])),
             "arrivalsSince": u.config.get(ARRIVALS_SINCE_KEY).and_then(serde_json::Value::as_i64),
+            "playerCardClosed": flag(APP_CARD_KEYS[0]),
+            "musicCardClosed": flag(APP_CARD_KEYS[1]),
             "hasPin": u.pin_hash.is_some(),
             "hasAvatar": self.avatar(u.id).is_some(),
             "avatarTag": self.avatar_tag(u.id),
@@ -702,6 +712,12 @@ impl Core {
                 }
                 ("autoSkipIntro", serde_json::Value::Bool(_)) => {
                     set.push(("SwiftlyAutoSkipIntro", value.clone()));
+                }
+                ("playerCardClosed", serde_json::Value::Bool(_)) => {
+                    set.push((APP_CARD_KEYS[0], value.clone()));
+                }
+                ("musicCardClosed", serde_json::Value::Bool(_)) => {
+                    set.push((APP_CARD_KEYS[1], value.clone()));
                 }
                 ("rememberAudioSelections", serde_json::Value::Bool(_)) => {
                     set.push(("RememberAudioSelections", value.clone()));

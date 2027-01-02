@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
+use engine_core::list_rule::ListRule;
 use engine_domain::{EngineError, Id, Playlist, PlaylistMedia};
 use serde::{Deserialize, Serialize};
 use swiftly_proto::v1 as w;
@@ -52,6 +53,9 @@ struct PlaylistOut {
     item_count: u32,
     created_at: i64,
     updated_at: i64,
+    /// It fills itself by a rule; its titles cannot be added, moved or taken out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto: bool,
 }
 
 fn out(p: &Playlist) -> PlaylistOut {
@@ -65,6 +69,7 @@ fn out(p: &Playlist) -> PlaylistOut {
         item_count: p.entry_count,
         created_at: p.created_at,
         updated_at: p.updated_at,
+        auto: p.rule.is_some(),
     }
 }
 
@@ -93,6 +98,8 @@ struct CreateBody {
     media: Option<String>,
     #[serde(default)]
     item_ids: Vec<Id>,
+    /// What fills the list from now on, in place of `itemIds`.
+    rule: Option<ListRule>,
 }
 
 async fn create(
@@ -105,6 +112,16 @@ async fn create(
         Some(m) => Some(PlaylistMedia::parse(m).ok_or_else(|| invalid("media is audio or video"))?),
     };
     let s = a.session;
+    if let Some(rule) = b.rule {
+        if !b.item_ids.is_empty() || media == Some(PlaylistMedia::Audio) {
+            return Err(invalid("rule stands alone, for films and episodes"));
+        }
+        let p = blocking(&st.core, move |c| {
+            c.create_rule_playlist(&s, &b.name, &rule)
+        })
+        .await?;
+        return Ok((StatusCode::CREATED, Json(out(&p))));
+    }
     let p = blocking(&st.core, move |c| {
         c.create_playlist(&s, &b.name, media, &b.item_ids)
     })

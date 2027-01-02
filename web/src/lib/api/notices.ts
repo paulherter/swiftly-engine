@@ -24,6 +24,8 @@ export interface Notice {
   /** Missing from an older engine, null for a notice about no title. */
   about?: NoticeAbout | null;
   requestId: string | null;
+  /** A wish for a title to be deleted; missing from an older engine. */
+  deleteRequestId?: string | null;
   issueId: string | null;
   /** Unix ms. */
   createdAt: number;

@@ -560,6 +560,15 @@ impl engine_requests::LidarrApi for FakeLidarr {
 }
 
 fn lidarr_world() -> World {
+    lidarr_world_on().0
+}
+
+struct NoScan;
+impl engine_requests::ImportTrigger for NoScan {
+    fn scan(&self, _: std::path::PathBuf) {}
+}
+
+fn lidarr_world_on() -> (World, Store) {
     let store = Store::new();
     switch_music(&store, true);
     let mut w = world();
@@ -573,15 +582,54 @@ fn lidarr_world() -> World {
     .with_lidarr(
         Arc::new(FakeLidarr),
         Seal::new(b"test-master-key"),
-        Arc::new(store),
-    );
+        Arc::new(store.clone()),
+    )
+    .with_songs(Arc::new(NoAlbums), Arc::new(NoScan));
     let catalog: Arc<dyn engine_domain::music_requests::MusicCatalog> = Arc::new(FakeCatalog);
     w.app = w
         .app
         .clone()
         .layer(Extension(music))
         .layer(Extension(catalog));
-    w
+    (w, store)
+}
+
+/// A song is a song in the list, also when it comes with an album, and it has the cover of the release it comes from.
+#[tokio::test]
+async fn a_requested_song_says_where_it_comes_from_and_what_comes_with_it() {
+    use engine_domain::SettingRepo;
+    let (w, store) = lidarr_world_on();
+    let root = w.login("root").await;
+    let connect = get("/admin/music-lidarr")
+        .method(Method::PUT)
+        .token(&root)
+        .json(json!({"url": "http://192.168.1.5:8686", "apiKey": "k1234567890", "qualityProfileId": 1, "metadataProfileId": 1, "rootFolder": "/music"}));
+    assert_eq!(w.send(connect).await.status, StatusCode::OK);
+    let ask = get("/music/requests").method(Method::POST).token(&root).json(
+        json!({"kind": "track", "mbid": SONG_SINGLE, "title": "Lurk", "artist": "The Neighbourhood"}),
+    );
+    let r = w.send(ask).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json());
+    assert_eq!(w.send(post_req(&root, MB1)).await.status, StatusCode::OK);
+    let list = w.send(get("/music/requests").token(&root)).await.json();
+    let of = |list: &serde_json::Value, kind: &str| {
+        let all = list["requests"].as_array().unwrap();
+        all.iter().find(|x| x["kind"] == kind).unwrap().clone()
+    };
+    assert!(
+        of(&list, "track").get("songFrom").is_none(),
+        "nobody knows yet"
+    );
+    let id = of(&list, "track")["id"].as_str().unwrap().to_owned();
+    let from = json!({id: {"releaseGroup": MB1, "releaseTitle": "I Love You.", "primaryType": "Album", "otherSongs": 10}});
+    store.set("music_requests.song_from", from, 1).unwrap();
+    let list = w.send(get("/music/requests").token(&root)).await.json();
+    assert_eq!(
+        of(&list, "track")["songFrom"],
+        json!({"releaseGroup": MB1, "releaseTitle": "I Love You.", "primaryType": "Album", "otherSongs": 10,
+               "coverUrl": format!("/swiftly/v1/music/cover/release-group/{MB1}")})
+    );
+    assert!(of(&list, "album").get("songFrom").is_none());
 }
 
 #[tokio::test]
@@ -825,4 +873,26 @@ async fn a_request_says_how_far_it_is_and_why_nothing_comes() {
     let mut nobody = request;
     nobody["errorCode"] = json!("nobody_has_it");
     assert_eq!(read().await, nobody);
+}
+
+#[tokio::test]
+async fn the_chart_to_keep_is_off_first_and_an_administrators_choice() {
+    let w = lidarr_world();
+    let (root, alice) = (w.login("root").await, w.login("alice").await);
+    let path = "/admin/music-charts";
+    let now = w.send(get(path).token(&root)).await.json();
+    assert_eq!(
+        now,
+        json!({"range": null, "count": 25, "qualityProfileId": null, "brought": 0})
+    );
+    let put = |t: &str, b| get(path).method(Method::PUT).token(t).json(b);
+    let wish = json!({"range": "month", "count": 10, "qualityProfileId": 3});
+    let r = w.send(put(&alice, wish.clone())).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = w.send(put(&root, wish)).await.json();
+    assert_eq!((&r["range"], &r["count"]), (&json!("month"), &json!(10)));
+    let r = w
+        .send(put(&root, json!({"range": "month", "count": 500})))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }

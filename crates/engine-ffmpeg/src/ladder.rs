@@ -204,6 +204,9 @@ pub fn level_argv(j: &LadderSpec, l: Level, hw: Hw) -> Vec<OsString> {
             s("0"),
         ]),
     }
+    if hw == Hw::None {
+        a.extend(crate::chain::OWN_TIMES.map(s));
+    }
     a.extend(crate::chain::forced_idr(hw).map(s));
     a.extend([
         s("-b:v"),
@@ -232,6 +235,9 @@ pub fn level_argv(j: &LadderSpec, l: Level, hw: Hw) -> Vec<OsString> {
         s("vod"),
         s("-hls_segment_type"),
         s("fmp4"),
+        // Chrome does not read edit lists: with one, the sound ran some 55 ms ahead of the picture there.
+        s("-hls_segment_options"),
+        s("use_editlist=0"),
         s("-hls_flags"),
         s("independent_segments"),
         s("-hls_fmp4_init_filename"),

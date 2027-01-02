@@ -25,15 +25,35 @@ type AbrInside = {
   onFragLoaded(e: Events.FRAG_LOADED, d: FragLoadedData): void;
   getTimeToLoadFrag(firstByteS: number, bandwidth: number, bits: number, isSwitch: boolean): number;
   clearTimer(): void;
+  bwEstimator?: { sample(ms: number, bytes: number): void };
 };
+
+/** What a piece counts at least when it came far quicker than it plays. */
+const QUICK_MS = 1500;
+/**
+ * hls.js weighs a piece by the time it took. On a line that is fast again the small pieces of a low level take no time at all, and the
+ * film stayed low for over a minute. This is the weight that is missing; a single quick piece still does not lift the level.
+ */
+export function quickPiece(p: { tookMs: number; bytes: number; durationS: number }): { ms: number; bytes: number } | undefined {
+  if (!(p.tookMs > 0) || p.bytes < 100_000 || p.tookMs > p.durationS * 250 || p.tookMs >= QUICK_MS) return undefined;
+  const ms = QUICK_MS - p.tookMs;
+  return { ms, bytes: Math.round((p.bytes / p.tookMs) * ms) };
+}
 
 /**
  * hls.js' own controller, measuring only from the first byte on. Its rule for a piece in flight counts the wait for the encoder as a
  * slow line (after a jump it would go down at once), so that one is off: `guardSlowFrags` does it from the first byte.
  */
-export function liveAbr(H: typeof Hls): HlsConfig['abrController'] {
+export function liveAbr(H: typeof Hls, listed = false): HlsConfig['abrController'] {
   const Base = H.DefaultConfig.abrController as unknown as new (h: Hls) => AbrInside;
   return class extends Base {
+    /** The files of a film may be packed differently (HEVC beside H.264). hls.js stays within one kind; the browser can change it. */
+    constructor(h: Hls) {
+      super(h);
+      if (listed) h.on(H.Events.MANIFEST_PARSED, (_e, d) => {
+        if (new Set(d.levels.map((l) => l.codecSet)).size > 1) for (const l of d.levels) (l as { codecSet: string }).codecSet = 'any';
+      });
+    }
     override onFragLoading(e: Events.FRAG_LOADING, d: FragLoadingData) {
       super.onFragLoading(e, d);
       this.clearTimer();
@@ -42,6 +62,8 @@ export function liveAbr(H: typeof Hls): HlsConfig['abrController'] {
       super.onFragLoaded(e, d);
       const l = d.frag.stats.loading;
       if (l.first > l.start) l.start = l.first;
+      const more = listed && quickPiece({ tookMs: l.end - l.start, bytes: d.frag.stats.loaded, durationS: d.frag.duration });
+      if (more && d.frag.type === 'main') this.bwEstimator?.sample(more.ms, more.bytes);
     }
     /** Nor does that wait come with every piece: a level is judged by the line alone. A change by hand still leaves time for it. */
     override getTimeToLoadFrag(_firstByteS: number, bandwidth: number, bits: number) {

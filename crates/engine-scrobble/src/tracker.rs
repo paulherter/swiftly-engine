@@ -15,6 +15,15 @@ pub const MAX_NEEDED_MS: i64 = 240_000;
 /// A play without any report for this long is forgotten.
 const STALE_MS: i64 = 6 * 3_600_000;
 
+/// How far the clock of an app may be behind ours within one play.
+const SAME_PLAY_MS: i64 = 60_000;
+
+fn went_back(p: &Playing, pos: i64) -> bool {
+    p.meta
+        .duration_ms
+        .is_some_and(|d| d > 0 && p.last_pos * 10 >= d * 8 && pos * 2 < d)
+}
+
 /// Listening time that makes a play count; `None` when the track is too short.
 pub fn needed_ms(duration_ms: Option<i64>) -> Option<i64> {
     match duration_ms.filter(|d| *d > 0) {
@@ -59,6 +68,9 @@ impl Tracker {
         self.plays.retain(|_, p| n.at_ms - p.last_at < STALE_MS);
         meta.duration_ms = n.duration_ms.or(meta.duration_ms);
         let key = (n.user, n.device);
+        if let Some(at) = n.heard_at {
+            return self.heard(n, meta, at);
+        }
         let fresh = |meta: TrackMeta| Playing {
             item: n.item,
             meta,
@@ -78,6 +90,13 @@ impl Tracker {
             return out;
         }
         let mut p = match self.plays.remove(&key) {
+            // The same song again in one play session (repeat one): from near its end back to its
+            // first half is a new play.
+            Some(p) if p.item == n.item && p.scrobbled && went_back(&p, n.position_ms) => {
+                let p = fresh(meta);
+                out.push(Action::NowPlaying(n.user, p.meta.clone()));
+                p
+            }
             Some(mut p) if p.item == n.item => {
                 let wall = (n.at_ms - p.last_at).max(0);
                 let moved = (n.position_ms - p.last_pos).max(0);
@@ -115,6 +134,32 @@ impl Tracker {
         }
         out
     }
+
+    /// A finished play told afterwards. It belongs to the play this device began when it was not
+    /// heard before that; else it is one of an offline day and leaves the running play alone.
+    fn heard(&mut self, n: &PlayNote, meta: TrackMeta, at: i64) -> Vec<Action> {
+        let key = (n.user, n.device);
+        let begun = self
+            .plays
+            .get(&key)
+            .filter(|p| p.item == n.item && at >= p.started_ms - SAME_PLAY_MS)
+            .map(|p| (p.started_ms, p.scrobbled));
+        if begun.is_some() {
+            self.plays.remove(&key);
+        }
+        if begun.is_some_and(|(_, sent)| sent) || meta.duration_ms.is_some_and(|d| d < MIN_TRACK_MS)
+        {
+            return Vec::new();
+        }
+        let started = begun.map_or(at, |(t, _)| t);
+        vec![Action::Scrobble(
+            n.user,
+            Listen {
+                meta,
+                listened_at: started.div_euclid(1000),
+            },
+        )]
+    }
 }
 
 #[cfg(test)]
@@ -148,7 +193,52 @@ mod tests {
             paused: false,
             duration_ms: Some(200_000),
             at_ms: at,
+            heard_at: None,
         }
+    }
+
+    fn heard(at: i64, now: i64) -> PlayNote {
+        PlayNote {
+            heard_at: Some(at),
+            ..note(PlayPhase::Stop, 200_000, now)
+        }
+    }
+
+    #[test]
+    fn a_play_told_afterwards_counts_once_with_its_own_time() {
+        // An app says "now playing" and, at half of the song, "heard" with the time it began.
+        let mut t = Tracker::default();
+        t.feed(&note(PlayPhase::Start, 0, 1_000_000), meta(None));
+        let a = t.feed(&heard(1_000_500, 1_100_000), meta(None));
+        assert!(matches!(a.as_slice(), [Action::Scrobble(_, l)] if l.listened_at == 1000));
+        // Without a start, hours later, in the middle of the same song playing now.
+        t.feed(&note(PlayPhase::Start, 0, 90_000_000), meta(None));
+        let a = t.feed(&heard(5_000_000, 90_010_000), meta(None));
+        assert!(matches!(a.as_slice(), [Action::Scrobble(_, l)] if l.listened_at == 5000));
+        assert_eq!(t.len(), 1, "what plays now goes on");
+        // The running play counted by its reports: the same play told again adds nothing.
+        t.feed(&note(PlayPhase::Progress, 110_000, 90_110_000), meta(None));
+        assert!(
+            t.feed(&heard(90_000_000, 90_200_000), meta(None))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_song_on_repeat_counts_every_time() {
+        let mut t = Tracker::default();
+        t.feed(&note(PlayPhase::Start, 0, 0), meta(None));
+        let mut n = 0;
+        for i in 1..=40 {
+            let at = i * 10_000;
+            let pos = at % 200_000;
+            n += t
+                .feed(&note(PlayPhase::Progress, pos, at), meta(None))
+                .iter()
+                .filter(|a| matches!(a, Action::Scrobble(..)))
+                .count();
+        }
+        assert_eq!(n, 2);
     }
 
     #[test]

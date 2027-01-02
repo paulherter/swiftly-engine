@@ -497,8 +497,8 @@ fn changes(c: &Connection, user: Id, since: Option<SyncPos>, limit: u32) -> Resu
 fn sees(c: &Connection, policy: &engine_domain::Policy, row: &engine_domain::ItemRow) -> bool {
     // Extras are reached through their movie or series, never synced as library items.
     row.kind != engine_domain::ItemKind::Extra
-        && (!policy.has_tag_rules()
-            || policy.tags_allow(&crate::repo::item::inherited_tags(c, row.id).unwrap_or_default()))
+        && (!policy.is_limited()
+            || crate::repo::item::inherited_tags(c, row.id).is_ok_and(|t| policy.tags_allow(&t)))
         && policy.can_see_inherited(row, || {
             engine_domain::inherited_rating(row, |id| {
                 load_items(c, &[id]).ok().and_then(|v| v.into_iter().next())

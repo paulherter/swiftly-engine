@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 // Every page that loads data shows a skeleton while it waits (StateView with a skeleton snippet). Pages with their own
 // loading look are listed with the reason.
-const OWN = new Set(['claim', 'connect', 'login', 'setup', 'play/[id]', 'admin/[...rest]', 'settings/connections/move/[from]', 'settings/libraries']);
+const OWN = new Set(['claim', 'connect', 'login', 'setup', 'play/[id]', 'admin/[...rest]', 'settings/system/move/[from]', 'settings/[...rest]', 'settings/libraries']);
 function pages(dir: string): string[] {
   return readdirSync(dir).flatMap((f) => {
     const p = join(dir, f);

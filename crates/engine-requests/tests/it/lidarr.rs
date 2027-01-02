@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use engine_db::Store;
 use engine_domain::music_requests::{
     CatalogAnswer, CatalogFut, MusicAlbumDetail, MusicAlbumHit, MusicArtistDetail, MusicArtistHit,
-    MusicCatalog, MusicRequestKind, MusicRequestPerm, MusicRights, MusicSearchResult,
+    MusicCatalog, MusicRequestKind, MusicRequestPerm, MusicRights, MusicSearchResult, SearchSoFar,
 };
 use engine_domain::requests::RequestState;
 use engine_domain::{
@@ -384,6 +384,8 @@ pub(super) struct Calls {
     broken: Vec<String>,
     /// Nothing of Lidarr answers.
     away: bool,
+    /// Something else answers at its address: a proxy whose Lidarr is away.
+    proxy: bool,
     /// What our search brought; `None`: it still runs.
     pub(super) grabs: Option<Vec<String>>,
     /// Lidarr watched the album already.
@@ -431,6 +433,15 @@ pub(super) struct Calls {
     pub(super) asked_song: usize,
     /// The file at the place of the song, and its recording.
     pub(super) at: Option<(String, String)>,
+    /// The tags there are, and those each artist wears.
+    pub(super) tags: Vec<Named>,
+    pub(super) worn: std::collections::BTreeMap<i64, Vec<i64>>,
+    /// Every tag put on (`true`) or taken off: (artist, tag, on).
+    pub(super) tagged: Vec<(i64, i64, bool)>,
+    /// Setting a tag fails.
+    pub(super) no_tags: bool,
+    /// Free bytes in the folder for new music; `None`: it does not say.
+    pub(super) free: Option<i64>,
 }
 
 #[derive(Clone, Default)]
@@ -448,11 +459,52 @@ impl LidarrConnector for MockLidarr {
 }
 
 impl LidarrApi for MockLidarr {
+    fn artist_tags(&self, artist: i64) -> Fut<'_, Option<Vec<i64>>> {
+        let worn = self.0.lock().unwrap().worn.get(&artist).cloned();
+        Box::pin(async move { Ok(Some(worn.unwrap_or_default())) })
+    }
+    fn tags(&self) -> Fut<'_, Vec<Named>> {
+        let l = self.0.lock().unwrap().tags.clone();
+        Box::pin(async move { Ok(l) })
+    }
+    fn make_tag<'a>(&'a self, label: &'a str) -> Fut<'a, i64> {
+        let mut c = self.0.lock().unwrap();
+        let id = 100 + c.tags.len() as i64;
+        c.tags.push(Named {
+            id,
+            name: label.into(),
+        });
+        Box::pin(async move { Ok(id) })
+    }
+    fn tag_artist(&self, artist: i64, tag: i64, on: bool) -> Fut<'_, ()> {
+        let mut c = self.0.lock().unwrap();
+        let fails = c.no_tags;
+        if !fails {
+            c.tagged.push((artist, tag, on));
+            let l = c.worn.entry(artist).or_default();
+            l.retain(|t| *t != tag);
+            if on {
+                l.push(tag);
+            }
+        }
+        Box::pin(async move {
+            if fails {
+                return Err(ArrError::Network("connection refused".into()));
+            }
+            Ok(())
+        })
+    }
     fn status(&self) -> Fut<'_, ArrStatus> {
-        let away = self.0.lock().unwrap().away;
+        let (away, proxy) = {
+            let c = self.0.lock().unwrap();
+            (c.away, c.proxy)
+        };
         Box::pin(async move {
             if away {
                 return Err(ArrError::Network("connection refused".into()));
+            }
+            if proxy {
+                return Err(ArrError::Parse);
             }
             Ok(ArrStatus {
                 app: "Lidarr".into(),
@@ -477,11 +529,12 @@ impl LidarrApi for MockLidarr {
         })
     }
     fn root_folders(&self) -> Fut<'_, Vec<RootFolder>> {
-        Box::pin(async {
+        let free_space = self.0.lock().unwrap().free;
+        Box::pin(async move {
             Ok(vec![RootFolder {
                 id: 1,
                 path: "/music".into(),
-                free_space: None,
+                free_space,
             }])
         })
     }
@@ -717,7 +770,7 @@ pub(super) fn rig() -> Rig {
     r
 }
 
-fn rig_on(connector: Arc<dyn LidarrConnector>) -> Rig {
+pub(super) fn rig_on(connector: Arc<dyn LidarrConnector>) -> Rig {
     let store = Store::new();
     let lib = store
         .create(NewLibrary {
@@ -773,6 +826,7 @@ pub(super) fn input() -> LidarrInput {
         monitor: None,
         monitor_new_items: None,
         enabled: None,
+        tag_requests: None,
     }
 }
 
@@ -800,7 +854,7 @@ pub(super) fn state(r: &Rig, id: Id) -> RequestState {
 }
 
 /// An artist with one album and one track file, all with the given MusicBrainz ids.
-fn put_in_library(r: &Rig, artist: &str, album_group: &str) {
+pub(super) fn put_in_library(r: &Rig, artist: &str, album_group: &str) {
     put_tagged(
         r,
         vec![(Provider::MusicBrainzArtist, artist.into())],
@@ -1180,6 +1234,11 @@ async fn an_unreachable_lidarr_backs_off_and_a_refusal_fails_the_request() {
         1,
         "no second call inside the pause"
     );
+    // A wish that comes in the pause says what it waits for.
+    let late = request(&r, MusicRequestKind::Album, SECOND);
+    r.music.lidarr_run().await.unwrap();
+    let note = r.music.get(&r.admin, late).unwrap().error;
+    assert!(note.is_some_and(|n| n.contains("nicht erreichbar")));
 
     // A new save clears the pause; a refusal is final.
     connect(&r);
@@ -1192,6 +1251,40 @@ async fn an_unreachable_lidarr_backs_off_and_a_refusal_fails_the_request() {
         got.error.as_deref(),
         Some("Lidarr does not know this album.")
     );
+}
+
+/// A proxy answers in the place of a Lidarr that is away, with a page or "404": the wish waits as it does for any Lidarr that
+/// is away. With a Lidarr that is well the same answer is about this album.
+#[tokio::test]
+async fn a_proxy_in_front_of_a_lidarr_that_is_away_fails_nothing() {
+    for answer in [ArrError::Parse, ArrError::NotFound, ArrError::Redirected] {
+        let r = rig();
+        connect(&r);
+        let id = request(&r, MusicRequestKind::Album, ALBUM);
+        let set = |error: Option<ArrError>, proxy| {
+            let mut c = r.lidarr.0.lock().unwrap();
+            (c.add_error, c.proxy) = (error, proxy);
+        };
+        set(Some(answer.clone()), true);
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(state(&r, id), RequestState::Approved, "{answer:?}");
+        let note = r.music.get(&r.admin, id).unwrap().error.unwrap();
+        assert!(
+            note.ends_with("Es wird später noch mal versucht."),
+            "{note}"
+        );
+        set(None, false);
+        later(&r, 60_000);
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(state(&r, id), RequestState::Processing, "{answer:?}");
+
+        let r = rig();
+        connect(&r);
+        let id = request(&r, MusicRequestKind::Album, ALBUM);
+        r.lidarr.0.lock().unwrap().add_error = Some(answer.clone());
+        r.music.lidarr_run().await.unwrap();
+        assert_eq!(state(&r, id), RequestState::Failed, "{answer:?}");
+    }
 }
 
 #[tokio::test]
@@ -1348,6 +1441,15 @@ async fn an_album_lidarr_dropped_fails_but_a_silent_lidarr_changes_nothing() {
         (got.state, got.error.as_deref()),
         (RequestState::Failed, Some("Lidarr no longer has it"))
     );
+    // Who does not manage requests reads a sentence of ours, never the words of the service.
+    let bob = Actor {
+        id: Id::from_bytes([2; 16]),
+        admin: false,
+    };
+    assert_eq!(
+        r.music.get(&bob, id).unwrap().error.as_deref(),
+        Some("Das Album konnte nicht geholt werden. Ein Admin weiß Bescheid.")
+    );
 }
 
 #[tokio::test]
@@ -1394,7 +1496,7 @@ async fn nothing_is_sent_while_the_music_switch_is_off_or_to_a_switched_off_conn
     assert!(r.lidarr.0.lock().unwrap().added_albums.is_empty());
 }
 
-fn user(r: &Rig, n: u8) -> Actor {
+pub(super) fn user(r: &Rig, n: u8) -> Actor {
     let a = Actor {
         id: Id::from_bytes([n; 16]),
         admin: false,
@@ -2665,6 +2767,15 @@ async fn music_brainz_stands_in_when_lidarr_does_not_answer_or_is_not_there() {
     assert!(r.music.search_outside(Some(&up), "a").await.is_err());
 }
 
+#[tokio::test]
+async fn a_lidarr_that_finds_nothing_does_not_speak_for_a_music_brainz_that_failed() {
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().found = Some(Default::default());
+    let down = Brainz(false, Mutex::default());
+    assert!(r.music.search_outside(Some(&down), "ariana").await.is_err());
+}
+
 /// A MusicBrainz that takes the call and never answers.
 struct Hangs;
 impl MusicCatalog for Hangs {
@@ -2695,6 +2806,30 @@ async fn an_artist_does_not_wait_for_a_musicbrainz_that_hangs() {
         from.elapsed()
     );
     assert_eq!((now.detail.albums.len(), now.partial), (1, true));
+}
+
+/// Opened by its address while every source is slow: what is known stands there at once.
+#[tokio::test(start_paused = true)]
+async fn an_artist_somebody_asked_for_opens_at_once_with_the_name() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    r.lidarr.0.lock().unwrap().search_takes = Duration::from_secs(5);
+    let ann = user(&r, 5);
+    let n = NewMusicRequest {
+        kind: MusicRequestKind::Artist,
+        mbid: ARTIST.into(),
+        title: "Radiohead".into(),
+        artist: None,
+    };
+    r.music.create(&ann, n).unwrap();
+    let from = tokio::time::Instant::now();
+    let now = r.music.artist_outside(Some(&Hangs), ARTIST).await;
+    let now = now.unwrap().unwrap();
+    let took = from.elapsed();
+    assert!(took <= Duration::from_millis(300), "{took:?}");
+    assert_eq!(now.detail.artist.name, "Radiohead");
+    assert!(now.partial && now.again.is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2751,6 +2886,56 @@ async fn what_lidarr_keeps_of_an_artist_stands_first_and_its_catalogue_adds_the_
         "{:?}",
         from.elapsed()
     );
+}
+
+/// A MusicBrainz that remembers what it found.
+struct Remembers;
+impl MusicCatalog for Remembers {
+    fn search(&self, _: &str) -> CatalogFut<'_> {
+        Box::pin(async { Ok(found()) })
+    }
+    fn search_kept(&self, _: &str) -> Option<SearchSoFar> {
+        Some(SearchSoFar {
+            found: found(),
+            whole: true,
+            reading: false,
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_asks_both_side_by_side_and_shows_the_first_one_until_the_other_is_there() {
+    use std::time::Duration;
+    let r = rig();
+    connect(&r);
+    let mut theirs = found();
+    theirs.albums[0].mbid = SECOND.into();
+    theirs.albums[0].title = "Sweetener World Tour".into();
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.found = Some(theirs);
+        c.search_takes = Duration::from_secs(4);
+    }
+    let up = Remembers;
+    let from = tokio::time::Instant::now();
+    let now = r.music.search_now(Some(&up), "sweetener").await.unwrap();
+    assert!(
+        from.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        from.elapsed()
+    );
+    assert_eq!((now.found.albums.len(), now.partial), (1, true));
+    assert_eq!(now.again, Some(Duration::from_secs(2)));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let now = r.music.search_now(Some(&up), "sweetener").await.unwrap();
+    let titles: Vec<_> = now.found.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Sweetener", "Sweetener World Tour"],
+        "closest first"
+    );
+    assert_eq!(now.found.artists.len(), 1, "both know her");
+    assert_eq!((now.partial, now.again), (false, None));
 }
 
 // ---- a Lidarr that does by itself what the real one does ----
@@ -3348,5 +3533,146 @@ async fn what_somebody_elses_refresh_undoes_is_done_once_more() {
         assert!(l.stands().0, "undone");
         r.music.lidarr_run().await.unwrap();
         assert_eq!(l.stands(), stand(false, "all", had), "{kind:?}");
+    }
+}
+
+// ---- who asked, as a tag ----
+
+fn tagged(r: &Rig) -> Vec<(i64, i64, bool)> {
+    r.lidarr.0.lock().unwrap().tagged.clone()
+}
+
+/// A rig that sets tags, with the artists of the requests known.
+async fn tagging() -> Rig {
+    let r = rig();
+    let mut i = input();
+    i.tag_requests = Some(true);
+    assert!(r.music.lidarr_save(&r.admin, i).unwrap().tag_requests);
+    // Left out, it stays as it was.
+    assert!(r.music.lidarr_save(&r.admin, input()).unwrap().tag_requests);
+    r
+}
+
+#[tokio::test]
+async fn the_name_of_who_asked_goes_onto_the_artist_and_off_again() {
+    let r = tagging().await;
+    let (ann, bob) = (user(&r, 5), user(&r, 6));
+    let ask = |a: &Actor, mbid: &str| {
+        let n = NewMusicRequest {
+            kind: MusicRequestKind::Artist,
+            mbid: mbid.into(),
+            title: "Radiohead".into(),
+            artist: None,
+        };
+        let id = r.music.create(a, n).unwrap().id;
+        let _ = r.music.approve(&r.admin, id);
+        id
+    };
+    let one = ask(&ann, ARTIST);
+    r.music.lidarr_run().await.unwrap();
+    let first = tagged(&r);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].2);
+    // Nothing is said twice.
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(tagged(&r).len(), 1);
+    // The mock gives every artist the same number: a second person on the same artist.
+    ask(&bob, OTHER);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(tagged(&r).len(), 2);
+    take_back(&r, &r.admin, one).await;
+    r.music.lidarr_run().await.unwrap();
+    let all = tagged(&r);
+    assert_eq!(
+        all[2],
+        (first[0].0, first[0].1, false),
+        "only the first name goes"
+    );
+    assert_eq!(all.len(), 3);
+}
+
+#[tokio::test]
+async fn a_tag_that_was_there_stays_and_a_failure_holds_up_nothing() {
+    let r = tagging().await;
+    let ann = user(&r, 5);
+    let n = NewMusicRequest {
+        kind: MusicRequestKind::Artist,
+        mbid: ARTIST.into(),
+        title: "Radiohead".into(),
+        artist: None,
+    };
+    let id = r.music.create(&ann, n).unwrap().id;
+    let _ = r.music.approve(&r.admin, id);
+    r.lidarr.0.lock().unwrap().no_tags = true;
+    assert_eq!(r.music.lidarr_run().await.unwrap().sent, 1);
+    assert_eq!(state(&r, id), RequestState::Processing);
+    {
+        // Somebody put the same tag on by hand, while ours never arrived. It counts as ours then: it was announced.
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.no_tags = false;
+        assert_eq!(c.tags.len(), 1);
+    }
+    r.music.lidarr_run().await.unwrap();
+    assert!(tagged(&r).is_empty(), "it rests after a failure");
+    later(&r, 60_000);
+    r.music.lidarr_run().await.unwrap();
+    assert_eq!(tagged(&r).len(), 1);
+
+    // There before anybody asked here: it is never taken off.
+    let r = tagging().await;
+    let bob = user(&r, 6);
+    let name = engine_requests::arr::user_tag_label(&bob_name(&r, &bob));
+    {
+        let mut c = r.lidarr.0.lock().unwrap();
+        c.tags.push(Named { id: 9, name });
+        for a in 0..100 {
+            c.worn.insert(a, vec![9]);
+        }
+    }
+    let n = NewMusicRequest {
+        kind: MusicRequestKind::Artist,
+        mbid: ARTIST.into(),
+        title: "Radiohead".into(),
+        artist: None,
+    };
+    let id = r.music.create(&bob, n).unwrap().id;
+    let _ = r.music.approve(&r.admin, id);
+    r.music.lidarr_run().await.unwrap();
+    take_back(&r, &r.admin, id).await;
+    r.music.lidarr_run().await.unwrap();
+    assert!(tagged(&r).is_empty());
+}
+
+fn bob_name(r: &Rig, a: &Actor) -> String {
+    engine_domain::UserRepo::get(&r.store, a.id)
+        .unwrap()
+        .unwrap()
+        .name
+}
+
+#[tokio::test]
+async fn an_album_that_is_not_out_yet_says_the_day() {
+    for (day, want) in [("2001-01-01", None), ("2999-03-04", Some("2999-03-04"))] {
+        let r = rig();
+        r.music.lidarr_save(&r.admin, input()).unwrap();
+        let ann = user(&r, 5);
+        let asked = NewMusicRequest {
+            kind: MusicRequestKind::Album,
+            mbid: ALBUM.into(),
+            title: "OK Computer".into(),
+            artist: None,
+        };
+        let id = r.music.create(&ann, asked).unwrap().id;
+        r.music.approve(&r.admin, id).unwrap();
+        let mut f = found();
+        f.albums[0].mbid = ALBUM.into();
+        f.albums[0].release_date = Some(day.into());
+        r.lidarr.0.lock().unwrap().found = Some(f);
+        let rows = vec![r.music.get(&r.admin, id).unwrap()];
+        r.music.learn_types(None, &rows).await;
+        assert_eq!(
+            r.music.release_days(&rows).get(&id).map(String::as_str),
+            want
+        );
     }
 }

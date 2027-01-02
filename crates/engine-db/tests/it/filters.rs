@@ -48,6 +48,13 @@ where
         if sub {
             streams.push(stream(1, StreamKind::Subtitle, None));
         }
+        // Files name a language in every spelling.
+        if let Some(code) = [(1200, "eng"), (3800, "Ger")].iter().find(|l| size.0 < l.0) {
+            streams.push(StreamRow {
+                language: Some(code.1.into()),
+                ..stream(2, StreamKind::Audio, None)
+            });
+        }
         Tier1Info {
             container: "mkv".into(),
             duration_ms: Some(i64::from(size.1)),
@@ -154,6 +161,7 @@ fn user<R: UserRepo>(r: &R) -> Id {
 fn the_real_store_and_the_fake_filter_and_sort_alike() {
     let dir = tempfile::tempdir().unwrap();
     let real = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    real.nothing_unread();
     let fake = FakeRepos::new();
     let (ru, fu) = (user(&real), user(&fake));
     let (_, rids) = fill(&real, ru);
@@ -314,6 +322,40 @@ fn the_real_store_and_the_fake_filter_and_sort_alike() {
             filter(|f, _| f.resolutions = vec![Resolution::Uhd]),
             &["Ärger"],
         ),
+        (
+            "no series with an episode in hd",
+            Box::new(|q, _| {
+                q.kinds = vec![ItemKind::Series];
+                q.filter.resolutions = vec![Resolution::Hd];
+            }),
+            &[],
+        ),
+        (
+            "series with an episode in sd",
+            Box::new(|q, _| {
+                q.kinds = vec![ItemKind::Series];
+                q.filter.resolutions = vec![Resolution::Sd];
+            }),
+            &["Show"],
+        ),
+        (
+            "sound",
+            filter(|f, _| f.audio = vec!["de".into(), "ger".into()]),
+            &["Boot"],
+        ),
+        (
+            "sound in no file",
+            filter(|f, _| f.audio = vec!["fr".into()]),
+            &[],
+        ),
+        (
+            "series with an episode in a language",
+            Box::new(|q, _| {
+                q.kinds = vec![ItemKind::Series];
+                q.filter.audio = vec!["eng".into()];
+            }),
+            &["Show"],
+        ),
         ("liked", filter(|f, _| f.is_liked = Some(true)), &["Boot"]),
         (
             "ended",
@@ -339,6 +381,7 @@ fn the_real_store_and_the_fake_filter_and_sort_alike() {
             &["Ärger"],
         ),
         ("by year", sort(SortField::Year), &[]),
+        ("by watched", sort(SortField::DateSeen), &[]),
         ("by runtime", sort(SortField::Runtime), &[]),
         ("by critic", sort(SortField::CriticRating), &[]),
         ("by rating", sort(SortField::OfficialRating), &[]),
@@ -488,6 +531,7 @@ where
 fn a_series_is_begun_or_played_as_its_episodes_are() {
     let dir = tempfile::tempdir().unwrap();
     let real = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    real.nothing_unread();
     let fake = FakeRepos::new();
     let (ru, fu) = (user(&real), user(&fake));
     let rated = shows(&real, ru).as_bytes().to_vec();
@@ -582,6 +626,7 @@ fn a_series_is_begun_or_played_as_its_episodes_are() {
 fn a_title_without_a_year_or_score_comes_last_both_ways() {
     let dir = tempfile::tempdir().unwrap();
     let real = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    real.nothing_unread();
     let fake = FakeRepos::new();
     let films = |lib: Id| -> Vec<ItemUpsert> {
         [("Blank", None), ("New", Some(2010)), ("Old", Some(1999))]
@@ -641,6 +686,7 @@ fn a_title_without_a_year_or_score_comes_last_both_ways() {
 fn a_locked_newest_episode_moves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    db.nothing_unread();
     let who = user(&db);
     let lib = shelf(&db);
     let names = ["Plain", "Rated", "Tagged", "Season", "Locked"];
@@ -753,6 +799,7 @@ fn a_locked_newest_episode_moves_nothing() {
 fn the_count_of_a_page_is_the_count_of_every_title_alone() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    db.nothing_unread();
     let who = user(&db);
     let mut libs = Vec::new();
     let mut roots = Vec::new();
@@ -900,5 +947,169 @@ fn the_count_of_a_page_is_the_count_of_every_title_alone() {
             "{sum} of {free:?}: {v:?}"
         );
         free = free.or(Some(sum));
+    }
+}
+
+/// For every file of a library all episodes of the series were read again: a show of 5,000 took 21 seconds.
+#[test]
+fn a_long_show_is_searched_once() {
+    const EPISODES: usize = 3000;
+    let dir = tempfile::tempdir().unwrap();
+    let r = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    let lib = shelf(&r);
+    let mut batch = vec![
+        title(lib, ItemKind::Series, "Daily", None),
+        title(lib, ItemKind::Season, "Daily S1", Some(0)),
+    ];
+    batch
+        .extend((0..EPISODES).map(|n| title(lib, ItemKind::Episode, &format!("Day {n}"), Some(1))));
+    r.upsert_batch(batch).unwrap();
+    r.db()
+        .write_blocking(|tx| {
+            tx.conn()
+                .execute_batch(
+                    "INSERT INTO dir(id, library_id, path, seen_at) SELECT randomblob(16), id, '/a/x', 1 FROM library; \
+                     INSERT INTO file(id, dir_id, name, size, mtime_ns, kind, item_id) \
+                       SELECT randomblob(16), dir.id, item.title, 1, 1, 'video', item.id FROM item, dir WHERE item.kind = 'episode'; \
+                     INSERT INTO media_stream(file_id, idx, kind, width, height) SELECT id, 0, 'video', 640, 480 FROM file;",
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let mut q = ItemQuery {
+        kinds: vec![ItemKind::Series],
+        recursive: true,
+        ..ItemQuery::default()
+    };
+    q.filter.resolutions = vec![Resolution::Uhd];
+    let from = std::time::Instant::now();
+    assert!(found(&r, &q).is_empty());
+    assert!(from.elapsed().as_secs() < 2, "{:?}", from.elapsed());
+}
+
+/// A list of one kind asks the youth protection in a shorter way: it shows what the long way shows.
+#[test]
+fn a_list_of_one_kind_hides_what_a_list_of_all_kinds_hides() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    db.nothing_unread();
+    let lib = shelf(&db);
+    let mut batch = Vec::new();
+    for s in 0..40 {
+        let (top, mid, leaf) = if s % 2 == 0 {
+            (ItemKind::Artist, ItemKind::Album, ItemKind::Track)
+        } else {
+            (ItemKind::Series, ItemKind::Season, ItemKind::Episode)
+        };
+        let at = batch.len();
+        batch.push(title(lib, top, &format!("{s}"), None));
+        batch.push(title(lib, ItemKind::Movie, &format!("m {s}"), None));
+        batch.push(title(lib, leaf, &format!("{s} loose"), Some(at)));
+        for n in 0..3 {
+            let of = batch.len();
+            batch.push(title(lib, mid, &format!("{s} {n}"), Some(at)));
+            for e in 0..3 {
+                batch.push(title(lib, leaf, &format!("{s} {n} {e}"), Some(of)));
+            }
+        }
+    }
+    let ids = ItemRepo::upsert_batch(&db, batch).unwrap();
+    let rows = ids.clone();
+    db.db()
+        .write_blocking(move |tx| {
+            for (n, id) in rows.iter().enumerate() {
+                let id = id.as_bytes().to_vec();
+                // Ratings on every level, most titles without one.
+                if let Some(r) = ["FSK 6", "FSK 18", "?", ""].get(n * 7 % 23) {
+                    tx.conn()
+                        .execute(
+                            "UPDATE item SET official_rating = ?1 WHERE id = ?2",
+                            (r, &id),
+                        )
+                        .map_err(engine_db::sql::map_sql)?;
+                }
+                if n * 5 % 31 < 2 {
+                    let nfo = i64::from(n % 2 == 0);
+                    tx.conn()
+                        .execute(
+                            "INSERT INTO item_unread(item_id, nfo, rating) VALUES (?1, ?2, ?3)",
+                            (&id, nfo, 1 - nfo),
+                        )
+                        .map_err(engine_db::sql::map_sql)?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let kinds = [
+        ItemKind::Artist,
+        ItemKind::Album,
+        ItemKind::Track,
+        ItemKind::Series,
+        ItemKind::Season,
+        ItemKind::Episode,
+        ItemKind::Movie,
+    ];
+    let limit = |by_list: bool, blocked: Vec<UnratedItem>| Policy {
+        parental_rating: Some("FSK 12".into()),
+        unrated_by_list: by_list,
+        block_unrated_items: blocked,
+        ..Policy::default()
+    };
+    for policy in [
+        limit(false, vec![]),
+        limit(true, vec![]),
+        limit(true, vec![UnratedItem::Music, UnratedItem::Series]),
+        Policy {
+            block_unrated_items: vec![UnratedItem::Music, UnratedItem::Movie],
+            ..Policy::default()
+        },
+        Policy {
+            blocked_tags: vec!["horror".into()],
+            ..Policy::default()
+        },
+    ] {
+        let ask = |kinds: Vec<ItemKind>| {
+            let page = ItemRepo::query(
+                &db,
+                &ItemQuery {
+                    kinds,
+                    recursive: true,
+                    visibility: policy.visibility(),
+                    limit: ItemQuery::MAX_LIMIT,
+                    ..ItemQuery::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(page.total, Some(page.items.len() as u64));
+            page.items
+        };
+        let all = ask(Vec::new());
+        assert!(!all.is_empty() && all.len() < ids.len());
+        for kind in kinds {
+            let mut long: Vec<_> = all
+                .iter()
+                .filter(|r| r.kind == kind)
+                .map(|r| r.id)
+                .collect();
+            let mut short: Vec<_> = ask(vec![kind]).iter().map(|r| r.id).collect();
+            long.sort();
+            short.sort();
+            assert_eq!(short, long, "{kind:?} {policy:?}");
+        }
+    }
+    // What the rows take from above, read at once and title by title.
+    let above = ItemRepo::ratings_above(&db, &ids).unwrap();
+    let marks = ItemRepo::unread_marks_many(&db, &ids).unwrap();
+    let known = ItemRepo::by_ids(&db, &ids).unwrap();
+    for id in &ids {
+        let alone = engine_domain::inherited_rating(&known[id], |p| known.get(&p).cloned());
+        assert_eq!(above.get(id), alone.as_ref());
+        let mut one = ItemRepo::inherited_tags(&db, *id).unwrap();
+        let mut many = marks.get(id).cloned().unwrap_or_default();
+        one.sort();
+        many.sort();
+        assert_eq!(many, one);
     }
 }

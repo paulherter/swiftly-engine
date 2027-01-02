@@ -30,6 +30,7 @@ fn movie(library: Id, title: &str, key: &str) -> ItemUpsert {
 fn a_blocked_non_ascii_tag_hides_the_item_in_lists_and_detail() {
     let dir = tempfile::tempdir().unwrap();
     let st = Store::open(&dir.path().join("e.db"), DbOptions::default()).unwrap();
+    st.nothing_unread();
     let lib = LibraryRepo::create(
         &st,
         NewLibrary {

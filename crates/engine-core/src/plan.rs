@@ -89,6 +89,21 @@ pub struct PlanInput<'a> {
     pub burn_subtitle: bool,
     /// The master switch `transcoding.enabled`: false forbids every video re-encode.
     pub video_transcode_allowed: bool,
+    /// Dolby Vision profile 5 can be converted in its real colours ([`Core::converts_dv5`]).
+    pub dv5_convertible: bool,
+    /// Ways that were tried and did not play on this player: they are not chosen again.
+    pub failed: &'a [PlayMethod],
+}
+
+/// What a person chose for one play, and what the player learned already.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlanAsk<'a> {
+    pub audio_index: Option<u32>,
+    pub subtitle_index: Option<u32>,
+    /// See [`PlanInput::burn_subtitle`].
+    pub burn_subtitle: bool,
+    /// See [`PlanInput::failed`].
+    pub failed: &'a [PlayMethod],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +152,31 @@ fn audio_streams(info: &Tier1Info) -> Vec<&StreamRow> {
         .iter()
         .filter(|s| s.kind == Some(StreamKind::Audio))
         .collect()
+}
+
+/// The stream with this index.
+fn stream_of(info: &Tier1Info, idx: Option<u32>) -> Option<&StreamRow> {
+    info.streams.iter().find(|s| Some(s.idx) == idx)
+}
+
+/// Is the codec of `s` in `codecs`? No stream, or one of an unknown codec, is not held against the player.
+fn lists(codecs: &[String], s: Option<&StreamRow>) -> bool {
+    s.and_then(|s| s.codec.as_ref())
+        .is_none_or(|c| codecs.contains(&c.to_ascii_lowercase()))
+}
+
+/// Does a decoder that takes only 8 bit and 4:2:0 fail at this picture? Of H.264 that is rare (anime), so a file that does not say
+/// its depth counts as plain; of HEVC and the newer ones it is common.
+fn beyond_eight_bit(v: &StreamRow) -> bool {
+    let plain = v
+        .codec
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("h264"));
+    let profile = v.profile.as_deref().unwrap_or("").to_ascii_lowercase();
+    v.bit_depth.map_or(!plain, |b| b > 8)
+        || ["10", "12", "4:2:2", "4:4:4"]
+            .iter()
+            .any(|w| profile.contains(w))
 }
 
 fn audio_playable(a: &StreamRow, caps: &Capabilities) -> bool {
@@ -274,6 +314,9 @@ impl DirectPlayDecider {
                 subtitle: None,
             };
         };
+        if i.failed.contains(&PlayMethod::DirectPlay) {
+            reasons.push(Reason::PlaybackFailed);
+        }
         let words = container_words(&info.container, &ext);
         if !words.iter().any(|w| caps.containers.contains(w)) {
             reasons.push(Reason::ContainerUnsupported);
@@ -284,7 +327,9 @@ impl DirectPlayDecider {
             .find(|s| s.kind == Some(StreamKind::Video));
         if let Some(v) = video {
             if let Some(c) = &v.codec
-                && !caps.video_codecs.contains(&c.to_ascii_lowercase())
+                && (!caps.video_codecs.contains(&c.to_ascii_lowercase())
+                    || (caps.eight_bit_codecs.contains(&c.to_ascii_lowercase())
+                        && beyond_eight_bit(v)))
             {
                 reasons.push(Reason::VideoCodecUnsupported);
             }
@@ -297,7 +342,10 @@ impl DirectPlayDecider {
                 .video_range
                 .as_deref()
                 .is_some_and(|r| !r.eq_ignore_ascii_case("sdr"));
-            if (hdr && !caps.hdr) || (v.dv_profile.is_some() && !caps.dv && !caps.hdr) {
+            // Profile 5 is no HDR10 underneath: a browser that says "HDR" shows it in wrong colours. (Apps with a
+            // player of their own know the format.)
+            let green = v.dv_profile == Some(5) && caps.mse && !caps.dv;
+            if (hdr && !caps.hdr) || (v.dv_profile.is_some() && !caps.dv && !caps.hdr) || green {
                 reasons.push(Reason::HdrUnsupported);
             }
         }
@@ -312,6 +360,13 @@ impl DirectPlayDecider {
                 .is_some_and(|a| audio_playable(a, caps))
         {
             reasons.push(Reason::AudioCodecUnsupported);
+        } else if let Some(inside) = &caps.mkv_audio_codecs
+            && words.iter().any(|w| w == "mkv")
+            && !reasons.contains(&Reason::ContainerUnsupported)
+            && !lists(inside, stream_of(info, audio_index))
+        {
+            // The browser knows the sound, but not in a Matroska file: the film would play silently.
+            reasons.push(Reason::ContainerUnsupported);
         }
         // Only the line is too slow and nobody can convert: the file plays as it is (it may buffer),
         // and the reasons say so.
@@ -371,6 +426,7 @@ pub fn reason_word(r: Reason) -> &'static str {
         Reason::NotProbed => "not_probed",
         Reason::BitrateUnknown => "bitrate_unknown",
         Reason::DolbyVisionUnconvertible => "dolby_vision_unconvertible",
+        Reason::PlaybackFailed => "playback_failed",
         Reason::Unknown => "unknown",
     }
 }
@@ -530,7 +586,8 @@ impl PlaybackDecider for LadderDecider {
         let fixed = if !i.video_transcode_allowed {
             Some(Reason::TranscodingOff)
         } else {
-            crate::transcode::is_dv5(i.source).then_some(Reason::DolbyVisionUnconvertible)
+            (crate::transcode::is_dv5(i.source) && !i.dv5_convertible)
+                .then_some(Reason::DolbyVisionUnconvertible)
         };
         d.reasons.retain(|r| *r != Reason::NoTranscoder);
         let heavy = d.reasons.iter().any(is_heavy);
@@ -548,7 +605,14 @@ impl PlaybackDecider for LadderDecider {
             d.reasons.push(why);
         }
         let sub = chosen_subtitle(i).and_then(|st| subtitle_need(i, st));
-        if d.method == PlayMethod::DirectPlay {
+        // Copied picture and sound did not play either: only a converted picture is left.
+        let copy_failed = i
+            .failed
+            .iter()
+            .any(|m| matches!(m, PlayMethod::DirectStream | PlayMethod::RemuxAudio));
+        let needs_stream =
+            sub != Some(Reason::SubtitleBurnIn) && (sub.is_some() || audio_switch(i, &d));
+        if d.method == PlayMethod::DirectPlay && !(copy_failed && needs_stream) {
             if sub == Some(Reason::SubtitleBurnIn) {
                 if let Some(why) = fixed {
                     // Burning in needs a re-encode: play the file as it is, without that subtitle.
@@ -559,27 +623,38 @@ impl PlaybackDecider for LadderDecider {
                 }
                 d.method = PlayMethod::Transcode;
                 d.reasons.push(Reason::SubtitleBurnIn);
-            } else if sub.is_some() || audio_switch(i, &d) {
+            } else if needs_stream {
                 d.method = PlayMethod::DirectStream;
                 d.reasons.push(sub.unwrap_or(Reason::AudioTrackSelected));
+                fit_stream(i, &mut d, fixed.is_none());
             }
             return d;
         }
         // A too-high bitrate alone is no reason to refuse when video may not be re-encoded.
-        let video_bad =
-            d.reasons.iter().any(|r| VIDEO_BLOCKERS.contains(r)) || (heavy && fixed.is_none());
+        if copy_failed && !d.reasons.contains(&Reason::PlaybackFailed) {
+            d.reasons.push(Reason::PlaybackFailed);
+        }
+        let video_bad = copy_failed
+            || d.reasons.iter().any(|r| VIDEO_BLOCKERS.contains(r))
+            || (heavy && fixed.is_none());
         let audio_bad = d.reasons.contains(&Reason::AudioCodecUnsupported);
         let unprobed = d.reasons.contains(&Reason::NotProbed);
-        d.method = if video_bad || unprobed || sub == Some(Reason::SubtitleBurnIn) {
+        // A subtitle that cannot be drawn into the picture here costs the subtitle, never the film.
+        let burn =
+            sub == Some(Reason::SubtitleBurnIn) && (fixed.is_none() || video_bad || unprobed);
+        d.method = if video_bad || unprobed || burn {
             PlayMethod::Transcode
         } else if audio_bad {
             PlayMethod::RemuxAudio
         } else {
             PlayMethod::DirectStream
         };
-        if let Some(r) = sub {
+        if let Some(r) = sub.filter(|r| burn || *r != Reason::SubtitleBurnIn) {
             d.reasons.push(r);
+        } else if sub.is_some() {
+            d.reasons.extend(fixed.filter(|w| !d.reasons.contains(w)));
         }
+        fit_stream(i, &mut d, fixed.is_none());
         if d.method == PlayMethod::Transcode
             && let Some(why) = fixed
         {
@@ -590,6 +665,32 @@ impl PlaybackDecider for LadderDecider {
             }
         }
         d
+    }
+}
+
+/// What goes through untouched has to play in the stream too: a browser may know a codec in a file of its own and not
+/// in the pieces of a stream (MP3 or Opus in Safari).
+fn fit_stream(i: &PlanInput<'_>, d: &mut Decision, may_convert: bool) {
+    let Some(info) = &i.source.info else { return };
+    let caps = i.caps;
+    if d.method == PlayMethod::DirectStream
+        && let Some(codecs) = &caps.stream_audio_codecs
+        && !lists(codecs, stream_of(info, d.audio_index))
+    {
+        d.method = PlayMethod::RemuxAudio;
+        d.reasons.push(Reason::AudioCodecUnsupported);
+    }
+    let picture = info
+        .streams
+        .iter()
+        .find(|s| s.kind == Some(StreamKind::Video));
+    if may_convert
+        && matches!(d.method, PlayMethod::DirectStream | PlayMethod::RemuxAudio)
+        && let Some(codecs) = &caps.stream_video_codecs
+        && !lists(codecs, picture)
+    {
+        d.method = PlayMethod::Transcode;
+        d.reasons.push(Reason::VideoCodecUnsupported);
     }
 }
 
@@ -1018,6 +1119,23 @@ impl Core {
         subtitle_index: Option<u32>,
         burn_subtitle: bool,
     ) -> Result<(Decision, SourceView)> {
+        let ask = PlanAsk {
+            audio_index,
+            subtitle_index,
+            burn_subtitle,
+            failed: &[],
+        };
+        self.decide_plan_ask(session, s, caps, ask)
+    }
+
+    /// The decision for everything a plan can ask for.
+    pub fn decide_plan_ask(
+        &self,
+        session: &PlaySession,
+        s: &Session,
+        caps: &Capabilities,
+        ask: PlanAsk<'_>,
+    ) -> Result<(Decision, SourceView)> {
         let row = self.visible_row(s, session.item)?;
         let mut source = self.pick_source(&row, Some(session.file))?;
         self.add_wish(s, &row, std::slice::from_mut(&mut source))?;
@@ -1029,10 +1147,12 @@ impl Core {
         let input = PlanInput {
             caps,
             source: &source,
-            audio_index,
-            subtitle_index,
-            burn_subtitle,
+            audio_index: ask.audio_index,
+            subtitle_index: ask.subtitle_index,
+            burn_subtitle: ask.burn_subtitle,
             video_transcode_allowed: self.transcoding_enabled(),
+            dv5_convertible: crate::transcode::is_dv5(&source) && self.converts_dv5(),
+            failed: ask.failed,
         };
         // The stream itself refuses this person, so the plan must not promise one.
         let mut d = if self.transcoding_available() && !s.user.policy.enable_transcoding {
@@ -1272,6 +1392,180 @@ mod ladder_tests {
         }
     }
 
+    fn ask<'a>(caps: &'a Capabilities, source: &'a SourceView) -> PlanInput<'a> {
+        PlanInput {
+            caps,
+            source,
+            audio_index: None,
+            subtitle_index: None,
+            burn_subtitle: false,
+            video_transcode_allowed: true,
+            dv5_convertible: false,
+            failed: &[],
+        }
+    }
+
+    fn ladder(i: &PlanInput<'_>) -> Decision {
+        LadderDecider { transcoder: true }.decide(i)
+    }
+
+    #[test]
+    fn a_way_that_did_not_play_is_followed_by_the_next_one() {
+        let (caps, src) = (chrome(), source("mov,mp4", "h264", "aac", vec![]));
+        let after = |failed: &[PlayMethod], convert| {
+            let d = ladder(&PlanInput {
+                failed,
+                video_transcode_allowed: convert,
+                ..ask(&caps, &src)
+            });
+            (d.method, d.reasons)
+        };
+        use PlayMethod::{DirectPlay, DirectStream, NeedsPlayer, Transcode};
+        assert_eq!(after(&[], true), (DirectPlay, vec![]));
+        let why = vec![Reason::PlaybackFailed];
+        assert_eq!(after(&[DirectPlay], true), (DirectStream, why.clone()));
+        assert_eq!(after(&[DirectPlay], false), (DirectStream, why.clone()));
+        assert_eq!(after(&[DirectPlay, DirectStream], true), (Transcode, why));
+        let (method, why) = after(&[DirectPlay, DirectStream], false);
+        assert_eq!(method, NeedsPlayer);
+        assert!(why.contains(&Reason::TranscodingOff));
+    }
+
+    #[test]
+    fn sound_that_is_silent_in_matroska_gets_another_container() {
+        let firefox = Capabilities {
+            containers: vec!["mkv".into(), "mp4".into()],
+            audio_codecs: vec!["aac".into(), "mp3".into()],
+            mkv_audio_codecs: Some(vec!["aac".into()]),
+            ..chrome()
+        };
+        let of = |sound| {
+            ladder(&ask(
+                &firefox,
+                &source("matroska,webm", "h264", sound, vec![]),
+            ))
+        };
+        assert_eq!(of("aac").method, PlayMethod::DirectPlay);
+        let d = of("mp3");
+        assert_eq!(
+            (d.method, d.reasons),
+            (PlayMethod::DirectStream, vec![Reason::ContainerUnsupported])
+        );
+        // A player that says nothing about it gets the file, as before.
+        let silent = Capabilities {
+            mkv_audio_codecs: None,
+            ..firefox.clone()
+        };
+        let src = source("matroska,webm", "h264", "mp3", vec![]);
+        assert_eq!(ladder(&ask(&silent, &src)).method, PlayMethod::DirectPlay);
+    }
+
+    #[test]
+    fn only_what_plays_in_a_stream_goes_through_untouched() {
+        let safari = Capabilities {
+            containers: vec!["mp4".into(), "webm".into()],
+            video_codecs: vec!["h264".into(), "vp9".into()],
+            audio_codecs: vec!["aac".into(), "mp3".into()],
+            stream_audio_codecs: Some(vec!["aac".into()]),
+            stream_video_codecs: Some(vec!["h264".into()]),
+            ..chrome()
+        };
+        let of = |video, sound| {
+            ladder(&ask(
+                &safari,
+                &source("matroska,webm", video, sound, vec![]),
+            ))
+            .method
+        };
+        assert_eq!(of("h264", "aac"), PlayMethod::DirectStream);
+        assert_eq!(of("h264", "mp3"), PlayMethod::RemuxAudio);
+        assert_eq!(of("vp9", "aac"), PlayMethod::Transcode);
+    }
+
+    #[test]
+    fn a_picture_deeper_than_the_decoder_takes_is_converted() {
+        let of = |codec: &str, depth, said: bool| {
+            let mut src = source("mov,mp4", codec, "aac", vec![]);
+            if let Some(i) = src.info.as_mut() {
+                i.streams[0].bit_depth = depth;
+            }
+            let caps = Capabilities {
+                video_codecs: vec!["h264".into(), "hevc".into()],
+                eight_bit_codecs: if said { vec![codec.into()] } else { vec![] },
+                ..chrome()
+            };
+            ladder(&ask(&caps, &src)).method
+        };
+        use PlayMethod::{DirectPlay, Transcode};
+        assert_eq!(of("h264", Some(8), true), DirectPlay);
+        assert_eq!(of("h264", None, true), DirectPlay);
+        assert_eq!(of("h264", Some(10), true), Transcode);
+        assert_eq!(of("h264", Some(10), false), DirectPlay, "not said");
+        assert_eq!(of("hevc", Some(8), true), DirectPlay);
+        assert_eq!(of("hevc", None, true), Transcode);
+        assert_eq!(of("hevc", Some(10), true), Transcode);
+    }
+
+    #[test]
+    fn dolby_vision_5_is_converted_where_the_colours_come_out_right() {
+        let mut src = source("mov,mp4", "hevc", "aac", vec![]);
+        if let Some(i) = src.info.as_mut() {
+            i.streams[0].dv_profile = Some(5);
+            i.streams[0].video_range = Some("DolbyVision".into());
+        }
+        // A browser that shows HDR would show this one in green.
+        let caps = Capabilities {
+            video_codecs: vec!["hevc".into()],
+            hdr: true,
+            mse: true,
+            ..chrome()
+        };
+        let of = |dv5_convertible| {
+            ladder(&PlanInput {
+                dv5_convertible,
+                ..ask(&caps, &src)
+            })
+        };
+        assert_eq!(of(true).method, PlayMethod::Transcode);
+        let d = of(false);
+        assert_eq!(d.method, PlayMethod::NeedsPlayer);
+        assert!(d.reasons.contains(&Reason::DolbyVisionUnconvertible));
+        // An app with a player of its own knows the format.
+        let app = Capabilities {
+            mse: false,
+            ..caps.clone()
+        };
+        assert_eq!(ladder(&ask(&app, &src)).method, PlayMethod::DirectPlay);
+    }
+
+    #[test]
+    fn a_subtitle_that_cannot_be_drawn_in_never_costs_the_film() {
+        // Safari and a Matroska file with DVD subtitles, no conversion of pictures allowed.
+        let caps = Capabilities {
+            containers: vec!["mp4".into()],
+            ..chrome()
+        };
+        let sub = stream(2, StreamKind::Subtitle, "dvd_subtitle");
+        let src = source("matroska,webm", "h264", "aac", vec![sub]);
+        let i = PlanInput {
+            subtitle_index: Some(2),
+            video_transcode_allowed: false,
+            ..ask(&caps, &src)
+        };
+        let d = ladder(&i);
+        assert_eq!(d.method, PlayMethod::DirectStream);
+        assert!(d.reasons.contains(&Reason::TranscodingOff));
+        assert_eq!(
+            subtitle_outcome(&i, &d).map(|s| s.delivery),
+            Some(SubtitleDelivery::NeedsTranscode)
+        );
+        let on = PlanInput {
+            video_transcode_allowed: true,
+            ..i
+        };
+        assert_eq!(ladder(&on).method, PlayMethod::Transcode);
+    }
+
     fn source(container: &str, video: &str, audio: &str, extra: Vec<StreamRow>) -> SourceView {
         let mut streams = vec![
             stream(0, StreamKind::Video, video),
@@ -1351,6 +1645,8 @@ mod ladder_tests {
             subtitle_index: sub,
             burn_subtitle: false,
             video_transcode_allowed: allowed,
+            dv5_convertible: false,
+            failed: &[],
         })
     }
 
@@ -1453,6 +1749,8 @@ mod ladder_tests {
                 subtitle_index: None,
                 burn_subtitle: false,
                 video_transcode_allowed: true,
+                dv5_convertible: false,
+                failed: &[],
             })
             .method
             == PlayMethod::DirectPlay
@@ -1588,6 +1886,10 @@ mod ladder_tests {
             (d.method, d.reasons.last()),
             (PlayMethod::DirectStream, Some(&Reason::AudioTrackSelected))
         );
+        // And when that stream did not start: the picture is converted, not the same way again.
+        let mut i = ask(&c, &src);
+        (i.audio_index, i.failed) = (Some(2), &[PlayMethod::DirectStream]);
+        assert_eq!(ladder(&i).method, PlayMethod::Transcode);
         // Text subtitle the browser renders as VTT: extraction = remux stage (plan 2.6).
         let d = run(true, &c, &src, None, Some(3));
         assert_eq!(
@@ -1624,6 +1926,8 @@ mod ladder_tests {
             subtitle_index: Some(sub),
             burn_subtitle: burn,
             video_transcode_allowed: allowed,
+            dv5_convertible: false,
+            failed: &[],
         };
         let mut d = LadderDecider { transcoder: t }.decide(&input);
         d.subtitle = subtitle_outcome(&input, &d);
@@ -1693,6 +1997,8 @@ mod ladder_tests {
                 subtitle_index: sub,
                 burn_subtitle: false,
                 video_transcode_allowed: true,
+                dv5_convertible: false,
+                failed: &[],
             };
             let mut d = decide_without_right(&input);
             d.subtitle = subtitle_outcome(&input, &d);
@@ -1902,6 +2208,8 @@ mod ladder_tests {
             subtitle_index: None,
             burn_subtitle: false,
             video_transcode_allowed: true,
+            dv5_convertible: false,
+            failed: &[],
         });
         assert_eq!((d.method, d.audio_index), (PlayMethod::DirectPlay, Some(1)));
         // A second German track the client decodes comes before a conversion.

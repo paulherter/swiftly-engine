@@ -4,7 +4,6 @@
   import { v1 } from '#lib/api/client';
   import type { RequestRow } from '#lib/api/types';
   import { playingLine } from '#lib/admin-labels';
-  import { count } from '#lib/format';
   import { t } from '#lib/i18n';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
@@ -14,6 +13,7 @@
   import { href } from '#lib/settings/pages';
   import { watching } from '#lib/settings/values';
   import { place } from '#lib/settings/place.svelte';
+  import Warnings from '#lib/settings/Warnings.svelte';
   import Wait from '#lib/settings/Wait.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
   import ApproveSheet from '#lib/ui/ApproveSheet.svelte';
@@ -24,7 +24,6 @@
 
   let view = $state<Load<Overview>>(loading);
   let waiting = $state<RequestRow[]>([]);
-  let channels = $state(0);
   let names = $state<Record<string, string>>({});
   let approving = $state<RequestRow | null>(null);
   let declining = $state<RequestRow | null>(null);
@@ -41,7 +40,6 @@
   }
   onMount(() => {
     void load();
-    v1.liveInfo().then((l) => (channels = l.channels), () => undefined);
     const timer = setInterval(() => {
       if (!document.hidden) void load(true);
     }, 5000);
@@ -84,6 +82,7 @@
 
 <Wait {view} again={() => void load()}>
   {#snippet children(o)}
+    <Warnings />
     <Cells title={t('Schauen gerade')}>
       {#each o.playing as p (p.id)}
         <Cell title={line(p)} sub={`${p.user} · ${at(p)}`} value={how(p.method)} class="now">
@@ -93,7 +92,7 @@
       {:else}{#if !o.liveTv}<Cell tone="nix" title={t('Gerade schaut niemand')} />{/if}{/each}
       {#if o.liveTv}<Cell n="livetv" title={t('Live TV')} value={watching(o.liveTv)} />{/if}
     </Cells>
-    <Cells title={t('Wartet auf dich')}>
+    {#if waiting.length}<Cells title={t('Wartet auf dich')}>
       {#each waiting as r (r.id)}
         <Cell title={r.title} sub={[kindWord(r), r.userId && names[r.userId] ? t('Von {name}', { name: names[r.userId] }) : ''].filter(Boolean).join(' · ')}>
           {#snippet head()}<span class="s-mini-p s-c" use:poster={r.poster}></span>{/snippet}
@@ -104,13 +103,8 @@
             </span>
           {/snippet}
         </Cell>
-      {:else}<Cell tone="nix" title={t('Nichts offen')} />{/each}
-    </Cells>
-    <Cells title={t('Auf dem Server')}>
-      <Cell n="movies" title={t('Filme')} value={count(o.counts.movies)} />
-      <Cell n="series" title={t('Serien')} value={count(o.counts.series)} />
-      <Cell n="livetv" title={t('Sender')} value={count(channels)} />
-    </Cells>
+      {/each}
+    </Cells>{/if}
     <Cells><Cell n="hist" title={t('Aktivität')} end="go" href={href('overview/activity')} /></Cells>
   {/snippet}
 </Wait>

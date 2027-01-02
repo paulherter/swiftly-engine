@@ -38,6 +38,7 @@ fn fill(path: &str, id: &str) -> String {
         .replace("{token}", &"0".repeat(64))
         .replace("{kind}", "primary")
         .replace("{code}", "ABC123")
+        .replace("{nonce}", "abc")
         .replace("{mbid}", "aaaaaaaa-1111-1111-1111-111111111111")
         .replace("{sig}", "abc")
         .replace("{device}", id)

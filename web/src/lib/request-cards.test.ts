@@ -61,8 +61,8 @@ describe('the two rows', () => {
 
 describe('the words', () => {
   it('seasons in a row are one span', () => {
-    expect(seasonsText([4, 1, 2, 3, 6])).toBe(t('Staffel {n}', { n: '1–4, 6' }));
-    expect(seasonsText([2, 1])).toBe(t('Staffel {n}', { n: '1, 2' }));
+    expect(seasonsText([4, 1, 2, 3, 6])).toBe(t('Staffeln {n}', { n: '1–4, 6' }));
+    expect(seasonsText([2, 1])).toBe(t('Staffeln {n}', { n: '1, 2' }));
     expect(seasonsText([0])).toBe(t('Specials'));
     expect(seasonsText([0, 2])).toBe(`${t('Staffel {n}', { n: 2 })}, ${t('Specials')}`);
   });

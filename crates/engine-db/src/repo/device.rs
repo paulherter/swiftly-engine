@@ -1,4 +1,4 @@
-use engine_domain::{Device, EngineError, Id, Result};
+use engine_domain::{Device, EngineError, Id, Known, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::sql::{DbResult, get_id, idb};
@@ -69,6 +69,77 @@ pub fn replace_on_login(tx: &mut Tx<'_>, device: &Device) -> Result<()> {
             ],
         )
         .db()?;
+    Ok(())
+}
+
+/// So many devices and so many addresses of one person are remembered, and for so long.
+const KNOWN_KEPT: i64 = 40;
+const KNOWN_MS: i64 = 180 * 24 * 3600 * 1000;
+const DAY_MS: i64 = 24 * 3600 * 1000;
+/// No device calls itself by a longer name.
+const KNOWN_LEN: usize = 300;
+
+/// Who signed out is remembered in `sign_in_known`; a device that is signed in tells its newest address.
+pub fn known(c: &Connection, user: Id, device: &str, address: &str, since: i64) -> Result<Known> {
+    c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM sign_in_known WHERE user_id = ?1 AND kind = 'device' AND value = ?2 AND at >= ?4), \
+           EXISTS (SELECT 1 FROM sign_in_known WHERE user_id = ?1 AND kind = 'address' AND value = ?3 AND at >= ?4) \
+           OR EXISTS (SELECT 1 FROM device WHERE user_id = ?1 AND last_ip = ?3 AND last_seen_at >= ?4 AND pin_login = 0)",
+    )
+    .db()?
+    .query_row(params![idb(&user), device, address, since], |r| {
+        Ok(Known {
+            device: r.get(0)?,
+            address: r.get(1)?,
+        })
+    })
+    .db()
+}
+
+fn known_values<'a>(
+    device: &'a str,
+    address: &'a str,
+) -> impl Iterator<Item = (&'static str, &'a str)> {
+    [("device", device), ("address", address)]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty() && v.len() <= KNOWN_LEN)
+}
+
+/// Nothing to write: both were noted within the last day.
+pub fn noted(c: &Connection, user: Id, device: &str, address: &str, now: i64) -> Result<bool> {
+    let mut st = c
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM sign_in_known WHERE user_id = ?1 AND kind = ?2 AND value = ?3 AND at > ?4)",
+        )
+        .db()?;
+    for (kind, value) in known_values(device, address) {
+        let there: bool = st
+            .query_row(params![idb(&user), kind, value, now - DAY_MS], |r| r.get(0))
+            .db()?;
+        if !there {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn note_known(tx: &mut Tx<'_>, user: Id, device: &str, address: &str, now: i64) -> Result<()> {
+    for (kind, value) in known_values(device, address) {
+        tx.conn()
+            .execute(
+                "INSERT INTO sign_in_known(user_id, kind, value, at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(user_id, kind, value) DO UPDATE SET at = excluded.at",
+                params![idb(&user), kind, value, now],
+            )
+            .db()?;
+        tx.conn()
+            .execute(
+                "DELETE FROM sign_in_known WHERE user_id = ?1 AND kind = ?2 AND (at < ?3 OR value NOT IN \
+                   (SELECT value FROM sign_in_known WHERE user_id = ?1 AND kind = ?2 ORDER BY at DESC LIMIT ?4))",
+                params![idb(&user), kind, now - KNOWN_MS, KNOWN_KEPT],
+            )
+            .db()?;
+    }
     Ok(())
 }
 

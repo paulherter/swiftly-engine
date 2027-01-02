@@ -274,6 +274,7 @@ async fn music_items(
                 state: None,
                 limit: 100,
                 offset: 0,
+                no_groups: true,
             },
         )
     })
@@ -326,6 +327,7 @@ async fn top_artist_items(
                 state: None,
                 limit: 100,
                 offset: 0,
+                no_groups: true,
             },
         )
     })

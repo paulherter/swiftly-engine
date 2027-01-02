@@ -12,7 +12,7 @@ use engine_domain::roots::{rewrite_prefix, validate_roots};
 use engine_domain::{
     ApiKey, ApiKeyRepo, Candidate, ChildCounts, Device, DeviceRepo, DirRef, DirRepo, DirRow,
     EngineError, FileRepo, FileRow, Id, ImageOwner, ImageRepo, ImageRow, ItemKind, ItemQuery,
-    ItemRepo, ItemRow, ItemUpsert, JobKind, JobRepo, JobRow, JobSpec, JobState, Library,
+    ItemRepo, ItemRow, ItemUpsert, JobKind, JobRepo, JobRow, JobSpec, JobState, Known, Library,
     LibraryRepo, MissingTitle, MissingTitles, NewLibrary, NewUser, Page, ParentRef, PlayEvent,
     PlayEventRepo, Policy, Provider, ProviderRef, ProviderRefRepo, Result, RootChange, ScanState,
     SeriesStatus, SettingRepo, SortField, SortOrder, SyncBatch, SyncChange, SyncPos, SyncRepo,
@@ -35,6 +35,8 @@ pub struct FakeRepos {
 #[derive(Clone)]
 struct State {
     counter: u128,
+    heard: std::collections::BTreeSet<(Id, String, i64)>,
+    dismissed: BTreeMap<(Id, String), i64>,
     /// Rows handed out by `ItemRepo::query`.
     listed: usize,
     now: i64,
@@ -51,6 +53,7 @@ struct State {
     /// alias -> user
     user_aliases: BTreeMap<Id, Id>,
     devices: BTreeMap<Id, Device>,
+    known: BTreeMap<(Id, &'static str, String), i64>,
     api_keys: BTreeMap<Id, ApiKey>,
     play_events: Vec<PlayEvent>,
     /// (user, artist) -> day the follow started.
@@ -224,6 +227,7 @@ impl State {
         &self,
         i: &ItemRow,
         f: &engine_domain::ItemFilter,
+        by_episodes: bool,
         data: Option<&UserItemData>,
     ) -> bool {
         use engine_domain::{LIKED_RATING, Resolution, StreamKind, fold_name};
@@ -242,10 +246,21 @@ impl State {
                 _ => None,
             }
         };
+        let episode_of = |e: Id| {
+            let up = |x: Id| self.items.get(&x).and_then(|x| x.parent_id);
+            self.items
+                .get(&e)
+                .is_some_and(|e| e.kind == ItemKind::Episode)
+                && (up(e) == Some(i.id) || up(e).and_then(up) == Some(i.id))
+        };
         let streams = |kind: StreamKind| {
+            let shared = by_episodes && i.kind == ItemKind::Series && kind != StreamKind::Subtitle;
             self.files
                 .values()
-                .filter(|f| f.item_id == Some(i.id) && f.missing_since.is_none())
+                .filter(move |f| {
+                    f.item_id == Some(i.id) || (shared && f.item_id.is_some_and(episode_of))
+                })
+                .filter(|f| f.missing_since.is_none())
                 .filter_map(|f| self.media.get(&f.id))
                 .flat_map(|m| &m.streams)
                 .filter(move |s| s.kind == Some(kind))
@@ -301,6 +316,11 @@ impl State {
                 || streams(StreamKind::Video)
                     .filter_map(|s| Some(Resolution::of(s.width?, s.height?)))
                     .any(|r| f.resolutions.contains(&r)))
+            && (f.audio.is_empty()
+                || streams(StreamKind::Audio).any(|s| {
+                    let code = s.language.as_deref().map(str::to_lowercase);
+                    code.is_some_and(|c| f.audio.contains(&c))
+                }))
             && f.is_liked.is_none_or(|v| {
                 data.is_some_and(|d| d.is_favorite || d.rating.is_some_and(|r| r >= LIKED_RATING))
                     == v
@@ -835,6 +855,8 @@ impl FakeRepos {
     pub fn new() -> Self {
         FakeRepos {
             state: Arc::new(Mutex::new(State {
+                heard: std::collections::BTreeSet::new(),
+                dismissed: BTreeMap::new(),
                 counter: 0x1000,
                 listed: 0,
                 now: 1_000_000,
@@ -849,6 +871,7 @@ impl FakeRepos {
                 users: BTreeMap::new(),
                 user_aliases: BTreeMap::new(),
                 devices: BTreeMap::new(),
+                known: BTreeMap::new(),
                 api_keys: BTreeMap::new(),
                 play_events: Vec::new(),
                 follows: BTreeMap::new(),
@@ -1849,7 +1872,10 @@ impl ItemRepo for FakeRepos {
                 };
                 query.genres.is_empty() || effective.iter().any(|x| query.genres.contains(x))
             })
-            .filter(|i| state.passes(i, &query.filter, data_of(i)))
+            .filter(|i| {
+                let by_episodes = query.kinds.contains(&ItemKind::Series);
+                state.passes(i, &query.filter, by_episodes, data_of(i))
+            })
             .filter(|i| query.ids.is_empty() || wanted_ids.contains(&i.id))
             .filter(|i| query.years.is_empty() || i.year.is_some_and(|y| query.years.contains(&y)))
             .filter(|i| {
@@ -2000,6 +2026,31 @@ impl ItemRepo for FakeRepos {
                     SortField::DatePlayed => data_of(a)
                         .and_then(|d| d.last_played_at)
                         .cmp(&data_of(b).and_then(|d| d.last_played_at)),
+                    SortField::DateSeen => {
+                        let seen = |r: &ItemRow| {
+                            let below = |at: Option<Id>| {
+                                at == Some(r.id)
+                                    || at
+                                        .and_then(|p| state.items.get(&p))
+                                        .is_some_and(|p| p.parent_id == Some(r.id))
+                            };
+                            if r.kind != ItemKind::Series {
+                                return data_of(r).and_then(|d| d.last_played_at);
+                            }
+                            state
+                                .items
+                                .values()
+                                .filter(|e| e.kind == ItemKind::Episode && below(e.parent_id))
+                                .filter_map(|e| data_of(e)?.last_played_at)
+                                .max()
+                        };
+                        let (x, y) = (seen(a), seen(b));
+                        // Never watched comes last in both directions.
+                        if x.is_none() != y.is_none() {
+                            return x.is_none().cmp(&y.is_none());
+                        }
+                        x.cmp(&y)
+                    }
                     SortField::DateFavorited => data_of(a)
                         .and_then(|d| d.favorited_at)
                         .cmp(&data_of(b).and_then(|d| d.favorited_at)),
@@ -2021,7 +2072,7 @@ impl ItemRepo for FakeRepos {
             order.then(a.id.cmp(&b.id))
         });
         let total = rows.len() as u64;
-        let limit = query.limit.min(ItemQuery::MAX_LIMIT) as usize;
+        let limit = query.limit.min(query.most()) as usize;
         let items = rows
             .into_iter()
             .skip(query.start as usize)
@@ -2458,7 +2509,7 @@ impl UserRepo for FakeRepos {
             auth_provider: "local".to_owned(),
             pin_hash: None,
             policy: new.policy,
-            config: serde_json::Value::Object(serde_json::Map::new()),
+            config: engine_domain::start_config(),
             created_at: new.now,
             last_login_at: None,
             failed_logins: 0,
@@ -2665,6 +2716,34 @@ impl PlayEventRepo for FakeRepos {
 }
 
 impl DeviceRepo for FakeRepos {
+    fn known(&self, user: Id, device_id: &str, address: &str, since: i64) -> Result<Known> {
+        let state = self.lock();
+        let noted = |kind, value: &str| {
+            let at = state.known.get(&(user, kind, value.to_owned()));
+            at.is_some_and(|at| *at >= since)
+        };
+        Ok(Known {
+            device: noted("device", device_id),
+            address: noted("address", address)
+                || state.devices.values().any(|d| {
+                    d.user_id == user
+                        && d.last_ip.as_deref() == Some(address)
+                        && d.last_seen_at >= since
+                        && !d.pin_login
+                }),
+        })
+    }
+
+    fn note_known(&self, user: Id, device_id: &str, address: &str, now: i64) -> Result<()> {
+        let mut state = self.lock();
+        for (kind, value) in [("device", device_id), ("address", address)] {
+            if !value.is_empty() {
+                state.known.insert((user, kind, value.to_owned()), now);
+            }
+        }
+        Ok(())
+    }
+
     fn replace_on_login(&self, device: Device) -> Result<Device> {
         let mut state = self.lock();
         let replaced: Vec<Id> = state
@@ -2801,6 +2880,22 @@ impl UserItemDataRepo for FakeRepos {
         state.user_rev.insert(slot.clone(), rev);
         state.user_data.insert(slot, data);
         Ok(())
+    }
+
+    fn note_heard(&self, user: Id, content_key: &str, at: i64) -> Result<bool> {
+        Ok(self.lock().heard.insert((user, content_key.to_owned(), at)))
+    }
+
+    fn dismiss_next(&self, user: Id, series_key: &str, at: i64) -> Result<()> {
+        let slot = (user, series_key.to_owned());
+        self.lock().dismissed.insert(slot, at);
+        Ok(())
+    }
+
+    fn dismissed_next(&self, user: Id) -> Result<HashMap<String, i64>> {
+        let all = &self.lock().dismissed;
+        let mine = all.iter().filter(|((u, _), _)| *u == user);
+        Ok(mine.map(|((_, k), at)| (k.clone(), *at)).collect())
     }
 
     fn get_many(&self, user: Id, content_keys: &[String]) -> Result<Vec<UserItemData>> {
@@ -3390,7 +3485,7 @@ impl engine_domain::music_requests::MusicRequestRepo for FakeRepos {
 }
 
 fn sees(state: &State, policy: &Policy, row: &ItemRow) -> bool {
-    (!policy.has_tag_rules() || policy.tags_allow(&state.inherited_tags(row.id)))
+    (!policy.is_limited() || policy.tags_allow(&state.inherited_tags(row.id)))
         && policy.can_see_inherited(row, || {
             engine_domain::inherited_rating(row, |id| state.items.get(&id).cloned())
         })

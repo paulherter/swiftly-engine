@@ -14,7 +14,7 @@ import { musicApi } from './music';
 
 export { ApiError, auth, call, engineUrl, root } from './core';
 export { imageUrl, posterUrl, stillUrl, userImageUrl, type ImageKind, type Marked, type OutsideSize } from './items';
-export { browserCapabilities, forgetLineSpeed, measureBandwidth, networkNo } from './playback';
+export { browserCapabilities, forgetLineSpeed, measureBandwidth, networkNo, noteLineSpeed } from './playback';
 export { quickConnect, type QcStart, type QcUser } from './auth';
 
 export const v1 = { ...authApi, ...itemsApi, ...playbackApi, ...requestsApi, ...issuesApi, ...setupApi, ...importApi, ...inviteApi, ...playlistsApi, ...identifyApi, ...liveApi, ...musicApi };

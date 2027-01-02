@@ -265,7 +265,7 @@
           <div class="chl">{#each Array(8) as _, n (n)}<div class="chan"><span class="s-sk s-c wb"></span><span class="two"><span class="s-sk s-c wt"></span><span class="s-sk s-c wt"></span></span></div>{/each}</div>
         {/if}
       {/snippet}
-      {#snippet empty()}<div class="s-page mid"><State n="livetv" title={t('Noch keine Sender')} text={t('Ein Verwalter kann einen Tuner oder eine Senderliste hinzufügen.')} /></div>{/snippet}
+      {#snippet empty()}<div class="s-page mid"><State n="livetv" title={t('Noch keine Sender')} text={t('Ein Administrator kann einen Tuner oder eine Senderliste hinzufügen.')} /></div>{/snippet}
     </StateView>
   {/if}
 </div>

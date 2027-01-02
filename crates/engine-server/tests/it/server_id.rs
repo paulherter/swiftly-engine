@@ -1,6 +1,6 @@
 //! WP4 (switch from Jellyfin): the admin takes over Jellyfin's server id before any app signed
-//! in; after one more device it is locked (409). The id shows in `GET /System/Info/Public` from the
-//! next start. The env override is covered by the unit test next to `server_id` in `lib.rs`.
+//! in; after one more device it is locked (409). The id shows in `GET /System/Info/Public` at
+//! once and after a restart. The env override is covered by the unit test next to `server_id` in `lib.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use axum::Router;
@@ -108,7 +108,9 @@ async fn server_id_is_taken_over_before_any_app_and_locked_after() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v["restartRequired"], true);
+    assert_eq!(v["restartRequired"], false);
+    let (_, now) = send(r, Method::GET, "/System/Info/Public", None, None).await;
+    assert!(same_id(now["Id"].as_str().unwrap(), JELLYFIN_ID), "{now}");
     // Same call again is fine while still no other device.
     let (st, _) = send(
         r,

@@ -236,7 +236,7 @@ fn trickplay_reasons_are_german() {
     );
     assert_eq!(
         trickplay_reason_text("no room in the cache"),
-        "Im Zwischenspeicher ist kein Platz."
+        "Zu wenig freier Speicher."
     );
     assert!(trickplay_reason_text("").contains("Protokoll"));
 }

@@ -451,6 +451,7 @@ impl Core {
             },
         );
         self.inner.plans.drop_devices(ids);
+        self.syncplay_devices_gone(ids);
         self.drop_live_streams(ids);
         self.inner.hub.sessions_changed();
     }
@@ -485,6 +486,18 @@ impl Core {
             .ok()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| self.config().server_name.clone())
+    }
+
+    /// What the set-up puts into the field for the name: the name somebody gave the server, else the
+    /// one of the computer.
+    pub fn suggested_server_name(&self) -> String {
+        let now = self.server_name();
+        if now != crate::DEFAULT_SERVER_NAME {
+            return now;
+        }
+        let host = crate::called::host();
+        host.and_then(|h| crate::called::readable(&h))
+            .unwrap_or(now)
     }
 
     /// Administrators only; logged. One line of 1 to 64 characters. Answers the name as it is kept.

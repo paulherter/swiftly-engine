@@ -1,8 +1,11 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
+  import { page } from '$app/state';
   import { v1 } from '#lib/api/client';
   import { requestsApi } from '#lib/api/requests';
-  import type { DiscoverCard, RequestRow } from '#lib/api/types';
+  import type { Deletion, DiscoverCard, RequestRow } from '#lib/api/types';
   import { t } from '#lib/i18n';
   import { openMenu } from '#lib/parts/menu';
   import State from '#lib/parts/State.svelte';
@@ -12,12 +15,20 @@
   import { follow, isTold, onItsWay, place } from '#lib/state/request-live';
   import { askedRows, manyPeople } from '#lib/request-cards';
   import { requestsFlag } from '#lib/state/requests.svelte';
+  import { deletionRows, deletionWord, isMusic } from '#lib/deletions';
+  import { queryParam } from '#lib/format';
+  import { events } from '#lib/state/events';
+  import { features } from '#lib/state/features.svelte';
+  import DeleteSheet from '#lib/title/DeleteSheet.svelte';
+  import { removalFor, type Removal } from '#lib/title/removal.svelte';
   import { session } from '#lib/state/session.svelte';
   import { Found } from '#lib/state/found.svelte';
   import DiscoverRows from '#lib/ui/DiscoverRows.svelte';
   import AskedCard from '#lib/ui/AskedCard.svelte';
+  import DeletionSheet from '#lib/ui/DeletionSheet.svelte';
   import Rail from '#lib/ui/Rail.svelte';
   import RequestSheet from '#lib/ui/RequestSheet.svelte';
+  import RequestsOff from '#lib/ui/RequestsOff.svelte';
   import StateView from '#lib/ui/StateView.svelte';
 
   // Requests of films and series: what waits for a manager, what was asked for last, and what there is to ask for.
@@ -93,6 +104,51 @@
     ).stop;
   });
 
+  // Wishes for titles to be deleted, in the same rows.
+  let wishes = $state<Deletion[]>([]);
+  const manage = $derived(view.kind === 'ready' && view.data.manage);
+  const dels = $derived(deletionRows(wishes.filter((d) => !isMusic(d)), manage));
+  const delNames = $derived(names || wishes.some((d) => d.people?.some((p) => p.userId !== session.user?.id)));
+  async function loadWishes() {
+    await features.known();
+    if (!features.deleteRequests) return;
+    // The open ones can be old: they are never behind the newest of all.
+    const l = await Promise.all([v1.deletions('open'), v1.deletions()]).catch(() => null);
+    if (l) wishes = l.flat();
+  }
+  $effect(() => {
+    if (!ready) return;
+    untrack(() => void loadWishes());
+    return events.on('delete_request', () => void loadWishes());
+  });
+  let openId = $state('');
+  // ?d=<id>: a notice leads here.
+  // Only an address that names one opens it: the address of a window that was just closed goes a moment later.
+  $effect(() => {
+    const d = queryParam(page.url, 'd');
+    if (d) openId = d;
+  });
+  const opened = $derived(wishes.find((d) => d.id === openId));
+  // A wish for music is decided among the requests for music.
+  $effect(() => {
+    if (opened && isMusic(opened)) void goto(`${resolve('/music/requests')}?d=${opened.id}`, { replace: true });
+  });
+  function shut() {
+    openId = '';
+    if (queryParam(page.url, 'd')) void goto(resolve('/requests'), { replace: true, reset: false });
+  }
+  let removal = $state.raw<Removal | null>(null);
+  const removed = $derived(removal?.rev ?? 0);
+  $effect(() => {
+    if (removed) untrack(() => void loadWishes());
+  });
+  /** Both kinds by their day. */
+  const latest = $derived([...(asked?.latest ?? []), ...dels.latest.map((d) => ({ key: d.id, at: d.createdAt, deletion: d }))].sort((a, b) => b.at - a.at));
+  function decided(d: Deletion | null) {
+    if (d) toast(deletionWord(d).text, 'check');
+    void loadWishes();
+  }
+
   // Right click on a title nobody asked for: ask at once, or keep it for later.
   let kept = $state<KeptMap>({});
   let asking = $state<DiscoverCard | null>(null);
@@ -126,17 +182,20 @@
 
 {#if asking}<RequestSheet card={asking} done={() => void tick().then(() => (toast(t('Angefragt')), load()))} late={() => void load()} close={() => (asking = null)} />{/if}
 
+{#if opened && !isMusic(opened)}{@const d = opened}<DeletionSheet deletion={d} {manage} remove={session.user?.isAdmin ? () => (removal = removalFor(d)) : undefined} changed={decided} close={shut} />{/if}
+{#if removal}<DeleteSheet {removal} close={() => ((removal = null), void loadWishes())} />{/if}
+
 {#if view.kind === 'ready'}
   {@const d = view.data}
-  {@const none = d.waiting.length === 0 && d.latest.length === 0}
+  {@const none = d.waiting.length === 0 && d.latest.length === 0 && !dels.waiting.length && !dels.latest.length}
   <div class="rows">
     {#if none}<div class="none s-page"><State n="requests" title={t('Noch keine Anfragen')} /></div>{/if}
-    {#if asked?.waiting.length}<Rail title={t('Wartet auf dich')} shape="land">{#each asked.waiting as card (card.key)}<AskedCard {card} {names} />{/each}</Rail>{/if}
-    {#if asked?.latest.length}<Rail title={t('Zuletzt angefragt')} shape="land">{#each asked.latest as card (card.key)}<AskedCard {card} {names} />{/each}</Rail>{/if}
+    {#if asked?.waiting.length || dels.waiting.length}<Rail title={t('Wartet auf dich')} shape="land">{#each dels.waiting as x (x.id)}<AskedCard deletion={x} names={delNames} pick={() => (openId = x.id)} />{/each}{#each asked?.waiting ?? [] as card (card.key)}<AskedCard {card} {names} />{/each}</Rail>{/if}
+    {#if asked?.latest.length || dels.latest.length}<Rail title={t('Zuletzt angefragt')} shape="land">{#each latest as x (x.key)}{#if 'deletion' in x}{@const d = x.deletion}<AskedCard deletion={d} names={delNames} pick={() => (openId = d.id)} />{:else}<AskedCard card={x} {names} />{/if}{/each}</Rail>{/if}
     <DiscoverRows {found} asked={[...d.waiting, ...d.latest]} {gone} {news} {menu} />
   </div>
 {:else if view.kind === 'off'}
-  <div class="mid s-page"><State n="requests" title={t('Anfragen sind aus')} text={t('Ein Verwalter kann sie einschalten.')} /></div>
+  <div class="mid s-page"><RequestsOff /></div>
 {:else}
   <StateView state={view} retry={again}>
     {#snippet skeleton()}

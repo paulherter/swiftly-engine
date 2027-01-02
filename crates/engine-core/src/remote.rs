@@ -12,11 +12,11 @@ const CONTROLLABLE_MS: i64 = 60 * 60_000;
 impl Core {
     /// May a person with this policy play the item? The same rules as every list: tags and the
     /// rating a season or series passes down.
-    fn may_play(&self, policy: &Policy, item: Id) -> bool {
+    pub(crate) fn may_play(&self, policy: &Policy, item: Id) -> bool {
         policy.enable_media_playback
             && matches!(self.r().items.by_id(item), Ok(Some(row))
             if row.missing_since.is_none()
-                && (!policy.has_tag_rules() || policy.tags_allow(&self.inherited_tags(&row)))
+                && (!policy.is_limited() || policy.tags_allow(&self.inherited_tags(&row)))
                 && policy.can_see_inherited(&row, || {
                     engine_domain::inherited_rating(&row, |id| self.r().items.by_id(id).ok().flatten())
                 }))

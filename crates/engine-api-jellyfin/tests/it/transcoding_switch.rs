@@ -231,92 +231,141 @@ async fn the_first_non_swiftly_client_sets_the_hint_once_and_never_turns_transco
     assert!(!w.core.transcoding_hint());
 }
 
-#[tokio::test]
-async fn upgrade_keeps_transcoding_on_for_an_existing_install_and_a_fresh_one_stays_off() {
-    // Existing install (libraries and people) without the setting: written once as true.
-    let w = world();
-    SettingRepo::remove(&w.repos, "transcoding.enabled").unwrap();
-    assert!(!w.core.transcoding_enabled(), "no row = the default, off");
-    assert!(w.core.init_transcoding_setting().unwrap());
-    assert!(w.core.transcoding_enabled());
-    assert_eq!(
-        SettingRepo::get(&w.repos, "transcoding.enabled").unwrap(),
-        Some(json!(true))
-    );
-    assert!(!w.core.init_transcoding_setting().unwrap(), "only once");
-    // An explicit off from the admin is never overwritten.
-    set_switch(&w, false);
-    assert!(!w.core.init_transcoding_setting().unwrap());
-    assert!(!w.core.transcoding_enabled());
-
-    // Fresh install: nothing there, nothing written, stays off.
-    let fresh = engine_testkit::FakeRepos::new();
-    let core = engine_core::Core::new(
-        engine_core::Repos::from_one(fresh.clone()),
+fn empty_server(repos: &engine_testkit::FakeRepos) -> engine_core::Core {
+    engine_core::Core::new(
+        engine_core::Repos::from_one(repos.clone()),
         engine_core::CoreConfig {
             server_id: engine_domain::Id::from_bytes([1; 16]),
             server_name: "fresh".into(),
             quick_connect_enabled: true,
         },
-    );
-    assert!(!core.init_transcoding_setting().unwrap());
-    assert!(!core.transcoding_enabled());
-    assert_eq!(
-        SettingRepo::get(&fresh, "transcoding.enabled").unwrap(),
-        None
-    );
+    )
+}
+
+/// A server that has libraries and people, and a switch nobody ever touched: a good card changes nothing.
+#[tokio::test]
+async fn an_existing_server_where_nobody_touched_the_switch_stays_off() {
+    let w = world();
+    SettingRepo::remove(&w.repos, "transcoding.enabled").unwrap();
+    for _ in 0..2 {
+        let core = empty_server(&w.repos).with_transcoder(with_card("existing"));
+        core.init_transcoding_setting().unwrap();
+        assert!(!core.transcoding_enabled());
+        assert_eq!(
+            SettingRepo::get(&w.repos, "transcoding.enabled").unwrap(),
+            None,
+            "nothing is written"
+        );
+    }
+}
+
+/// What a person chose stays, with and without a good card, on a server of any age.
+#[tokio::test]
+async fn a_switch_set_by_a_person_stays_as_it_is() {
+    for choice in [true, false] {
+        for card in [true, false] {
+            let w = world();
+            let new = engine_testkit::FakeRepos::new();
+            for repos in [&w.repos, &new] {
+                SettingRepo::set(repos, "transcoding.enabled", json!(choice), 1).unwrap();
+                let t = if card {
+                    with_card("chosen")
+                } else {
+                    manager("chosen")
+                };
+                let core = empty_server(repos).with_transcoder(t);
+                core.init_transcoding_setting().unwrap();
+                assert_eq!(core.transcoding_enabled(), choice);
+            }
+        }
+    }
 }
 
 #[tokio::test]
-async fn fresh_install_stays_off_after_setup_and_restart() {
-    use engine_domain::{LibraryKind, LibraryRepo, NewLibrary, NewUser, Policy, UserRepo};
-    let fresh = engine_testkit::FakeRepos::new();
-    let start = || {
-        engine_core::Core::new(
-            engine_core::Repos::from_one(fresh.clone()),
+async fn a_switch_somebody_turned_off_before_the_update_stays_off() {
+    let repos = engine_testkit::FakeRepos::new();
+    SettingRepo::set(&repos, "transcoding.enabled", json!(false), 1).unwrap();
+    // What the versions before wrote at their first start.
+    SettingRepo::set(&repos, "settings.migrated", json!("transcoding-switch"), 1).unwrap();
+    let core = empty_server(&repos);
+    core.init_transcoding_setting().unwrap();
+    assert!(!core.transcoding_enabled());
+}
+
+/// A card that passed the test, as the server remembers it.
+fn with_card(tag: &str) -> TranscodeManager {
+    use engine_ffmpeg::report::{Caps, Support};
+    use engine_ffmpeg::{DeviceReport, HwReport, Method};
+    let mut caps = Caps::default();
+    caps.h264.enc = Support::Yes;
+    let card = DeviceReport {
+        node: Some("/dev/dri/renderD128".into()),
+        name: Some("Test card".into()),
+        vendor: "intel".into(),
+        driver: None,
+        method: Some(Method::Vaapi),
+        caps,
+        tonemap: None,
+        deinterlace: false,
+        overlay: false,
+        low_power: false,
+        pipeline: true,
+        device_gid: None,
+        errors: Vec::new(),
+    };
+    let mut report = HwReport::empty("t".into(), "t".into());
+    report.devices.push(card);
+    let root = std::env::temp_dir().join(format!("engine-tc1-{tag}-{}", std::process::id()));
+    TranscodeManager::new(
+        "ffmpeg".into(),
+        "ffprobe".into(),
+        root.join("cache"),
+        HwInfo::from_report("test", report),
+        Limits::auto(true),
+    )
+}
+
+/// Only a new install follows its graphics card; one that ran before stays exactly as it was, and an own choice counts.
+#[tokio::test]
+async fn a_checked_graphics_card_switches_a_new_install_on_and_no_other() {
+    let start = |repos: &engine_testkit::FakeRepos, card: bool| {
+        let core = engine_core::Core::new(
+            engine_core::Repos::from_one(repos.clone()),
             engine_core::CoreConfig {
-                server_id: engine_domain::Id::from_bytes([2; 16]),
+                server_id: engine_domain::Id::from_bytes([3; 16]),
                 server_name: "fresh".into(),
                 quick_connect_enabled: true,
             },
-        )
+        );
+        core.init_transcoding_setting().unwrap();
+        if card {
+            core.with_transcoder(with_card("bycard"))
+        } else {
+            core.with_transcoder(manager("nocard"))
+        }
     };
-    // First start: empty, so nothing to keep on.
-    let core = start();
-    assert!(!core.init_transcoding_setting().unwrap());
-    assert!(!core.transcoding_enabled());
-    // Setup wizard: a library and an admin are created.
-    LibraryRepo::create(
-        &fresh,
-        NewLibrary {
-            name: "Movies".into(),
-            kind: LibraryKind::Movies,
-            roots: vec![std::env::temp_dir()],
-            language: None,
-            country: None,
-            music_enabled: false,
-            now: 1,
-        },
-    )
-    .unwrap();
-    UserRepo::create(
-        &fresh,
-        NewUser {
-            name: "admin".into(),
-            password_hash: None,
-            policy: Policy::default(),
-            now: 2,
-        },
-    )
-    .unwrap();
-    // Restart: the startup step runs again and must not read the setup as an upgrade.
-    let core = start();
-    assert!(!core.init_transcoding_setting().unwrap());
-    assert!(!core.transcoding_enabled(), "a restart must keep it off");
-    assert_eq!(
-        SettingRepo::get(&fresh, "transcoding.enabled").unwrap(),
-        None
+    let saved = |r: &engine_testkit::FakeRepos| SettingRepo::get(r, "transcoding.enabled").unwrap();
+
+    let new = engine_testkit::FakeRepos::new();
+    assert!(!start(&new, false).transcoding_enabled(), "no card");
+    assert_eq!(saved(&new), None);
+    assert!(start(&new, true).transcoding_enabled());
+    assert!(
+        start(&new, false).transcoding_enabled(),
+        "once on it stays, also when the card is gone"
     );
+
+    // Switched off by hand before the card was there.
+    let off = engine_testkit::FakeRepos::new();
+    start(&off, false);
+    SettingRepo::set(&off, "transcoding.enabled", json!(false), 1).unwrap();
+    assert!(!start(&off, true).transcoding_enabled());
+
+    // An install of an older version that never touched the switch.
+    let old = engine_testkit::FakeRepos::new();
+    SettingRepo::set(&old, "settings.migrated", json!("transcoding-switch"), 1).unwrap();
+    assert!(!start(&old, true).transcoding_enabled());
+    assert_eq!(saved(&old), None, "untouched");
 }
 
 /// The person's language with a converter: the track she asked for in her settings comes, also when

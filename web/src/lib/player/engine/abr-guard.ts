@@ -19,7 +19,7 @@ export const SLOW_SHARE = 0.75;
 export const FIT_SHARE = 0.8;
 
 /** Level to step down to, or null to leave things alone. `levelKbps[i]` is the bitrate of level i, in any order. */
-export function slowFragTarget(o: { levelKbps: number[]; level: number; loadedBytes: number; streamingMs: number }): number | null {
+export function slowFragTarget(o: { levelKbps: number[]; level: number; loadedBytes: number; streamingMs: number; /** levels that are converted only when somebody takes them */ live?: boolean[]; /** nothing comes any more: the mean of the piece is no speed of a line */ gone?: boolean }): number | null {
   const cur = o.levelKbps[o.level];
   if (cur === undefined || o.streamingMs < MIN_STREAM_MS || o.loadedBytes < MIN_BYTES) return null;
   const rate = (o.loadedBytes * 8) / o.streamingMs; // kbit/s
@@ -28,8 +28,9 @@ export function slowFragTarget(o: { levelKbps: number[]; level: number; loadedBy
   let lowest = -1;
   o.levelKbps.forEach((k, i) => {
     if (k >= cur) return;
-    if (lowest < 0 || k < o.levelKbps[lowest]) lowest = i;
-    if (k <= FIT_SHARE * rate && (best < 0 || k > o.levelKbps[best])) best = i;
+    // Where nothing fits the line is gone for a moment: no reason to begin a conversion.
+    if (lowest < 0 || (k < o.levelKbps[lowest] && !o.live?.[i]) || (o.live?.[lowest] && !o.live[i])) lowest = i;
+    if (k <= FIT_SHARE * rate && !(o.gone && o.live?.[i]) && (best < 0 || k > o.levelKbps[best])) best = i;
   });
   const t = best >= 0 ? best : lowest;
   return t >= 0 ? t : null;
@@ -65,21 +66,38 @@ export function restSeconds(expectedBytes: number, loadedBytes: number, streamin
   return Math.max(0, expectedBytes - loadedBytes) / (loadedBytes / (streamingMs / 1000));
 }
 
+/** The speed of the last half second of a piece: after a gap the line may be back although the piece as a whole took long. */
+export class LatestSpeed {
+  private at: { t: number; bytes: number }[] = [];
+  /** kbit/s, or undefined while there is not enough to say. */
+  note(t: number, bytes: number): number | undefined {
+    this.at.push({ t, bytes });
+    while (this.at.length > 2 && t - this.at[1].t >= 500) this.at.shift();
+    const first = this.at[0];
+    return t - first.t >= 400 ? ((bytes - first.bytes) * 8) / (t - first.t) : undefined;
+  }
+}
+
 /** Attach the guard to one hls.js instance (auto level only). It stops with the instance. */
-export function guardSlowFrags(h: Hls, H: typeof Hls, bufferAhead: () => number): void {
+export function guardSlowFrags(h: Hls, H: typeof Hls, bufferAhead: () => number, listed = false): void {
   let timer: ReturnType<typeof setInterval> | undefined;
   const stop = () => {
     clearInterval(timer);
     timer = undefined;
   };
+  let latest = new LatestSpeed();
   const check = (frag: Fragment) => {
     const st = frag.stats;
     if (!h.autoLevelEnabled || st.aborted || (st.loaded && st.loaded === st.total)) return stop();
     const first = st.loading.first;
     if (!first) return;
     const streamingMs = performance.now() - first;
+    const now = latest.note(performance.now(), st.loaded);
+    // The line is back: what was lost in the gap says nothing about it.
+    if (listed && now !== undefined && now >= h.levels[frag.level].bitrate / 1000) return;
+    const gone = now !== undefined && now * streamingMs < st.loaded * 8 * 0.25;
     const levelKbps = h.levels.map((l) => l.bitrate / 1000);
-    const target = slowFragTarget({ levelKbps, level: frag.level, loadedBytes: st.loaded, streamingMs });
+    const target = slowFragTarget({ levelKbps, level: frag.level, loadedBytes: st.loaded, streamingMs, gone, live: listed ? h.levels.map((l) => l.url.some((u) => u.includes('/transcode/'))) : undefined });
     if (target === null) return;
     stop();
     feedEstimate(h, (st.loaded * 8) / streamingMs);
@@ -93,6 +111,7 @@ export function guardSlowFrags(h: Hls, H: typeof Hls, bufferAhead: () => number)
   h.on(H.Events.FRAG_LOADING, (_e, d) => {
     stop();
     if (d.frag.type !== 'main' || d.frag.bitrateTest) return;
+    latest = new LatestSpeed();
     timer = setInterval(() => check(d.frag), 250);
   });
   h.on(H.Events.FRAG_LOADED, stop);

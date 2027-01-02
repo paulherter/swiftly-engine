@@ -1,6 +1,6 @@
 import { t } from './i18n';
 import type { RequestRow } from './api/types';
-import { titleKey } from './request-cards';
+import { askedCards, titleKey, type AskedCard } from './request-cards';
 
 // What the requests of a person add to the start page: the rules of the Player (crates/swiftly-vm seerr_lists.rs).
 
@@ -38,6 +38,12 @@ export function underWay(rows: RequestRow[], now: number): RequestRow[] {
     .filter((r) => rank(r) < 3)
     .sort((a, b) => rank(a) - rank(b));
   return l.filter((r, i) => l.findIndex((x) => titleKey(x) === titleKey(r)) === i);
+}
+
+/** The same as cards, in the same order, with everybody who waits for the title. */
+export function askedAhead(rows: RequestRow[], now: number): AskedCard[] {
+  const cards = askedCards(rows.filter((r) => underWay([r], now).length));
+  return underWay(rows, now).flatMap((r) => cards.find((c) => c.key === titleKey(r)) ?? []);
 }
 
 /** The line of a manager: "3 Anfragen · 1 Problem". Null when nothing waits. */

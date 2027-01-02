@@ -63,8 +63,9 @@ pub fn session_cookie(parts: &Parts) -> Option<String> {
     cookie_value(parts, SESSION_COOKIE)
 }
 
-/// True when the request came over HTTPS as far as we can trust it: the published address is `https://`, or
-/// the socket peer is a trusted proxy that says `X-Forwarded-Proto: https`.
+/// True when the request came over HTTPS as far as we can trust it: the server ended the TLS itself, the
+/// published address is `https://`, the request names the address set for outside, or the socket peer is a
+/// trusted proxy that says `X-Forwarded-Proto: https`.
 pub struct Secure(pub bool);
 
 impl FromRequestParts<V1State> for Secure {
@@ -74,6 +75,13 @@ impl FromRequestParts<V1State> for Secure {
         parts: &mut Parts,
         state: &V1State,
     ) -> Result<Self, Self::Rejection> {
+        let own = parts.extensions.get::<engine_auth::OverTls>().is_some();
+        // Only for this name: at home people sign in over HTTP, and a browser drops a Secure cookie there.
+        let named = parts
+            .extensions
+            .get::<crate::LiveConfig>()
+            .zip(parts.headers.get("host").and_then(|v| v.to_str().ok()))
+            .is_some_and(|(c, host)| c.live_origin.is_host(host));
         let published = parts
             .extensions
             .get::<crate::LiveConfig>()
@@ -85,7 +93,7 @@ impl FromRequestParts<V1State> for Secure {
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.eq_ignore_ascii_case("https"));
-        Ok(Secure(published || hop))
+        Ok(Secure(own || named || published || hop))
     }
 }
 

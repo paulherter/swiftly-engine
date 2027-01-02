@@ -1,6 +1,6 @@
 // Requests (Seerr) and discovery.
 import { call, qs } from './core';
-import type { DiscoverCard, DiscoverDetail, DiscoverRow, FoundPerson, PersonFilms, RequestRights, RequestRow, SeasonEpisode, StreamService } from './types';
+import type { DeleteAnswer, Deletion, DeletionFiles, DiscoverCard, DiscoverDetail, DiscoverRow, FoundPerson, PersonFilms, RequestRights, RequestRow, SeasonEpisode, StreamService } from './types';
 
 /** What a manager may choose while approving (`POST /requests/{id}/approve`); every field is optional. */
 export interface ApproveChoices { server?: string; profile?: number; root?: string; tags?: number[]; seasons?: number[]; languageProfile?: number }
@@ -36,6 +36,20 @@ export const requestsApi = {
   autoRequest: () => call<{ available: boolean; enabled: boolean }>('GET', '/requests/auto'),
   setAutoRequest: (enabled: boolean) => call<{ available: boolean; enabled: boolean }>('PUT', '/requests/auto', { enabled }),
   rights: () => call<RequestRights>('GET', '/requests/rights'),
+  /** Wishes for titles to be deleted: the own ones, for who manages requests all. */
+  deletions: (state?: Deletion['state']) => call<{ deletions: Deletion[]; total: number }>('GET', `/requests/deletions${qs({ state, music: true, limit: 200 })}`).then((r) => r.deletions),
+  deletionOf: (itemId: string) => call<{ allowed: boolean; request: Deletion | null }>('GET', `/requests/deletions/item/${itemId}`),
+  askDeletion: (itemId: string, seasons: number[], reason?: string) => call<Deletion>('POST', '/requests/deletions', { itemId, seasons, ...(reason ? { reason } : {}) }),
+  withdrawDeletion: (id: string) => call<Deletion>('POST', `/requests/deletions/${id}/withdraw`),
+  declineDeletion: (id: string, reason?: string) => call<Deletion>('POST', `/requests/deletions/${id}/decline`, reason ? { reason } : {}),
+  /** Removed by hand. */
+  deletionFiles: (id: string) => call<DeletionFiles>('GET', `/requests/deletions/${id}/files`),
+  approveMusicDeletion: (id: string, fingerprint: string) => call<{ done: boolean; gone: number; request: Deletion }>('POST', `/requests/deletions/${id}/approve`, { fingerprint }),
+  completeRequest: (id: string) => call<RequestRow>('POST', `/requests/${id}/complete`),
+  notCompleteRequest: (id: string) => call<RequestRow>('DELETE', `/requests/${id}/complete`),
+  deletionDone: (id: string) => call<Deletion>('POST', `/requests/deletions/${id}/done`),
+  /** The yes: deletes what was ticked in the preview, as `deleteTitle` does. */
+  approveDeletion: (id: string, fingerprint: string, parts: string[], files: string[]) => call<DeleteAnswer>('POST', `/requests/deletions/${id}/approve`, { fingerprint, parts, files }),
   requests: (mine = true) => call<{ requests: RequestRow[] }>('GET', `/requests${qs({ mine, limit: 100 })}`).then((r) => r.requests),
   /** Everything that waits for a manager, however old it is. */
   async waiting(): Promise<RequestRow[]> {

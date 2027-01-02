@@ -1,31 +1,34 @@
-// Requests for music: the one word for each state, everywhere the same and the player's own (App: SeerrMark.swift), and who may do what with one.
+// Requests for music: the one word for each state, the same as for films and series (requests.ts), and who may do what with one.
+import { ApiError } from './api/core';
+import { errorText } from './api/error-text';
 import type { MusicRequest, RequestRef } from './api/music';
 import { t } from './i18n';
 import { ask } from './parts/ask';
-import { type Mark, markOf, NOTHING_FOUND, sendNote, type Tone } from './requests';
+import { isAhead, type Mark, markOf, NOTHING_FOUND, outWord, sendNote, type Tone } from './requests';
 
 /** What a page knows of a request; only its own list knows more than the state. */
-export type Asked = Pick<RequestRef, 'state'> & Partial<Pick<MusicRequest, 'progress' | 'errorCode'>>;
+export type Asked = Pick<RequestRef, 'state'> & Partial<Pick<MusicRequest, 'progress' | 'errorCode' | 'notOut'>>;
 
 /** The search is over and brought nothing. The server goes on watching for it. */
 export const foundNone = (r: Asked): boolean => r.state === 'processing' && r.errorCode === 'nobody_has_it';
 
 export function askedWord(r: Asked): { text: string; tone: Tone } {
+  if (r.notOut && isAhead(r)) return { text: outWord(r.notOut), tone: 'wait' };
   switch (r.state) {
     case 'pending':
       return { text: t('Wartet auf Freigabe'), tone: 'wait' };
     case 'approved':
     case 'processing':
       if (foundNone(r)) return { text: t('Nichts gefunden'), tone: 'wait' };
-      return { text: r.progress === undefined ? t('Angefragt') : t('Angefragt · {n} %', { n: Math.round(r.progress) }), tone: 'run' };
+      return { text: r.progress ? t('Wird geholt · {n} %', { n: Math.round(r.progress) }) : t('Wird gesucht'), tone: 'run' };
     case 'partially_available':
-      return { text: t('Teilweise vorhanden'), tone: 'ok' };
+      return { text: t('Teilweise da'), tone: 'run' };
     case 'available':
       return { text: t('Auf deinem Server'), tone: 'ok' };
     case 'declined':
       return { text: t('Abgelehnt'), tone: 'bad' };
     case 'failed':
-      return { text: t('Fehlgeschlagen'), tone: 'bad' };
+      return { text: t('Holen fehlgeschlagen'), tone: 'bad' };
   }
 }
 
@@ -37,6 +40,8 @@ export function whyNot(r: Asked & Partial<Pick<MusicRequest, 'error'>>): string 
   if (r.state === 'processing' && e === `${NOTHING_FOUND} ${TOOK_ANOTHER}`) return t(TOOK_ANOTHER);
   if (r.state === 'processing' && e.startsWith(`${NOTHING_FOUND} `)) return `${t(e.slice(NOTHING_FOUND.length + 1))} ${t('Der Server sucht weiter.')}`;
   if (r.errorCode === 'nobody_has_it') return foundNone(r) ? t('Gerade bietet das niemand an. Der Server sucht weiter.') : t('Gerade bietet das niemand an.');
+  // A failed one says why, as for films; the server keeps the technical words for who manages the requests.
+  if (r.state === 'failed' && e) return sendNote(e);
   return e.startsWith('Der Download hakt') ? sendNote(e) : '';
 }
 
@@ -54,3 +59,16 @@ export const takeBackWord = (r: Row): string => (r.state === 'declined' || r.sta
 export const sureToTakeBack = async (r: Row): Promise<boolean> => r.state !== 'processing' || foundNone(r) || (await ask(t('Anfrage zurückziehen?'), t('Zurückziehen'), { text: t('Was davon gerade lädt, wird abgebrochen.') }));
 /** A single song never comes on a server that brings whole albums. */
 export const maySearchAgain = (r: Row, who: Who): boolean => !!who.manage && (foundNone(r) || (r.state === 'failed' && r.errorCode !== 'no_single_songs'));
+
+/** Why asking did not work. */
+export const askProblem = (e: unknown): string =>
+  e instanceof ApiError && e.code === 'request_quota_exceeded'
+    ? t('Dein Limit für Musik-Anfragen ist erreicht. Später geht es wieder.')
+    : e instanceof ApiError && e.kind === 'server' && e.code === 'forbidden'
+      ? t('Das darfst du nicht.')
+      : errorText(e);
+/** How many songs come along with a song, as a fact. */
+export const withOthers = (r: { songFrom?: { otherSongs: number } } | null | undefined): string => {
+  const n = r?.songFrom?.otherSongs ?? 0;
+  return n === 0 ? '' : n === 1 ? t('+ 1 Song') : t('+ {n} Songs', { n });
+};

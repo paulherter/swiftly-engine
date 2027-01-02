@@ -44,7 +44,12 @@ pub fn apply(store: &Store, plan: Plan) -> Result<()> {
                             now,
                         },
                     )?;
-                    user::set_config(tx, id, &n.config)?;
+                    // New here like anybody else: what the move knows goes on top of the usual start.
+                    let mut config = engine_domain::start_config();
+                    if let (Some(all), Some(own)) = (config.as_object_mut(), n.config.as_object()) {
+                        all.extend(own.clone());
+                    }
+                    user::set_config(tx, id, &config)?;
                     if n.hash.is_none() {
                         // Closed until the first password: `User::password_missing`.
                         user::set_auth_provider(tx, id, engine_domain::model::MOVED)?;
@@ -108,10 +113,6 @@ pub fn apply(store: &Store, plan: Plan) -> Result<()> {
         for (key, value) in &plan.settings {
             misc::setting_set(tx, key, value, now)?;
         }
-        for m in &plan.marks {
-            crate::stock::write_mark(tx, m)?;
-        }
-        crate::doubt::written(tx, crate::plan::DOUBT, &plan.marks)?;
         for (id, title) in &plan.titles {
             tx.conn()
                 .execute(
@@ -121,6 +122,12 @@ pub fn apply(store: &Store, plan: Plan) -> Result<()> {
                 .map_err(engine_db::sql::map_sql)?;
             tx.touch_item(*id);
         }
+        // First the texts, then what keeps somebody from a title: that has the last word.
+        crate::own::apply(tx, &plan.own)?;
+        for m in &plan.marks {
+            crate::stock::write_mark(tx, m)?;
+        }
+        crate::doubt::written(tx, crate::plan::DOUBT, &plan.marks)?;
         for c in &plan.collections {
             let cid = match c.existing {
                 Some(id) => id,
@@ -170,6 +177,7 @@ pub fn apply(store: &Store, plan: Plan) -> Result<()> {
         }
         crate::playlists::apply_playlists(tx, &plan.playlists, &ids, now)?;
         let by_idx: HashMap<usize, Id> = ids.iter().copied().enumerate().collect();
+        crate::signins::apply(tx, &plan, &ids)?;
         for w in plan.data {
             let user = by_idx.get(&w.user).copied().unwrap_or_default();
             let here = userdata::get(tx.conn(), user, &w.data.content_key)?;

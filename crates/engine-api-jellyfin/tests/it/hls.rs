@@ -228,3 +228,30 @@ async fn signing_out_one_device_keeps_the_other_devices_transcodes() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(m.session_count(), 1);
 }
+
+/// A player that wants the words in the picture says so once, at the master playlist.
+#[tokio::test]
+async fn the_wish_for_words_in_the_picture_reaches_the_playlist_below() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let (w, _m) = real_world();
+    let alice = w.login("alice").await;
+    let id = w.movie;
+    for (asked, kept) in [
+        ("&SubtitleMethod=Encode", true),
+        ("&SubtitleMethod=Hls", false),
+        ("", false),
+    ] {
+        let words = format!(
+            "PlaySessionId=words{}&VideoCodec=h264&AudioCodec=aac{asked}",
+            asked.len()
+        );
+        let r = w
+            .send(get(&format!("/Videos/{id}/master.m3u8?{words}")).token(&alice))
+            .await;
+        assert_eq!(r.status, StatusCode::OK);
+        let text = String::from_utf8_lossy(&r.body);
+        assert_eq!(text.contains("SubtitleMethod=Encode"), kept, "{text}");
+    }
+}

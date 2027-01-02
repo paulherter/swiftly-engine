@@ -956,6 +956,39 @@ async fn a_search_names_the_person_that_was_typed() {
     assert!(v["results"].as_array().unwrap().is_empty(), "{v}");
 }
 
+/// A rule stores numbers of TMDB; the page that makes one looks for words and shows names.
+#[tokio::test]
+async fn keywords_for_a_rule_are_found_by_words_and_named_by_number() {
+    let mut mock = browse_mock();
+    mock.answers.push((
+        "search/keyword".into(),
+        json!({"results": [{"id": 210_024, "name": "anime"}, {"id": 9}]}),
+    ));
+    mock.answers.push((
+        "keyword/210024".into(),
+        json!({"id": 210_024, "name": "anime"}),
+    ));
+    mock.answers.push(("keyword/5".into(), json!({})));
+    let (w, app, _) = rig_with(mock, false);
+    let (alice, root) = (w.login("alice").await, w.login("root").await);
+    let anime = json!({"keywords": [{"id": 210_024, "name": "anime"}]});
+    let p = "/admin/request-overrides/keywords";
+    let ask = |q: &str| format!("{p}?{q}");
+    let (s, v) = call(&app, Method::GET, &ask("q=Anim"), &root, None).await;
+    assert_eq!((s, &v), (StatusCode::OK, &anime));
+    // One TMDB does not know is left out.
+    let (s, v) = call(&app, Method::GET, &ask("ids=210024,5"), &root, None).await;
+    assert_eq!((s, &v), (StatusCode::OK, &anime));
+    for bad in ["q=%20", "ids=a", "ids=-1", "", "q=a&ids=1"] {
+        let (s, _) = call(&app, Method::GET, &ask(bad), &root, None).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    for q in ["q=anime", "ids=5"] {
+        let (s, _) = call(&app, Method::GET, &ask(q), &alice, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{q}");
+    }
+}
+
 #[tokio::test]
 async fn a_picture_has_one_of_three_sizes() {
     let (w, app, mock) = rig_with(browse_mock(), false);

@@ -8,14 +8,17 @@ use engine_domain::music_requests::{
 use serde_json::{Value, json};
 use swiftly_net::{HttpTransport, Method, Url};
 
+use crate::arr::tagging::ARTISTS;
 use crate::arr::{
-    ArrError, ArrHttp, ArrStatus, Fut, Named, RootFolder, parse_named, parse_root_folders,
-    parse_status, s, unix_of,
+    ArrError, ArrHttp, ArrStatus, DiskRow, Fut, Home, Lying, Named, RootFolder, parse_named,
+    parse_root_folders, parse_status, s, unix_of,
 };
 use crate::net::{ArrTransport, parse_base_url};
 use crate::song::{SongFile, SongWanted};
 
+mod alone;
 mod one_song;
+pub use alone::{AlbumFile, AlbumNow, Pinned, SongOn, SongPast, SongPin, find_song};
 pub use one_song::TakeSong;
 
 /// Values Lidarr accepts for `addOptions.monitor` of an artist.
@@ -311,6 +314,58 @@ pub trait LidarrApi: Send + Sync {
     fn turn_down(&self, _row: i64, _never: bool) -> Fut<'_, ()> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
+    /// An album with the edition Lidarr goes by and every file it has of it.
+    fn album_now(&self, _album: i64) -> Fut<'_, AlbumNow> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The smallest official edition of an album with the song becomes the only one Lidarr takes. `None`: none has it, and
+    /// nothing was changed.
+    fn pin_song(&self, _album: i64, _p: &SongPin) -> Fut<'_, Option<Pinned>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Somebody wants the whole album: every edition is right again, and Lidarr goes by `release` as before the pin.
+    fn any_release(&self, _mbid: &str, _release: i64) -> Fut<'_, ()> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The number of each imported file of an album and the id of the download it came from.
+    fn file_downloads(&self, _album: i64) -> Fut<'_, Vec<(i64, String)>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The downloads Lidarr took for an album by itself after the event with this number, only because it watches it.
+    fn watch_grabs(&self, _album: i64, _after: i64) -> Fut<'_, Vec<String>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The number of the last event of an album in Lidarr's history. `None`: it does not tell.
+    fn last_event(&self, _album: i64) -> Fut<'_, Option<i64>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Every file a song of the album ever had.
+    fn songs_past(&self, _album: i64) -> Fut<'_, Vec<SongPast>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The disks Lidarr sees, the folders of its artists with files, and what lies in one folder (`None`: it does not tell).
+    fn disks(&self) -> Fut<'_, Vec<DiskRow>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn homes(&self) -> Fut<'_, Vec<Home>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn lying(&self, _folder: &str) -> Fut<'_, Option<Vec<Lying>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Deletes one file of an album, if its number still names this path there. `false`: it does not. Who may call this is a
+    /// list of its own (`tests/it/one_place.rs`).
+    fn drop_file(&self, _album: i64, _file: i64, _path: &str) -> Fut<'_, bool> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Whether `drop_file` does anything here: a request for a song says from the start what comes with it.
+    fn drops_files(&self) -> bool {
+        false
+    }
+    /// Stops watching one album. `false`: it is still on.
+    fn unwatch(&self, _album: i64) -> Fut<'_, bool> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
     /// Is an album without a download no reason to worry? It has files, or it is not out on
     /// `today` (`2026-12-30`).
     fn not_stuck(&self, _album: i64, _today: &str) -> Fut<'_, bool> {
@@ -319,6 +374,21 @@ pub trait LidarrApi: Send + Sync {
     /// Searches once more for an album that is watched already; its number must still carry the MusicBrainz id. Answers the
     /// id of the search.
     fn search_album(&self, _album: i64, _mbid: &str) -> Fut<'_, Option<i64>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The tags an artist wears, by Lidarr's number. `None`: it does not have the artist.
+    fn artist_tags(&self, _artist: i64) -> Fut<'_, Option<Vec<i64>>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    fn tags(&self) -> Fut<'_, Vec<Named>> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// The id of the tag `label`, created when Lidarr has none.
+    fn make_tag<'a>(&'a self, _label: &'a str) -> Fut<'a, i64> {
+        Box::pin(async { Err(ArrError::Unsupported) })
+    }
+    /// Puts one tag on an artist or takes it off; nothing else of it changes.
+    fn tag_artist(&self, _artist: i64, _tag: i64, _on: bool) -> Fut<'_, ()> {
         Box::pin(async { Err(ArrError::Unsupported) })
     }
     /// Artists and albums by free text, from the catalogue Lidarr itself looks in. Changes nothing.
@@ -701,15 +771,14 @@ impl<T: HttpTransport> LidarrClient<T> {
         Self::check(&a.mbid)?;
         let term = format!("lidarr:{}", a.mbid);
         let found = self.h.get("/album/lookup", &[("term", &term)]).await?;
-        let mut album = found
-            .as_array()
-            .and_then(|l| {
-                l.iter()
-                    .find(|x| {
-                        s(x, "foreignAlbumId").is_some_and(|f| f.eq_ignore_ascii_case(&a.mbid))
-                    })
-                    .or_else(|| l.first())
-            })
+        // Anything but a list is not Lidarr's answer, and says nothing about the album.
+        let hits = found.as_array().ok_or(ArrError::Parse)?;
+        let this =
+            |x: &&Value| s(x, "foreignAlbumId").is_some_and(|f| f.eq_ignore_ascii_case(&a.mbid));
+        let mut album = hits
+            .iter()
+            .find(this)
+            .or_else(|| hits.first())
             .cloned()
             .ok_or_else(|| ArrError::Invalid("Lidarr does not know this album.".into()))?;
         let number = |v: Option<&Value>| v.and_then(Value::as_i64).filter(|i| *i > 0);
@@ -1212,7 +1281,8 @@ impl<T: HttpTransport> LidarrClient<T> {
         let found = self.h.get("/artist/lookup", &[("term", &term)]).await?;
         let known = found
             .as_array()
-            .and_then(|l| l.first())
+            .ok_or(ArrError::Parse)?
+            .first()
             .cloned()
             .ok_or_else(|| ArrError::Invalid("Lidarr does not know this artist.".into()))?;
         if let Some(id) = known.get("id").and_then(Value::as_i64).filter(|i| *i > 0) {
@@ -1383,6 +1453,67 @@ impl<T: HttpTransport + 'static> LidarrApi for LidarrClient<T> {
     }
     fn turn_down(&self, row: i64, never: bool) -> Fut<'_, ()> {
         Box::pin(self.end_download(row, never))
+    }
+    fn album_now(&self, album: i64) -> Fut<'_, AlbumNow> {
+        Box::pin(self.do_album_now(album))
+    }
+    fn pin_song(&self, album: i64, p: &SongPin) -> Fut<'_, Option<Pinned>> {
+        Box::pin(self.do_pin_song(album, p.clone()))
+    }
+    fn any_release(&self, mbid: &str, release: i64) -> Fut<'_, ()> {
+        Box::pin(self.do_any_release(mbid.to_owned(), release))
+    }
+    fn file_downloads(&self, album: i64) -> Fut<'_, Vec<(i64, String)>> {
+        Box::pin(self.do_file_downloads(album))
+    }
+    fn watch_grabs(&self, album: i64, after: i64) -> Fut<'_, Vec<String>> {
+        Box::pin(self.do_watch_grabs(album, after))
+    }
+    fn last_event(&self, album: i64) -> Fut<'_, Option<i64>> {
+        Box::pin(self.do_last_event(album))
+    }
+    fn songs_past(&self, album: i64) -> Fut<'_, Vec<SongPast>> {
+        Box::pin(self.do_songs_past(album))
+    }
+    fn disks(&self) -> Fut<'_, Vec<DiskRow>> {
+        Box::pin(self.h.disks())
+    }
+    fn homes(&self) -> Fut<'_, Vec<Home>> {
+        Box::pin(self.do_homes())
+    }
+    fn lying(&self, folder: &str) -> Fut<'_, Option<Vec<Lying>>> {
+        let folder = folder.to_owned();
+        Box::pin(async move { self.h.lying(&folder).await })
+    }
+    fn unwatch(&self, album: i64) -> Fut<'_, bool> {
+        Box::pin(self.do_unwatch(album))
+    }
+    fn drop_file(&self, album: i64, file: i64, path: &str) -> Fut<'_, bool> {
+        let path = path.to_owned();
+        Box::pin(async move { self.do_drop_file(album, file, &path).await })
+    }
+    fn drops_files(&self) -> bool {
+        true
+    }
+    fn artist_tags(&self, artist: i64) -> Fut<'_, Option<Vec<i64>>> {
+        Box::pin(async move {
+            let v = match self.h.get(&format!("/artist/{artist}"), &[]).await {
+                Err(ArrError::NotFound) => return Ok(None),
+                v => v?,
+            };
+            let l = v.get("tags").and_then(Value::as_array);
+            let l = l.ok_or(ArrError::Parse)?.iter();
+            Ok(Some(l.filter_map(Value::as_i64).collect()))
+        })
+    }
+    fn tags(&self) -> Fut<'_, Vec<Named>> {
+        Box::pin(async move { parse_named(&self.h.get("/tag", &[]).await?, "label") })
+    }
+    fn make_tag<'a>(&'a self, label: &'a str) -> Fut<'a, i64> {
+        Box::pin(self.h.ensure_tag(label))
+    }
+    fn tag_artist(&self, artist: i64, tag: i64, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move { self.h.set_tag(&ARTISTS, artist, tag, on).await })
     }
     fn not_stuck(&self, album: i64, today: &str) -> Fut<'_, bool> {
         Box::pin(self.do_not_stuck(album, today.to_owned()))

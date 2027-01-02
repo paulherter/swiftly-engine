@@ -43,10 +43,12 @@ pub mod acoustid;
 mod activity;
 pub mod artist_profile;
 pub mod book;
+pub mod delete_asks;
 pub mod enums;
 pub mod error;
 pub mod event;
 pub mod follow;
+pub mod in_use;
 mod invite;
 pub mod issues;
 pub mod job;
@@ -55,20 +57,26 @@ pub mod meta;
 pub mod missing;
 pub mod model;
 pub mod music_affinity;
+pub mod namesakes;
 pub mod notice;
 mod notify;
 mod optimized;
+pub mod outside_match;
 mod playlist;
+pub mod playlist_import;
 pub mod ports;
+mod poster_wishes;
 pub mod repo;
 pub mod roots;
 pub mod scan;
 mod scrobble;
 pub mod search_text;
 mod segment;
+pub mod soundprint;
 pub mod sync;
 pub mod upsert;
 mod wait;
+mod watch_sync;
 
 pub use book::BookMeta;
 pub use enums::{
@@ -78,23 +86,24 @@ pub use error::{EngineError, Result};
 pub use event::{Event, PlayFacts};
 pub use job::{JobKind, JobRow, JobSpec, JobState};
 pub use meta::{
-    CollectionRef, Identifier, MetaPatch, MetaRepo, MusicEditStep, MusicFieldEdit, NetTrailer,
-    PersonCredit, PersonRow, PersonView, RemoteHit, RemoteImage, SeriesStatus, canonical_genres,
-    genre_spellings, meta_state_key, patch_fields,
+    CollectionRef, FILE_TAG, FirstRead, Identifier, MetaPatch, MetaRepo, MusicEditStep,
+    MusicFieldEdit, NetTrailer, PersonCredit, PersonRow, PersonView, RemoteHit, RemoteImage,
+    SeriesStatus, Unread, canonical_genres, genre_spellings, meta_state_key, patch_fields,
 };
 pub use missing::{MissingTitle, MissingTitles};
 pub use model::{
     AccessSchedule, ApiKey, BOOTSTRAP_PASSWORD_USER, Candidate, ChildCounts, Device, DirRow,
     Distinct, FileRow, ImageOwner, ImageRow, ItemFilter, ItemQuery, ItemRow, LIKED_RATING, Library,
     LibraryKind, LibraryOptions, NewLibrary, NewUser, Page, PlayEvent, Policy, ProviderRef,
-    Resolution, ScheduleDay, SortField, SortOrder, UnratedItem, User, UserItemData, Visibility,
-    WATCHED_AGAIN_MS, fold_name, shuffle_key,
+    Resolution, ScheduleDay, SizeCounts, SortField, SortOrder, SyncPlayAccess, UnratedItem, User,
+    UserItemData, Visibility, WATCHED_AGAIN_MS, fold_name, shuffle_key, start_config,
 };
 pub use ports::{EventSink, HeaderProbe, JobSink, ProbeBudget, ProbeError};
+pub use poster_wishes::PosterWishes;
 pub use repo::{
     ApiKeyRepo, CueSlice, CueTrack, DeviceRepo, DirRepo, FileRepo, ImageRepo, ItemRepo, JobRepo,
-    LibraryRepo, PlayEventRepo, ProviderRefRepo, READ_BY_OLDER_RULES, SettingRepo, TreePlaylist,
-    TreePlaylistRow, UserItemDataRepo, UserRepo,
+    Known, LibraryRepo, PlayEventRepo, ProviderRefRepo, READ_BY_OLDER_RULES, SettingRepo,
+    TreePlaylist, TreePlaylistRow, UserItemDataRepo, UserRepo,
 };
 pub mod music_requests;
 pub mod requests;
@@ -102,7 +111,8 @@ pub use roots::RootChange;
 pub use scan::{ScanState, ScanStats, UnreadClass, UnreadReason, unread_summary};
 pub use swiftly_proto::Id;
 pub use sync::{
-    PLUGIN_MARK, SyncBatch, SyncChange, SyncPos, SyncRepo, inherited_rating, rating_age,
+    NFO_UNREAD, PLUGIN_MARK, RATING_UNREAD, SyncBatch, SyncChange, SyncPos, SyncRepo,
+    inherited_rating, rating_age,
 };
 pub use upsert::{
     DirRef, FileUpsert, Gain, ItemUpsert, MusicTags, Numbers, ParentRef, PhotoExif, StreamKind,
@@ -115,7 +125,7 @@ pub use activity::{
 };
 pub use invite::{INVITE_TTL_MS, Invite, InviteRepo};
 pub use notify::{NotifyEvent, NotifyKind, NotifyRepo, NotifyTarget};
-pub use optimized::{OptimizedRepo, OptimizedState, OptimizedVersion};
+pub use optimized::{OptimizedRepo, OptimizedState, OptimizedVersion, SameCut};
 pub use playlist::{NewEntry, Playlist, PlaylistEntry, PlaylistMedia, PlaylistRepo};
 pub use scrobble::{
     PlayNote, PlayPhase, PlaySink, SCROBBLE_WAIT_MAX_MS, ScrobbleAccount, ScrobbleJob,
@@ -123,3 +133,7 @@ pub use scrobble::{
 };
 pub use segment::{MediaSegment, SegmentKind, SegmentRepo, SegmentSource};
 pub use wait::still_waits;
+pub use watch_sync::{
+    ShelfTitle, WatchLink, WatchLinkState, WatchRef, WatchShelf, WatchSyncRepo, watch_key_of,
+    watch_keys,
+};

@@ -23,12 +23,15 @@ export interface MySettings {
   arrivalsClosed?: string[];
   /** When arrivals were asked for the first time (Unix ms): what was here by then is no news. */
   arrivalsSince?: number | null;
+  /** This person closed the card that leads to the app of this half; an older server does not say it. */
+  playerCardClosed?: boolean;
+  musicCardClosed?: boolean;
   /** An easy PIN is set (for the "who is watching" screen on the home network). */
   hasPin: boolean;
   hasAvatar: boolean;
   avatarTag: string | null;
 }
-export type MySettingsPatch = Partial<Pick<MySettings, 'subtitleMode' | 'subtitleLanguagePreference' | 'audioLanguagePreference' | 'enableNextEpisodeAutoPlay' | 'autoSkipIntro' | 'rememberAudioSelections' | 'rememberSubtitleSelections' | 'language' | 'subtitleSize' | 'subtitleColour' | 'subtitleBackground' | 'subtitlePosition' | 'arrivalsClosed'>>;
+export type MySettingsPatch = Partial<Pick<MySettings, 'playerCardClosed' | 'musicCardClosed' | 'subtitleMode' | 'subtitleLanguagePreference' | 'audioLanguagePreference' | 'enableNextEpisodeAutoPlay' | 'autoSkipIntro' | 'rememberAudioSelections' | 'rememberSubtitleSelections' | 'language' | 'subtitleSize' | 'subtitleColour' | 'subtitleBackground' | 'subtitlePosition' | 'arrivalsClosed'>>;
 
 /** `GET|PUT|DELETE /me/home-layout`: the person's own order of the home rows; empty = default order. */
 export interface HomeLayoutRow { id: string; hidden: boolean }

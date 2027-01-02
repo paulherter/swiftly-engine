@@ -65,7 +65,7 @@ const ORIGINAL: u32 = 1_000;
 const LONGEST: usize = 900;
 
 /// Lower case, no accents, `&` as a word, apostrophes gone, everything else between words a space.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in fold_name(text).chars() {
         match c {
@@ -85,7 +85,7 @@ fn plain(text: &str) -> String {
 }
 
 /// "schoen" and "schön" are one word: both become "schon".
-fn umlauts(text: &str) -> String {
+pub(crate) fn umlauts(text: &str) -> String {
     text.replace("ae", "a")
         .replace("oe", "o")
         .replace("ue", "u")
@@ -161,7 +161,7 @@ impl Words {
 }
 
 /// How many letters may be wrong in a word of this length. A number is right or another one.
-fn slips(word: &str) -> u32 {
+pub(crate) fn slips(word: &str) -> u32 {
     if word.chars().any(|c| c.is_ascii_digit()) {
         return 0;
     }
@@ -174,7 +174,7 @@ fn slips(word: &str) -> u32 {
 
 /// Wrong, missing, spare and swapped letters between the typed word and `word`. From five letters
 /// on `word` may go on after them: somebody is still typing. `None`: more than `most`.
-fn edits(typed: &str, word: &str, most: u32) -> Option<u32> {
+pub(crate) fn edits(typed: &str, word: &str, most: u32) -> Option<u32> {
     let (a, b): (Vec<char>, Vec<char>) = (typed.chars().collect(), word.chars().collect());
     let open = a.len() >= 5;
     let most_len = a.len() + most as usize;
@@ -217,6 +217,22 @@ pub struct TitleSearch {
     /// The words before a year at the end, and that year.
     dated: Option<(Words, i32)>,
     terms: Vec<String>,
+    /// The letters of each word that has to be found, and how many of them may be wrong.
+    letters: Vec<(u32, u32)>,
+}
+
+/// The letters a to z of a text, without the `e` that [`umlauts`] takes away. `None`: the text has
+/// signs that are more than they look like.
+fn letters(text: &str) -> Option<u32> {
+    text.is_ascii().then(|| {
+        text.bytes().fold(0, |all, b| match b.to_ascii_lowercase() {
+            b'e' => all,
+            c @ b'a'..=b'z' => all | 1 << (c - b'a'),
+            // `plain` writes them out.
+            b'&' | b'+' => all | 1 | 1 << 13 | 1 << 3,
+            _ => all,
+        })
+    })
 }
 
 impl TitleSearch {
@@ -237,12 +253,18 @@ impl TitleSearch {
         let german = Words::of(umlauts(&line));
         let words = Words::of(line);
         let terms = terms(&text, dated.is_some());
+        let letters = (german.telling().into_iter())
+            // Nothing but articles: then another article is as good.
+            .filter(|w| !ARTICLES.contains(w) && !JOINING.contains(w))
+            .filter_map(|w| Some((letters(w)?, slips(w))))
+            .collect();
         TitleSearch {
             raw: fold_name(&text),
             words,
             german,
             dated,
             terms,
+            letters,
         }
     }
 
@@ -262,8 +284,32 @@ impl TitleSearch {
         self.words.tight.chars().count() >= 4
     }
 
+    /// More letters of a word are missing in all of `texts` than may be wrong. Cheap: a search for
+    /// other spellings asks it of every title there is.
+    fn lacks<'a>(&self, texts: impl Iterator<Item = &'a str>) -> bool {
+        let mut there = 0;
+        for text in texts {
+            match letters(text) {
+                Some(l) => there |= l,
+                None => return false,
+            }
+        }
+        (self.letters.iter()).any(|(word, slips)| (word & !there).count_ones() > *slips)
+    }
+
     /// How well a title fits, the smaller the better; `None`: not at all.
     pub fn closeness(&self, t: &TitleRow, typos: bool) -> Option<u32> {
+        let texts = std::iter::once(t.title.as_str())
+            .chain(t.original_title.as_deref())
+            .chain(t.artist.as_deref())
+            .chain(t.above.iter().map(String::as_str));
+        if typos && self.lacks(texts) {
+            return None;
+        }
+        self.compared(t, typos)
+    }
+
+    fn compared(&self, t: &TitleRow, typos: bool) -> Option<u32> {
         if self.raw.is_empty() {
             return None;
         }
@@ -304,6 +350,9 @@ impl TitleSearch {
 
     /// The same for something that has only a name: a person, a playlist.
     pub fn name(&self, name: &str, typos: bool) -> Option<u32> {
+        if typos && self.lacks(std::iter::once(name)) {
+            return None;
+        }
         let line = plain(name);
         let german = Words::of(umlauts(&line));
         let title = Words::of(line);

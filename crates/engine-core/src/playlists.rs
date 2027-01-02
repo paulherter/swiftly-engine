@@ -2,7 +2,7 @@
 //! scans never touch them; an entry whose item is missing, gone or hidden for the viewer stays in
 //! the list and is only left out of what the viewer sees. Private to the owner (alpha).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_domain::{
@@ -53,6 +53,15 @@ impl Core {
         }
     }
 
+    /// The caller's own playlist whose entries they keep by hand; one that fills itself is `Forbidden`.
+    fn kept_playlist(&self, s: &Session, id: Id) -> Result<Playlist> {
+        let p = self.own_playlist(s, id)?;
+        if p.rule.is_some() {
+            return Err(EngineError::Forbidden);
+        }
+        Ok(p)
+    }
+
     /// The playlist files (`.m3u`, `.m3u8`) of the libraries the caller may see, as the scan
     /// stored them. Library-scoped: no owner, the same for everybody with access, never editable.
     fn tree_lists(&self, s: &Session) -> Result<Vec<engine_domain::TreePlaylistRow>> {
@@ -76,9 +85,13 @@ impl Core {
 
     /// The id of one place in a library playlist: the same on every call, so a client can name it.
     fn tree_entry_id(list: Id, pos: usize) -> Id {
+        Self::place_id(list, &(pos as u64).to_le_bytes())
+    }
+
+    pub(crate) fn place_id(list: Id, place: &[u8]) -> Id {
         let mut h = blake3::Hasher::new();
         h.update(list.as_bytes());
-        h.update(&(pos as u64).to_le_bytes());
+        h.update(place);
         let mut b = [0u8; 16];
         b.copy_from_slice(&h.finalize().as_bytes()[..16]);
         Id::from_bytes(b)
@@ -93,6 +106,7 @@ impl Core {
             created_at: 0,
             updated_at: 0,
             entry_count: u32::try_from(r.list.tracks.len()).unwrap_or(u32::MAX),
+            rule: None,
         }
     }
 
@@ -132,8 +146,14 @@ impl Core {
         if let Some(r) = self.tree_list(s, id)? {
             return Ok((Self::tree_as_playlist(&r), Self::tree_entries(&r)));
         }
-        let p = self.own_playlist(s, id)?;
-        let all = self.pl()?.entries(id)?;
+        let mut p = self.own_playlist(s, id)?;
+        let all = match &p.rule {
+            Some(rule) => self.rule_entries(s, id, rule)?.to_vec(),
+            None => self.pl()?.entries(id)?,
+        };
+        if p.rule.is_some() {
+            p.entry_count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+        }
         Ok((p, all))
     }
 
@@ -243,20 +263,81 @@ impl Core {
             created_at: now,
             updated_at: now,
             entry_count: entries.len() as u32,
+            rule: None,
         };
         self.pl()?.create_playlist(p.clone(), entries)?;
         Ok(p)
+    }
+
+    /// Makes a list of films or episodes that fills itself.
+    pub fn create_rule_playlist(
+        &self,
+        s: &Session,
+        name: &str,
+        rule: &crate::list_rule::ListRule,
+    ) -> Result<Playlist> {
+        let now = self.now();
+        let p = Playlist {
+            id: Id::from_bytes(rand::random::<[u8; 16]>()),
+            owner: s.user.id,
+            name: Self::clean_name(name)?,
+            media: PlaylistMedia::Video,
+            created_at: now,
+            updated_at: now,
+            entry_count: 0,
+            rule: Some(rule.stored()?),
+        };
+        let id = p.id;
+        self.pl()?.create_playlist(p, Vec::new())?;
+        self.playlist(s, id)
     }
 
     /// The caller's playlists, A to Z.
     /// Without a playlist store there are no lists: an empty list, not a 404.
     /// The lists made from `.m3u` files of the person's libraries come with them, read-only.
     pub fn playlists(&self, s: &Session) -> Result<Vec<Playlist>> {
+        self.playlists_as(s, None, true)
+    }
+
+    /// [`Core::playlists`] for somebody who reads the entries anyway: `entry_count` may name more
+    /// than the person can see, and a list that fills itself names nothing.
+    pub fn playlists_uncounted(&self, s: &Session) -> Result<Vec<Playlist>> {
+        self.playlists_as(s, None, false)
+    }
+
+    /// Whether the caller has any: nothing is counted for it.
+    pub fn has_playlists(&self, s: &Session) -> Result<bool> {
+        if let Some(r) = &self.inner.playlists
+            && !r.playlists_of(s.user.id)?.is_empty()
+        {
+            return Ok(true);
+        }
+        Ok(!self.tree_lists(s)?.is_empty())
+    }
+
+    /// The caller's music playlists, A to Z.
+    pub fn music_playlists(&self, s: &Session) -> Result<Vec<Playlist>> {
+        self.playlists_as(s, Some(PlaylistMedia::Audio), true)
+    }
+
+    fn playlists_as(
+        &self,
+        s: &Session,
+        media: Option<PlaylistMedia>,
+        count: bool,
+    ) -> Result<Vec<Playlist>> {
+        let other = |p: &Playlist| media.is_some_and(|m| m != p.media);
         let mut own = Vec::new();
         if let Some(r) = &self.inner.playlists {
             own = r.playlists_of(s.user.id)?;
-            for p in &mut own {
+            own.retain(|p| !other(p));
+            for p in own.iter_mut().filter(|_| count) {
                 let id = p.id;
+                if let Some(rule) = &p.rule {
+                    let all = self.rule_entries(s, id, rule)?;
+                    p.entry_count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+                    continue;
+                }
                 self.count_seen(s, p, || r.entries(id))?;
             }
         }
@@ -264,7 +345,12 @@ impl Core {
         if !tree.is_empty() {
             for r in &tree {
                 let mut p = Self::tree_as_playlist(r);
-                self.count_seen(s, &mut p, || Ok(Self::tree_entries(r)))?;
+                if other(&p) {
+                    continue;
+                }
+                if count {
+                    self.count_seen(s, &mut p, || Ok(Self::tree_entries(r)))?;
+                }
                 own.push(p);
             }
             own.sort_by_key(|p| p.name.to_lowercase());
@@ -305,7 +391,7 @@ impl Core {
         ids: &[Id],
         position: Option<i64>,
     ) -> Result<Vec<Id>> {
-        let p = self.own_playlist(s, id)?;
+        let p = self.kept_playlist(s, id)?;
         if ids.len() > MAX_IDS_PER_CALL {
             return Err(EngineError::invalid("ids", "at most 10000 items per call"));
         }
@@ -331,7 +417,7 @@ impl Core {
         entry: Id,
         new_index: i64,
     ) -> Result<()> {
-        self.own_playlist(s, id)?;
+        self.kept_playlist(s, id)?;
         let all = self.pl()?.entries(id)?;
         let seen = self.visible_entries(s, &all)?;
         let Some(want) = all.iter().position(|e| e.id == entry) else {
@@ -355,7 +441,7 @@ impl Core {
     }
 
     pub fn remove_from_playlist(&self, s: &Session, id: Id, entries: &[Id]) -> Result<u32> {
-        self.own_playlist(s, id)?;
+        self.kept_playlist(s, id)?;
         self.pl()?.remove_entries(id, entries, self.now())
     }
 
@@ -393,6 +479,7 @@ impl Core {
                 ItemQuery {
                     ids: chunk.to_vec(),
                     limit: ItemQuery::MAX_LIMIT,
+                    skip_total: true,
                     ..ItemQuery::default()
                 },
             )? {
@@ -400,6 +487,49 @@ impl Core {
             }
         }
         Ok(rows)
+    }
+
+    /// The tracks among these the person may see.
+    pub fn tracks_seen(&self, s: &Session, ids: &[Id]) -> Result<HashSet<Id>> {
+        let mut out = HashSet::with_capacity(ids.len());
+        for chunk in ids.chunks(CHUNK) {
+            let q = ItemQuery {
+                ids: chunk.to_vec(),
+                kinds: vec![ItemKind::Track],
+                limit: ItemQuery::MAX_LIMIT,
+                skip_total: true,
+                no_files: true,
+                ..ItemQuery::default()
+            };
+            out.extend(self.visible_rows(s, q)?.into_iter().map(|r| r.id));
+        }
+        Ok(out)
+    }
+
+    /// The same for somebody who is not there: a song that arrives is put into the playlist of whoever may see it.
+    pub fn tracks_seen_by(&self, user: Id, ids: &[Id]) -> Result<HashSet<Id>> {
+        match self.r().users.get(user)? {
+            Some(u) => self.tracks_seen(&Session::of_user(u), ids),
+            None => Ok(HashSet::new()),
+        }
+    }
+
+    /// What somebody is called, for lists of what people asked for.
+    pub fn user_name(&self, user: Id) -> Option<String> {
+        self.r().users.get(user).ok().flatten().map(|u| u.name)
+    }
+
+    /// How many of the entries before each place in `gaps` (counted over all entries) the caller sees.
+    pub fn playlist_places(&self, s: &Session, id: Id, gaps: &[u32]) -> Result<Vec<u32>> {
+        self.kept_playlist(s, id)?;
+        let all = self.pl()?.entries(id)?;
+        let seen: Vec<u32> = self
+            .visible_entries(s, &all)?
+            .iter()
+            .map(|e| e.pos)
+            .collect();
+        let before = |g: &u32| u32::try_from(seen.partition_point(|p| p < g)).unwrap_or(u32::MAX);
+        Ok(gaps.iter().map(before).collect())
     }
 
     /// The items the caller sees in a playlist, a page of them (`u32::MAX`: all), with their user data.
@@ -447,6 +577,16 @@ impl Core {
             total: Some(total as u64),
             start,
         })
+    }
+
+    /// Entry id and item id of everything in the list, also of what the caller may not see: only to
+    /// look the items up with the caller's rights, as [`Core::song_lengths`] does.
+    pub fn playlist_item_ids_unchecked(&self, s: &Session, id: Id) -> Result<Vec<(Id, Id)>> {
+        let (_, all) = self.playlist_with_entries(s, id)?;
+        Ok(all
+            .into_iter()
+            .filter_map(|e| Some((e.id, e.item?)))
+            .collect())
     }
 
     /// Entry id and item id of everything the caller sees, in order (Jellyfin `GET /Playlists/{id}`).

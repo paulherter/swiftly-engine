@@ -23,10 +23,14 @@ pub fn problem(
 
 /// Can a file be created and removed in `dir`?
 pub fn writable(dir: &Path) -> bool {
+    write_test(dir).is_ok()
+}
+
+fn write_test(dir: &Path) -> std::io::Result<()> {
     let probe = dir.join(format!(".write-test-{}", std::process::id()));
-    let ok = std::fs::write(&probe, b"x").is_ok();
+    let done = std::fs::write(&probe, b"x");
     let _ = std::fs::remove_file(&probe);
-    ok
+    done
 }
 
 /// Free bytes for unprivileged users on the filesystem of `path`.
@@ -76,7 +80,19 @@ pub fn run(cfg: &Config) -> Vec<Problem> {
     use Severity::{Error, Warning};
     let mut out = Vec::new();
     let _ = std::fs::create_dir_all(&cfg.config_dir);
-    if !writable(&cfg.config_dir) {
+    let written = write_test(&cfg.config_dir);
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    if matches!(&written, Err(e) if matches!(e.kind(), StorageFull | QuotaExceeded)) {
+        out.push(problem(
+            "disk_space_low",
+            Error,
+            format!(
+                "The disk with the settings folder {} is full.",
+                cfg.config_dir.display()
+            ),
+            "Free some disk space where /config lives. The server then starts by itself.",
+        ));
+    } else if written.is_err() {
         out.push(problem(
             "config_not_writable",
             Error,
@@ -92,7 +108,7 @@ pub fn run(cfg: &Config) -> Vec<Problem> {
                 format!(
                     "Only {mb} MB are free for the settings folder; the database could be damaged."
                 ),
-                "Free some disk space where /config lives, then restart.",
+                "Free some disk space where /config lives. The server then starts by itself.",
             ));
         } else if mb < cfg.min_free_mb {
             out.push(problem(

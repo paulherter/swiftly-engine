@@ -29,6 +29,11 @@ pub struct Capabilities {
     pub max_height: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bitrate: Option<u64>,
+    /// The screen in real pixels. Never a reason to convert: a picture that is converted anyway is made no larger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_height: Option<u32>,
     #[serde(default)]
     pub hdr: bool,
     #[serde(default)]
@@ -45,6 +50,18 @@ pub struct Capabilities {
     /// Tallest picture the browser decodes in software.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sw_height: Option<u32>,
+    /// Codecs of `videoCodecs` that play only in 8 bit and 4:2:0 here. Without this list a file goes out whatever its depth is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eight_bit_codecs: Vec<String>,
+    /// The sound codecs that play inside a Matroska file, where that is fewer than `audioCodecs` (Firefox plays MP3, but
+    /// silently in `mkv`). Left out: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mkv_audio_codecs: Option<Vec<String>>,
+    /// The codecs that play in the pieces of a stream (fragmented MP4), where that is fewer. Left out: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_audio_codecs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_video_codecs: Option<Vec<String>>,
 }
 
 impl Capabilities {
@@ -55,7 +72,13 @@ impl Capabilities {
             &mut self.video_codecs,
             &mut self.audio_codecs,
             &mut self.subtitles,
-        ] {
+            &mut self.eight_bit_codecs,
+        ]
+        .into_iter()
+        .chain(&mut self.mkv_audio_codecs)
+        .chain(&mut self.stream_audio_codecs)
+        .chain(&mut self.stream_video_codecs)
+        {
             for w in list.iter_mut() {
                 *w = w.trim().to_ascii_lowercase();
             }
@@ -112,6 +135,8 @@ pub enum Reason {
     BitrateUnknown,
     /// Dolby Vision profile 5: the picture cannot be converted without wrong colors.
     DolbyVisionUnconvertible,
+    /// A cheaper way was tried and did not play there (`failed` of the request).
+    PlaybackFailed,
     #[serde(other)]
     Unknown,
 }
@@ -173,6 +198,40 @@ pub struct PlanRequest {
     /// its last real plan left it. Needs `play_session_id`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub probe: bool,
+    /// The client can play one list of qualities and move between them by itself (HLS): the answer names `levels` and `levelsUrl`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub levels: bool,
+    /// With `levels`: nobody chose a quality. Then `maxBitrateKbps` is what the line carries and no limit, and `followLine` says
+    /// whether the list is to be played.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+    /// Ways of this file the player tried and could not play: the plan goes on with the next one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<PlayMethod>,
+}
+
+/// One quality of a film a player may move to while it plays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PlanLevel {
+    /// Stays the same while the level exists; the order is that of the list behind `levelsUrl`.
+    pub id: String,
+    /// `original` (the file of this plan), `file` (another file of the same film), `prepared` (a copy the server made before) or
+    /// `live` (converted while it plays).
+    pub kind: String,
+    /// "4K", "1080p", "720p".
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    pub bitrate_kbps: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hdr: bool,
+    /// The file behind it (`original` and `file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +356,19 @@ pub struct PlanResponse {
     /// client's line is under 30 Mbit/s (`maxBitrateKbps`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder_url: Option<String>,
+    /// The qualities of this film, best first: what lies there, then what would be converted. Only for a request with `levels`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<PlanLevel>,
+    /// One HLS list with all of `levels`. The player moves between them by its own measure of the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels_url: Option<String>,
+    /// Only for a request with `automatic`: `levelsUrl` is what to play now. Else `url` is: the line carries the file many times over,
+    /// or there is nothing to move between.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_line: bool,
+    /// What this person's line carried from this network the last time, in kbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_kbps: Option<u32>,
     /// Skippable parts of the file (intro, recap, outro, ...), ordered by start. Always present;
     /// empty when none were found.
     #[serde(default)]
@@ -395,6 +467,9 @@ pub struct BandwidthLast {
     /// The speed of the caller's last test in kbit/s, if one is younger than a week.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kbps: Option<u32>,
+    /// Measured on the network this question came from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -408,6 +483,9 @@ pub struct ProgressRequest {
     pub audio_index: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_index: Option<i32>,
+    /// What the line carries, in kbit/s, measured by the player from the pieces of this film. Kept for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_kbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

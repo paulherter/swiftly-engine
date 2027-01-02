@@ -158,12 +158,14 @@ pub(crate) fn origin(parts: &axum::http::request::Parts) -> Option<String> {
         .to_str()
         .ok()
         .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_graphic()))?;
+    let own = parts.extensions.get::<engine_auth::OverTls>().is_some();
     let scheme = match parts
         .headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
     {
         Some("https") => "https",
+        _ if own => "https",
         _ => "http",
     };
     Some(format!("{scheme}://{host}"))

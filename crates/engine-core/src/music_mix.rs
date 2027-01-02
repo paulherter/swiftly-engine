@@ -10,6 +10,8 @@ use engine_domain::{Device, EngineError, Id, ItemKind, ItemQuery, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::ItemView;
+use crate::library::Shown;
+use crate::music_sound::Wanted;
 use crate::{Core, Session};
 
 /// Most tracks one radio answer holds.
@@ -79,7 +81,7 @@ impl Rng {
     }
 }
 
-fn hash_id(id: Id) -> u64 {
+pub(crate) fn hash_id(id: Id) -> u64 {
     id.as_bytes()
         .iter()
         .fold(0u64, |h, b| h.wrapping_mul(131).wrapping_add(u64::from(*b)))
@@ -110,6 +112,11 @@ pub struct RadioHints {
     pub colisten: HashMap<Id, f32>,
     /// Tracks the person stopped early lately (same -1.0 as `Cand::skipped_recent`).
     pub skipped: HashSet<Id>,
+    /// How alike a track sounds to the seed: 1 the same, 0 strangers, below that the opposite
+    /// (adds up to +3.5). Tracks nobody listened to yet are missing.
+    pub sound: HashMap<Id, f32>,
+    /// Other files of the very recording of the seed: left out.
+    pub copies: HashSet<Id>,
 }
 
 /// Same-artist weight at absolute position `pos`: x0.5 every 10 tracks from the 10th on.
@@ -149,7 +156,7 @@ pub fn rank_radio(
         out.push(f.id);
     }
     for c in pool {
-        if exclude.contains(&c.id) || out.contains(&c.id) {
+        if exclude.contains(&c.id) || out.contains(&c.id) || hints.copies.contains(&c.id) {
             continue;
         }
         // The seed itself is not repeated when it only is a seed of an album or artist: it still
@@ -173,6 +180,9 @@ pub fn rank_radio(
         }
         if let Some(w) = hints.colisten.get(&c.id) {
             s += 2.0 * f64::from(w.clamp(0.0, 1.0));
+        }
+        if let Some(w) = hints.sound.get(&c.id) {
+            s += 3.5 * f64::from(w.clamp(-1.0, 1.0));
         }
         s += taste(c);
         // 0..10 scale: four stars and up.
@@ -655,7 +665,7 @@ fn cache_key(s: &Session) -> String {
     format!("music.mixes.{}", s.user.id)
 }
 
-fn cand_of(v: &ItemView, album_year: &HashMap<Id, i32>) -> Cand {
+pub(crate) fn cand_of(v: &ItemView, album_year: &HashMap<Id, i32>) -> Cand {
     let d = v.data.as_ref();
     Cand {
         id: v.row.id,
@@ -693,58 +703,35 @@ fn cand_of(v: &ItemView, album_year: &HashMap<Id, i32>) -> Cand {
 impl Core {
     /// Every present, visible track of the person with their play data.
     pub(crate) fn mix_pool(&self, s: &Session, parent: Option<Id>) -> Result<Vec<Cand>> {
-        let mut years: HashMap<Id, i32> = HashMap::new();
-        if parent.is_none() {
-            let mut start = 0;
-            loop {
-                let page = self.items_ex(
-                    s,
-                    ItemQuery {
-                        kinds: vec![ItemKind::Album],
-                        recursive: true,
-                        hide_missing: true,
-                        start,
-                        limit: ItemQuery::MAX_LIMIT,
-                        ..ItemQuery::default()
-                    },
-                    false,
-                )?;
-                let n = page.items.len();
-                years.extend(
-                    page.items
-                        .iter()
-                        .filter_map(|a| a.row.year.map(|y| (a.row.id, y))),
-                );
-                if n < ItemQuery::MAX_LIMIT as usize || start as usize > SCAN_MAX {
-                    break;
-                }
-                start += ItemQuery::MAX_LIMIT;
+        let all = |kind: ItemKind, parent: Option<Id>| ItemQuery {
+            kinds: vec![kind],
+            recursive: true,
+            parent,
+            hide_missing: true,
+            no_files: true,
+            no_pictures: true,
+            ..ItemQuery::default()
+        };
+        self.scoped(|| {
+            let mut years: HashMap<Id, i32> = HashMap::new();
+            if parent.is_none() {
+                let (albums, _, _) =
+                    self.listed_rows(s, all(ItemKind::Album, None), Some(SCAN_MAX))?;
+                years.extend(albums.iter().filter_map(|a| Some((a.id, a.year?))));
             }
-        }
-        let mut out = Vec::new();
-        let mut start = 0;
-        loop {
-            let page = self.items_ex(
-                s,
-                ItemQuery {
-                    kinds: vec![ItemKind::Track],
-                    recursive: true,
-                    parent,
-                    hide_missing: true,
-                    start,
-                    limit: ItemQuery::MAX_LIMIT,
-                    ..ItemQuery::default()
-                },
-                false,
-            )?;
-            let n = page.items.len();
-            out.extend(page.items.iter().map(|v| cand_of(v, &years)));
-            if n < ItemQuery::MAX_LIMIT as usize || out.len() >= SCAN_MAX {
-                break;
+            let songs = all(ItemKind::Track, parent);
+            let shown = Shown::of(&songs);
+            // One read of the whole list; filled in parts, so that it never stands in the memory twice.
+            let (rows, _, _) = self.listed_rows(s, songs, Some(SCAN_MAX))?;
+            let mut out = Vec::with_capacity(rows.len());
+            let mut rows = rows.into_iter().peekable();
+            while rows.peek().is_some() {
+                let some = rows.by_ref().take(ItemQuery::MAX_LIMIT as usize).collect();
+                let views = self.enrich_for(s, some, false, shown)?;
+                out.extend(views.iter().map(|v| cand_of(v, &years)));
             }
-            start += ItemQuery::MAX_LIMIT;
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     /// A radio from a track, album or artist the person can see, or from a genre name (then
@@ -761,11 +748,11 @@ impl Core {
         offset: usize,
     ) -> Result<Vec<Id>> {
         self.require_playback(s)?;
-        let all = self.music_pool(s)?;
         let genre = genre
             .map(|g| g.trim().to_lowercase())
             .filter(|g| !g.is_empty());
-        let (seed_cands, seed_first, seed): (Vec<Cand>, bool, Id) = if let Some(g) = genre {
+        if let Some(g) = genre {
+            let all = self.music_pool(s)?;
             let found: Vec<Cand> = all
                 .iter()
                 .filter(|c| c.genres.iter().any(|x| x.to_lowercase() == g))
@@ -783,27 +770,26 @@ impl Core {
                 limit.clamp(1, RADIO_MAX),
                 rng,
             ));
-        } else {
-            let seed = seed.ok_or(EngineError::NotFound)?;
-            let v = self.item(s, seed)?;
-            let (c, f) = self.radio_seed(s, &v, seed, &all)?;
-            (c, f, seed)
-        };
-        if seed_cands.is_empty() {
-            return Ok(Vec::new());
         }
-        let limit = limit.clamp(1, RADIO_MAX);
-        let (ex, hints) = self.radio_inputs(s, &seed_cands, all.len(), exclude, limit, offset);
-        let rng = u64::try_from(self.now()).unwrap_or(1) ^ hash_id(seed);
-        Ok(rank_radio(
-            &seed_cands,
-            &all,
-            &ex,
-            seed_first,
-            limit,
-            rng,
-            &hints,
-        ))
+        let seed = seed.ok_or(EngineError::NotFound)?;
+        let (seeds, seed_first) = match self.item(s, seed)?.row.kind {
+            ItemKind::Track => (vec![seed], true),
+            ItemKind::Album | ItemKind::Artist => {
+                let own = self.mix_pool(s, Some(seed))?;
+                (own.into_iter().map(|c| c.id).collect(), false)
+            }
+            _ => return Err(EngineError::NotFound),
+        };
+        self.radio_from(
+            s,
+            &Wanted {
+                seeds: &seeds,
+                seed_first,
+                exclude,
+                limit,
+                offset,
+            },
+        )
     }
 
     /// A radio from a set of tracks (a playlist, the tracks naming a guest artist): the same
@@ -818,34 +804,22 @@ impl Core {
         offset: usize,
     ) -> Result<Vec<Id>> {
         self.require_playback(s)?;
-        let want: HashSet<Id> = seeds.iter().copied().collect();
-        let all = self.music_pool(s)?;
-        let seed_cands: Vec<Cand> = all
-            .iter()
-            .filter(|c| want.contains(&c.id))
-            .cloned()
-            .collect();
-        let Some(first) = seed_cands.first() else {
-            return Ok(Vec::new());
-        };
-        let rng = u64::try_from(self.now()).unwrap_or(1) ^ hash_id(first.id);
-        let limit = limit.clamp(1, RADIO_MAX);
-        let (ex, hints) = self.radio_inputs(s, &seed_cands, all.len(), exclude, limit, offset);
-        Ok(rank_radio(
-            &seed_cands,
-            &all,
-            &ex,
-            false,
-            limit,
-            rng,
-            &hints,
-        ))
+        self.radio_from(
+            s,
+            &Wanted {
+                seeds,
+                seed_first: false,
+                exclude,
+                limit,
+                offset,
+            },
+        )
     }
 
     /// What a radio must skip and the local hints: the caller's `exclude`, plus the person's last
     /// 200 played tracks while the pool stays at least twice the limit (a small library still
     /// fills), related artists and co-listened tracks of the seed, and early skips.
-    fn radio_inputs(
+    pub(crate) fn radio_inputs(
         &self,
         s: &Session,
         seed: &[Cand],
@@ -877,49 +851,9 @@ impl Core {
             related: self.music_related_artists(&artists),
             colisten: self.music_colisten(&tracks),
             skipped: signals.skipped,
+            ..RadioHints::default()
         };
         (ex, hints)
-    }
-
-    fn radio_seed(
-        &self,
-        s: &Session,
-        v: &ItemView,
-        seed: Id,
-        all: &[Cand],
-    ) -> Result<(Vec<Cand>, bool)> {
-        Ok(match v.row.kind {
-            ItemKind::Track => (all.iter().filter(|c| c.id == seed).cloned().collect(), true),
-            ItemKind::Album => {
-                let ids: HashSet<Id> = self
-                    .mix_pool(s, Some(seed))?
-                    .into_iter()
-                    .map(|c| c.id)
-                    .collect();
-                (
-                    all.iter()
-                        .filter(|c| ids.contains(&c.id))
-                        .cloned()
-                        .collect(),
-                    false,
-                )
-            }
-            ItemKind::Artist => {
-                let ids: HashSet<Id> = self
-                    .mix_pool(s, Some(seed))?
-                    .into_iter()
-                    .map(|c| c.id)
-                    .collect();
-                (
-                    all.iter()
-                        .filter(|c| ids.contains(&c.id))
-                        .cloned()
-                        .collect(),
-                    false,
-                )
-            }
-            _ => return Err(EngineError::NotFound),
-        })
     }
 
     /// The person's daily mixes plus, when there are enough fitting tracks, the weekly picks
@@ -929,13 +863,22 @@ impl Core {
         self.require_playback(s)?;
         let mut mixes = self.cached_daily(s)?;
         mixes.extend(self.cached_weekly(s)?);
+        let all: Vec<Id> = mixes.iter().flat_map(|m| m.track_ids.clone()).collect();
+        let mut seen: HashSet<Id> = HashSet::new();
+        for some in all.chunks(500) {
+            let q = ItemQuery {
+                ids: some.to_vec(),
+                kinds: vec![ItemKind::Track],
+                hide_missing: true,
+                skip_total: true,
+                ..ItemQuery::default()
+            };
+            seen.extend(self.list_ids(s, q, some.len())?);
+        }
         Ok(mixes
             .into_iter()
             .map(|mut m| {
-                m.track_ids.retain(|id| {
-                    self.visible_row(s, *id)
-                        .is_ok_and(|r| r.kind == ItemKind::Track && r.missing_since.is_none())
-                });
+                m.track_ids.retain(|id| seen.contains(id));
                 m
             })
             .filter(|m| {

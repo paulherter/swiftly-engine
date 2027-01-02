@@ -54,7 +54,7 @@
     list = next;
     void next.load();
   });
-  const title = $derived(genre || (mode === 'artists' ? t('Künstler') : t('Alben')));
+  const title = $derived(genre || (mode === 'artists' ? t('Künstler|Viele') : t('Alben')));
   $effect(() => void (frame.title = title));
   const first = $derived(list.items.map((c) => c.album?.cover ?? c.artist?.cover).find(Boolean));
   stands(() => (list.view.kind === 'loading' ? undefined : first ? { kind: 'glow', cover: first } : { kind: 'plain' }));

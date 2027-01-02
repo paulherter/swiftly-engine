@@ -26,12 +26,6 @@ export function genreRows(kind: OverrideRule['kind'], saved: number[]): [number,
 }
 export const languageRows = (saved: string[]): [string, string][] => withSaved(LANGS, saved);
 
-/** Numbers of TMDB's keywords out of what was typed; null when something else is in it. */
-export function keywordsOf(typed: string): number[] | null {
-  const parts = typed.split(/[,\s]+/).filter(Boolean);
-  return parts.every((k) => /^\d{1,9}$/.test(k)) ? [...new Set(parts.map(Number))] : null;
-}
-
 export const newRule = (n: number): OverrideRule => ({ name: t('Regel {n}', { n }), enabled: true, kind: 'movie', users: [], genres: [], languages: [], keywords: [], profileId: null, rootFolder: null, tags: [] });
 /** The server takes a rule only with a condition and with something it changes. */
 export const isWhole = (r: OverrideRule): boolean => !!r.name.trim() && !!(r.users.length || r.genres.length || r.languages.length || r.keywords.length) && (r.profileId != null || r.rootFolder != null || r.tags.length > 0);
@@ -44,12 +38,12 @@ export function serviceOf<S extends Pick<ArrService, 'kind' | 'is4k' | 'isDefaul
   return fit.find((s) => s.is4k === (r.is4k ?? false)) ?? (r.is4k == null ? fit[0] : undefined);
 }
 
-export function ruleLine(r: OverrideRule, people: [string, string][]): string {
+export function ruleLine(r: OverrideRule, people: [string, string][], /** what its keywords are called, as far as it is known */ words: Record<number, string> = {}): string {
   const who = [
     ...r.users.map((u) => people.find(([id]) => id === u)?.[1] ?? t('Unbekannt')),
     ...genreRows(r.kind, r.genres).filter(([id]) => r.genres.includes(id)).map(([, name]) => name),
     ...languageRows(r.languages).filter(([c]) => r.languages.includes(c)).map(([, name]) => name),
-    ...r.keywords.map((k) => t('Stichwort {n}', { n: k }))
+    ...r.keywords.map((k) => words[k] ?? t('Stichwort {n}', { n: k }))
   ];
   return [r.kind === 'tv' ? t('Serien') : r.kind === 'movie' ? t('Filme') : t('Filme und Serien'), r.is4k ? '4K' : '', who.join(', ')].filter(Boolean).join(' · ');
 }

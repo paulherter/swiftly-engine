@@ -117,11 +117,13 @@
  "internal_intro": "These belong to one page or one job. Do not build a second one, and do not use them elsewhere.",
  "internal": {
   "web": {
+   "AppCard.svelte": "A part of the side bar and the start pages.",
    "HomeWish.svelte": "A part of one page.",
    "VideoWish.svelte": "A part of one page.",
    "DiscoverRows.svelte": "A part of one page.",
    "MusicWish.svelte": "A part of one page.",
    "MusicFind.svelte": "A part of one page.",
+   "KeepCharts.svelte": "A part of one page.",
    "Outside.svelte": "A part of one page.",
    "PhotoViewer.svelte": "A part of one page.",
    "NoticePic.svelte": "A part of the bell.",
@@ -135,10 +137,14 @@
    "FixTitle.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "ReportIssueSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "RequestSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "RequestsOff.svelte": "One answer for where asking is off or not allowed; put it in place of the page.",
    "SubtitleSearch.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "DeleteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "AskDeleteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "DeletionSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "PluginSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "InviteSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "UpdateSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "SongSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "MusicEditSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "ChannelsMenu.svelte": "A menu of the video player.",
@@ -146,9 +152,13 @@
    "LookMenu.svelte": "A menu of the video player.",
    "SettingsMenu.svelte": "A menu of the video player.",
    "TracksMenu.svelte": "A menu of the video player.",
-   "PageHead.svelte": "The head of the older settings pages. New ones have none: the frame shows the title.",
    "path.ts": "Shortens the path of a folder for a row.",
-   "stage.ts": "Decides where a menu or a sheet is attached."
+   "stage.ts": "Decides where a menu or a sheet is attached.",
+   "Inbound.svelte": "The addresses other programs call, a part of the webhooks page.",
+   "MusicUpload.svelte": "Music put into a library by hand, a part of the page of a music library.",
+   "ResumeFrom.svelte": "From where a title counts as begun, a row of the start page settings for everybody.",
+   "Tasks.svelte": "The list of tasks, shared by the tasks page and its maintenance page.",
+   "Warnings.svelte": "What is wrong with the server, on top of the overview."
   }
  },
  "components": [
@@ -250,15 +260,29 @@
    ]
   },
   {
-   "id": "settings-hub",
-   "name": "List of settings pages",
+   "id": "settings-details",
+   "name": "Set in more detail",
    "group": "rows",
    "needs": [
-    "a settings page that only leads to others"
+    "values of a settings page only an unusual setup needs"
    ],
-   "purpose": "The pages under one settings page, as rows. It reads them from `web/src/lib/settings/pages.ts`.",
+   "purpose": "`DetailRow` is the one quiet row at the end of a settings page that leads to the values the server takes by itself, and says how many somebody set. Each of them stands on automatic with the value the server took; `AllAuto` at the end of that page puts them all back.",
    "web": [
-    "Hub"
+    "AllAuto",
+    "DetailRow"
+   ]
+  },
+  {
+   "id": "drag-rows",
+   "name": "Rows to put in order",
+   "group": "rows",
+   "needs": [
+    "rows a person puts in order",
+    "shelves of the start page or rules by rank"
+   ],
+   "purpose": "Rows with a grip, by mouse, finger and the arrow keys.",
+   "web": [
+    "DragRows"
    ]
   },
   {
@@ -376,6 +400,42 @@
    ]
   },
   {
+   "id": "import-playlist",
+   "name": "Import a playlist",
+   "group": "sheets",
+   "needs": [
+    "make a playlist from a file"
+   ],
+   "purpose": "Reads the song list of another service, shows what it comes to and makes the playlist. Opened by `addPlaylist()` in `new-playlist.ts`.",
+   "web": [
+    "ImportSheet"
+   ]
+  },
+  {
+   "id": "missing-bar",
+   "name": "Missing songs of a playlist",
+   "group": "rows",
+   "needs": [
+    "how many songs of an imported playlist are missing"
+   ],
+   "purpose": "How many songs of an imported playlist are missing, with the button that asks for all of them.",
+   "web": [
+    "MissingBar"
+   ]
+  },
+  {
+   "id": "playlist-request",
+   "name": "Requested playlists",
+   "group": "rows",
+   "needs": [
+    "playlists that were asked for as a whole"
+   ],
+   "purpose": "One line for each playlist whose missing songs were asked for at once: how far it is, yes, no and taking back.",
+   "web": [
+    "PlaylistWish"
+   ]
+  },
+  {
    "id": "tile",
    "name": "Tile",
    "group": "tiles",
@@ -484,7 +544,8 @@
    ],
    "purpose": "What was asked for of one title: the seasons and where they stand, who asked and when.",
    "web": [
-    "AskedCard"
+    "AskedCard",
+    "AskedFace"
    ]
   },
   {
@@ -533,6 +594,7 @@
    "purpose": "The tile of music: a square cover, round for an artist, and two lines.",
    "web": [
     "MusicTile",
+    "Way",
     "ArtistTile",
     "ReleaseTile"
    ]
@@ -783,6 +845,18 @@
    ]
   },
   {
+   "id": "keyword-sheet",
+   "name": "Keywords",
+   "group": "sheets",
+   "needs": [
+    "choose keywords of TMDB by their words"
+   ],
+   "purpose": "Keywords of TMDB, looked for while typing. The words are shown, never their numbers.",
+   "web": [
+    "KeywordSheet"
+   ]
+  },
+  {
    "id": "secret-sheet",
    "name": "One-time key",
    "group": "sheets",
@@ -1025,6 +1099,7 @@
     "Page",
     "Detail",
     "ArtistDetail",
+    "HeadCols",
     "About"
    ]
   },

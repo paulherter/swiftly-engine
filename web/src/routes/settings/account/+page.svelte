@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
-  import { resolve } from '$app/paths';
   import { requestsApi } from '#lib/api/requests';
-  import { meApi } from '#lib/api/me';
-  import { t } from '#lib/i18n';
+  import { meApi, type UiLanguage } from '#lib/api/me';
+  import { savedLang, t } from '#lib/i18n';
   import { ask } from '#lib/parts/ask';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
   import { openMenu } from '#lib/parts/menu';
   import { toast } from '#lib/parts/toast';
-  import { avatarProblem, passwordError, passwordProblem, passwordText, pinError, pinProblem, pinText } from '#lib/settings-rules';
+  import { avatarProblem, passwordError, passwordProblem, passwordText, pinError, pinProblem, pinText, UI_LANGUAGES } from '#lib/settings-rules';
+  import Choice from '#lib/settings/Choice.svelte';
   import Form from '#lib/settings/Form.svelte';
+  import { language } from '#lib/settings/language';
   import { mine } from '#lib/settings/mine.svelte';
   import { href } from '#lib/settings/pages';
   import Wait from '#lib/settings/Wait.svelte';
@@ -109,15 +109,15 @@
       <Cell n="image" title={t('Profilbild')} verb={t('Ändern')} end="menu" onclick={(e) => face(e.currentTarget)} />
       <Cell n="lock" title={t('Passwort ändern')} verb={t('Ändern')} end="go" onclick={() => (form = 'password')} />
       <Cell n="qr" title={t('PIN')} value={v.hasPin ? t('Ein') : t('Aus')} end="menu" onclick={(e) => pins(e.currentTarget)} />
-      <Cell n="tv" title={t('Gerät verbinden')} verb={t('Code eingeben')} end="go" onclick={() => void goto(resolve('/connect'))} />
-      <Cell n="laptop" title={t('Angemeldete Geräte')} end="go" href={href('account/devices')} />
+      <Cell n="laptop" title={t('Geräte')} end="go" href={href('account/devices')} />
+    </Cells>
+    <Cells>
+      <Choice n="globe" title={t('Sprache')} list={UI_LANGUAGES.map((l) => [l.id, t(l.label)])} value={(savedLang() ?? 'auto') as UiLanguage} change={(l) => void language(l)} />
+      {#if features.on('scrobbling')}<Cell n="link" title={t('Verknüpfungen')} end="go" href={href('account/links')} />{/if}
     </Cells>
     {#if auto?.available}
       <Cells title={t('Anfragen')}><Cell n="bookmarkO" title={t('Von der Merkliste anfragen')} on={auto.enabled} onclick={() => void flip()} /></Cells>
     {/if}
-    <Cells>
-      <Cell n="people" title={t('Profil wechseln')} verb={t('Wechseln')} end="go" onclick={() => void session.signOut()} />
-    </Cells>
     <Cells>
       <Cell n="out" title={t('Abmelden')} end="go" onclick={() => void leave()} />
     </Cells>

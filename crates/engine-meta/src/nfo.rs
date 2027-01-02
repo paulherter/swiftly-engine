@@ -54,6 +54,8 @@ struct Actor {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Nfo {
     pub kind: Option<NfoKind>,
+    /// The file ends before its root does: it was still being written.
+    pub cut_off: bool,
     pub title: Option<String>,
     pub original_title: Option<String>,
     pub sort_title: Option<String>,
@@ -67,6 +69,8 @@ pub struct Nfo {
     pub mpaa: Option<String>,
     pub rating: Option<f64>,
     pub genres: Vec<String>,
+    /// `<tag>`; of music `<style>` as well, which is where Jellyfin writes them.
+    pub tags: Vec<String>,
     pub studios: Vec<String>,
     pub directors: Vec<String>,
     pub writers: Vec<String>,
@@ -116,6 +120,34 @@ fn decode_ref(name: &str) -> Option<char> {
 }
 
 /// Parses the bytes of an NFO.
+/// Whether this is meant for a media center at all: release groups put a text picture with the same
+/// ending beside a film.
+pub fn is_ours(bytes: &[u8]) -> bool {
+    const ROOTS: [&str; 6] = [
+        "<movie",
+        "<tvshow",
+        "<episodedetails",
+        "<season",
+        "<album",
+        "<artist",
+    ];
+    let text = plain(bytes);
+    ROOTS.iter().any(|r| text.contains(r))
+}
+
+/// Nothing is in it but the line every XML file begins with: it may still be on its way.
+pub fn is_empty(bytes: &[u8]) -> bool {
+    let text = plain(bytes);
+    let text = text.trim_start_matches(|c: char| !c.is_ascii_graphic());
+    text.is_empty() || (text.starts_with("<?xml") && text.matches('<').count() == 1)
+}
+
+/// Lower case and without the zeros, so UTF-16 reads like the rest.
+fn plain(bytes: &[u8]) -> String {
+    let text: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
+    String::from_utf8_lossy(&text).to_lowercase()
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Nfo, NfoError> {
     if bytes.len() > MAX_BYTES {
         return Err(NfoError::TooBig);
@@ -213,6 +245,7 @@ pub fn parse(bytes: &[u8]) -> Result<Nfo, NfoError> {
         }
         buf.clear();
     }
+    nfo.cut_off = !path.is_empty();
     if nfo.kind.is_none() {
         return Err(NfoError::UnknownRoot);
     }
@@ -259,6 +292,7 @@ fn finish(n: &mut Nfo, path: &[String], v: &str, uid: Option<&str>, actor: &mut 
                 push_cap(&mut n.genres, g.trim().to_owned());
             }
         }
+        "tag" | "style" => push_cap(&mut n.tags, v),
         "studio" => push_cap(&mut n.studios, v),
         "director" => push_cap(&mut n.directors, v),
         "credits" => push_cap(&mut n.writers, v),

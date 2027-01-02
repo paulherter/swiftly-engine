@@ -216,6 +216,9 @@ pub fn reason_sentence(r: swiftly_proto::v1::play::Reason) -> &'static str {
         R::DolbyVisionUnconvertible => {
             "Dieses Dolby-Vision-Video lässt sich nicht ohne falsche Farben umwandeln."
         }
+        R::PlaybackFailed => {
+            "Die Datei lief auf dem ersten Weg nicht, darum nimmt der Server den nächsten."
+        }
         R::Unknown => "Das Video lässt sich so nicht abspielen.",
     }
 }

@@ -31,6 +31,8 @@ pub enum SortField {
     Runtime,
     PlayCount,
     DatePlayed,
+    /// When the person watched it last; a series: any of its episodes.
+    DateSeen,
     /// When the person marked it a favourite (newest first = "recently liked").
     DateFavorited,
     /// Tracks: disc, then track number; episodes: season, then episode number; seasons: their
@@ -134,6 +136,9 @@ pub struct ItemQuery {
     pub no_pictures: bool,
     /// The caller does not show what was seen or liked: it is not read for the page.
     pub no_user_data: bool,
+    /// The caller does not read the files of the rows: they are left empty. Only then a page may have
+    /// up to [`ItemQuery::MAX_BARE`] rows.
+    pub no_files: bool,
 }
 
 /// The finer filters of a listing; `Default` filters nothing.
@@ -172,6 +177,8 @@ pub struct ItemFilter {
     /// when a title is opened and are not in the database, so they do not count here.
     pub has_subtitles: Option<bool>,
     pub resolutions: Vec<Resolution>,
+    /// Codes in small letters, every spelling (`de`, `deu`, `ger`): a sound track inside a file in any of them.
+    pub audio: Vec<String>,
     /// For rows that say watched and still hold a place: played at this time (Unix ms) or later the title counts as
     /// begun, before it as watched (`UserItemData::one_state`). `None`: `is_resumable` takes any place, `is_played`
     /// only the mark.
@@ -205,6 +212,16 @@ impl Resolution {
             Resolution::Sd
         }
     }
+}
+
+/// How many titles of one kind are here in which size. A title counts once, with its best file; one whose size nobody has
+/// read yet counts nowhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SizeCounts {
+    pub uhd: u64,
+    pub p1080: u64,
+    pub p720: u64,
+    pub sd: u64,
 }
 
 /// From this rating (0 to 10) on Jellyfin calls a title liked.
@@ -245,6 +262,16 @@ pub enum Distinct {
 }
 
 impl ItemQuery {
+    /// How many rows one page may have.
+    #[must_use]
+    pub fn most(&self) -> u32 {
+        if self.no_files {
+            Self::MAX_BARE
+        } else {
+            Self::MAX_LIMIT
+        }
+    }
+
     /// How many `ids` this query may have.
     #[must_use]
     pub fn ids_allowed(&self) -> usize {
@@ -256,6 +283,8 @@ impl ItemQuery {
     }
 
     pub const MAX_LIMIT: u32 = 1000;
+    /// The same for rows without their files (a whole list, read once).
+    pub const MAX_BARE: u32 = 100_000;
     /// The most `ids` an app may name in one query.
     pub const MAX_ASKED: usize = 500;
     /// The most `ids` of one query with `own_ids`.
@@ -321,6 +350,7 @@ impl Default for ItemQuery {
             skip_total: false,
             no_pictures: false,
             no_user_data: false,
+            no_files: false,
         }
     }
 }
@@ -606,6 +636,38 @@ pub struct Policy {
     /// With `enable_all_devices` off: the device ids that may sign in (compared case-insensitive).
     #[serde(default)]
     pub enabled_devices: Vec<String>,
+    /// Jellyfin `SyncPlayAccess`: watch together (create and join, join only, or none).
+    #[serde(default)]
+    pub sync_play_access: SyncPlayAccess,
+}
+
+/// Jellyfin's `SyncPlayUserAccessType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SyncPlayAccess {
+    #[default]
+    CreateAndJoinGroups,
+    JoinGroups,
+    None,
+}
+
+impl SyncPlayAccess {
+    pub fn name(self) -> &'static str {
+        match self {
+            SyncPlayAccess::CreateAndJoinGroups => "CreateAndJoinGroups",
+            SyncPlayAccess::JoinGroups => "JoinGroups",
+            SyncPlayAccess::None => "None",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<SyncPlayAccess> {
+        [
+            SyncPlayAccess::CreateAndJoinGroups,
+            SyncPlayAccess::JoinGroups,
+            SyncPlayAccess::None,
+        ]
+        .into_iter()
+        .find(|a| a.name().eq_ignore_ascii_case(name.trim()))
+    }
 }
 
 fn default_no_lockout() -> i32 {
@@ -786,6 +848,7 @@ impl Default for Policy {
             access_schedules: Vec::new(),
             enable_all_devices: true,
             enabled_devices: Vec::new(),
+            sync_play_access: SyncPlayAccess::default(),
         }
     }
 }
@@ -797,6 +860,9 @@ pub const BOOTSTRAP_PASSWORD_USER: &str = "auth.bootstrap_password_user";
 
 /// `User::auth_provider` of somebody who came from another server without a password that works here.
 pub const MOVED: &str = "moved";
+/// The device the engine names when it asks the old server about a password. A sign-in from it is never asked on: the
+/// old address may lead to this very server by now.
+pub const ASKS_OLD_SERVER: &str = "swiftly-engine-move";
 /// `User::auth_provider` of somebody without a password who got an invite link.
 pub const INVITED: &str = "invited";
 
@@ -841,6 +907,12 @@ impl User {
     pub fn asks_password(&self) -> bool {
         self.password_hash.is_some() || self.password_missing()
     }
+}
+
+/// What a new person starts with, in Jellyfin's words: the sound and the subtitles chosen once count for the
+/// next title too, as in Jellyfin itself. Somebody who was here before has no such key and stays without.
+pub fn start_config() -> serde_json::Value {
+    serde_json::json!({"RememberAudioSelections": true, "RememberSubtitleSelections": true})
 }
 
 #[derive(Debug, Clone, PartialEq)]

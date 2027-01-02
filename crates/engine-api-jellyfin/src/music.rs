@@ -77,7 +77,7 @@ pub async fn artists(
     if !has_guests {
         return album_artists(State(st), a).await;
     }
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items = slots
         .iter()
         .filter_map(|slot| match slot {
@@ -122,25 +122,26 @@ pub async fn artist(
             false,
         )?;
         let key = engine_core::artist_key(&want);
-        if let Some(v) = page
-            .items
-            .into_iter()
-            .find(|v| engine_core::artist_key(&v.row.title) == key)
-        {
+        if let Some(v) = engine_core::one_artist_named(page.items, &name) {
             return Ok(Ok(v));
         }
         // No album artist of that name or id: a person named on tracks. One who is also an album
         // artist is that album artist (one page, not two).
         let guest = c
-            .track_artist_names(&s, performing_query())?
+            .track_artist_spellings(&s, performing_query())?
             .into_iter()
-            .map(|(_, n)| n)
             .find(|g| {
                 engine_core::artist_key(g) == key
                     || Id::from_hex(&want).is_ok_and(|i| i == dto::performing_artist_id(g))
             })
             .ok_or(EngineError::NotFound)?;
-        Ok(match c.real_artist_named(&s, &guest)? {
+        // By the name that was asked for: it may tell two apart that differ in case only.
+        let asked = if engine_core::artist_key(&guest) == key {
+            &name
+        } else {
+            &guest
+        };
+        Ok(match c.real_artist_named(&s, asked)? {
             Some(v) => Ok(v),
             None => Err(guest),
         })
@@ -149,13 +150,13 @@ pub async fn artist(
     let view = match view {
         Ok(v) => v,
         Err(name) => {
-            return dto::performing_artist_dto(st.core.config().server_id, &name)
+            return dto::performing_artist_dto(st.core.server_id(), &name)
                 .map(Json)
                 .ok_or(ApiError(EngineError::NotFound));
         }
     };
     let d = dto::item_dto(
-        st.core.config().server_id,
+        st.core.server_id(),
         &view,
         &Fields::detail(&policy, admin),
         true,
@@ -179,9 +180,8 @@ pub fn performing_name(
     s: &engine_core::Session,
     id: Id,
 ) -> engine_domain::Result<String> {
-    c.track_artist_names(s, performing_query())?
+    c.track_artist_spellings(s, performing_query())?
         .into_iter()
-        .map(|(_, n)| n)
         .find(|g| dto::performing_artist_id(g) == id)
         .ok_or(EngineError::NotFound)
 }
@@ -318,7 +318,7 @@ pub async fn music_genres(
         names.reverse();
     }
     let total = names.len() as i64;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items = names
         .iter()
         .skip(start)
@@ -350,7 +350,7 @@ pub async fn music_genre(
     let names = blocking(&st.core, move |c| genre_names(c, &s, ItemQuery::default())).await?;
     let found = names.iter().find(|n| n.to_lowercase() == want);
     found
-        .and_then(|n| dto::music_genre_dto(st.core.config().server_id, n))
+        .and_then(|n| dto::music_genre_dto(st.core.server_id(), n))
         .map(Json)
         .ok_or(ApiError(EngineError::NotFound))
 }
@@ -440,7 +440,7 @@ async fn mix_for(
     })
     .await?;
     let items = crate::handlers::with_path_sources(&st, &who, &fields, items).await?;
-    let server = st.core.config().server_id;
+    let server = st.core.server_id();
     let items: Vec<BaseItemDto> = items
         .iter()
         .filter_map(|v| dto::item_dto(server, v, &fields, false))
@@ -902,7 +902,7 @@ async fn play(
         (t.codec != "flac").then_some(q.kbps),
         channels,
         q.max_rate,
-        slot,
+        (slot, plan.in_use),
     )?;
     *res.body_mut() = while_allowed(body, plan.slot);
     *res.status_mut() = StatusCode::OK;

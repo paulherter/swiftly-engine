@@ -53,6 +53,10 @@ export type MenuInput = {
   autoLevel: Pick | null;
   /** Without a ladder: the original and the steps the server can convert to. */
   steps: Pick[];
+  /** The film is there in one quality and nothing may be converted. */
+  oneQuality?: boolean;
+  /** Whether the automatic may change while the film plays; absent = it has no say here. */
+  follow?: boolean;
   /** What the quality row says. */
   qualityValue: string;
   decimal: string;
@@ -94,7 +98,8 @@ export function buildPage(level: Level, m: MenuInput, tr: Tr): Page {
       if (!m.live) rows.push({ kind: 'nav', id: 'speed', label: tr('Geschwindigkeit'), value: speedLabel(m.speed, m.decimal) });
       rows.push({ kind: 'nav', id: 'sleep', label: tr('Schlafzeit'), value: sleepLabel(m.sleep, tr) }, { kind: 'nav', id: 'picture', label: tr('Bild'), value: m.fill ? tr('Füllen') : tr('Original') });
       if (m.live) return { level, title: tr('Einstellungen'), rows };
-      rows.push({ kind: 'nav', id: 'quality', label: tr('Qualität'), value: m.qualityValue });
+      // Nothing to choose: no row.
+      if (!m.oneQuality) rows.push({ kind: 'nav', id: 'quality', label: tr('Qualität'), value: m.qualityValue });
       if (m.versions.length > 1) rows.push({ kind: 'nav', id: 'version', label: tr('Version'), value: m.versions.find((v) => v.on)?.label ?? '' });
       return { level, title: tr('Einstellungen'), rows };
     }
@@ -124,6 +129,7 @@ export function buildPage(level: Level, m: MenuInput, tr: Tr): Page {
       return { level, title: tr('Position'), back: 'look', rows: SUB_POSITIONS.map((v) => ({ kind: 'check' as const, id: `subpos:${v}`, label: subPositionLabel(v, tr), on: v === m.subLook.position })) };
     case 'quality': {
       const rows: Row[] = m.levels.length > 1 && m.autoLevel ? [check(m.autoLevel), ...m.levels.map(check)] : m.steps.map(check);
+      if (m.follow !== undefined) rows.push({ kind: 'rule' }, { kind: 'check', id: 'follow', label: tr('Beim Abspielen anpassen'), on: m.follow });
       return { level, title: tr('Qualität'), back: 'options', rows };
     }
     case 'version':

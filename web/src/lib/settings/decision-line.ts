@@ -20,6 +20,7 @@ const WHY: Record<string, string> = {
   subtitle_extraction: 'Untertitel kommt aus der Datei',
   subtitle_burn_in: 'Untertitel steht im Bild',
   not_probed: 'Datei noch nicht untersucht',
+  playback_failed: 'Lief im Browser nicht als Original',
   unknown: 'Grund unbekannt'
 };
 /** Why the server did not convert although it was needed. */

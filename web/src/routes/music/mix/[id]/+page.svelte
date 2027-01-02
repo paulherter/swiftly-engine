@@ -38,6 +38,7 @@
       title={name}
       cover={d.card?.cover ?? d.tracks[0]?.cover}
       facts={songCount(d.tracks.length)}
+      source={`mix:${id}`}
       play={d.tracks.length ? () => playAll(d.tracks, `mix:${id}`) : undefined}
       shuffle={() => playAll(d.tracks, `mix:${id}`, true)}
       more={(b) => openMenu(b, { title: name, rows: [{ n: 'next', label: t('Als Nächstes'), pick: () => playNext(d.tracks) }, { n: 'queue', label: t('Ans Ende der Warteschlange'), pick: () => playLast(d.tracks) }, 'line', { n: 'plus', label: t('Zu Playlist hinzufügen'), pick: () => addToPlaylist(d.tracks.map((x) => x.id)) }] })}

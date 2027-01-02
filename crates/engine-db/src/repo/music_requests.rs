@@ -6,6 +6,7 @@ use engine_domain::music_requests::{
 use engine_domain::requests::RequestState;
 use engine_domain::{EngineError, Id, Provider, ProviderRef, Result};
 use rusqlite::{Connection, params};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::sql::{DbResult, get_enum, get_id, idb};
 use crate::sync::Tx;
@@ -152,9 +153,11 @@ pub fn list(c: &Connection, f: &MusicRequestFilter) -> Result<Vec<MusicRequest>>
         c,
         &format!(
             "SELECT {COLS} FROM music_request WHERE (?1 IS NULL OR user_id = ?1) \
-             AND (?2 IS NULL OR state = ?2) ORDER BY created_at DESC, rowid DESC LIMIT ?3 OFFSET ?4"
+             AND (?2 IS NULL OR state = ?2) AND (?5 = 0 OR NOT EXISTS \
+               (SELECT 1 FROM playlist_import_song s WHERE s.request_id = music_request.id AND s.own = 1)) \
+             ORDER BY created_at DESC, rowid DESC LIMIT ?3 OFFSET ?4"
         ),
-        &[&user, &state, &limit, &i64::from(f.offset)],
+        &[&user, &state, &limit, &i64::from(f.offset), &f.no_groups],
     )
 }
 
@@ -421,6 +424,146 @@ pub fn files_ending(
         out.push(std::path::Path::new(one).join(name));
     }
     Ok(Some(out))
+}
+
+/// See `MusicAvailabilityRepo::songs_missed`. Also those of a playlist that is deleted while its requests are on their way.
+pub fn songs_missed(c: &Connection) -> Result<Vec<(String, Option<String>)>> {
+    let mut st = c
+        .prepare_cached("SELECT title, recording FROM playlist_import_song WHERE state <> 'here'")
+        .db()?;
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .db()?
+        .map(|r| r.db())
+        .collect()
+}
+
+/// See `MusicAvailabilityRepo::songs_awaited`.
+pub fn songs_awaited(c: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut st = c
+        .prepare_cached(
+            "SELECT title, artist, album FROM playlist_import_song WHERE state = 'waiting' AND album <> ''",
+        )
+        .db()?;
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .db()?
+        .map(|r| r.db())
+        .collect()
+}
+
+/// See `MusicAvailabilityRepo::file_used`. Also a file that is missing by now counts, and a song that several files share.
+/// The name is compared in every way a disk may write it: macOS keeps accents apart from their letters.
+pub fn file_used(c: &Connection, tail: &std::path::Path) -> Result<bool> {
+    let (Some(dir), Some(name)) = (tail.parent(), tail.file_name()) else {
+        return Ok(true);
+    };
+    if dir.as_os_str().is_empty() {
+        return Ok(true);
+    }
+    let end = format!("/{}", dir.to_string_lossy().trim_start_matches('/'));
+    let name = name.to_string_lossy().into_owned();
+    let same = |a: &str, b: &str| {
+        let plain = |t: &str| t.nfc().flat_map(char::to_lowercase).collect::<String>();
+        plain(a).ends_with(&plain(b))
+    };
+    // By its kind: a disk that ignores upper and lower case may have renamed it.
+    let mut st = c
+        .prepare(
+            "SELECT d.path, f.name, t.id, t.content_key, a.id, a.content_key FROM file f JOIN dir d ON d.id = f.dir_id \
+             JOIN item t ON t.id = f.item_id LEFT JOIN item a ON a.id = t.parent_id WHERE t.kind = 'track'",
+        )
+        .db()?;
+    type Row = (String, String, [Vec<u8>; 2], [String; 2]);
+    let rows = st
+        .query_map([], |r| {
+            let album: Option<Vec<u8>> = r.get(4)?;
+            let key: Option<String> = r.get(5)?;
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                [r.get(2)?, album.unwrap_or_default()],
+                [r.get(3)?, key.unwrap_or_default()],
+            ))
+        })
+        .db()?;
+    let mut hits: Vec<Row> = Vec::new();
+    for row in rows {
+        let row: Row = row.db()?;
+        if same(&row.1, &name) && same(&row.0, &end) {
+            hits.push(row);
+        }
+    }
+    let hits: Vec<Track> = hits.into_iter().map(|h| (h.2, h.3)).collect();
+    any_used(c, &hits)
+}
+
+/// A song and its album: their ids and content keys.
+type Track = ([Vec<u8>; 2], [String; 2]);
+
+/// See `MusicAvailabilityRepo::song_used`. Also a song whose files are missing by now counts.
+pub fn song_used(c: &Connection, recording: &str, title: &str, artist: &str) -> Result<bool> {
+    let plain = |t: &str| -> String {
+        let t = t.nfc().flat_map(char::to_lowercase);
+        t.filter(|c| c.is_alphanumeric()).collect()
+    };
+    let mut st = c
+        .prepare(
+            "SELECT t.title, g.title, t.id, t.content_key, a.id, a.content_key, \
+                 EXISTS (SELECT 1 FROM provider_ref p WHERE p.item_id = t.id AND p.external_id = ?1 \
+                     AND p.provider IN ('musicbrainz_track', 'musicbrainz_recording')) \
+             FROM item t LEFT JOIN item a ON a.id = t.parent_id LEFT JOIN item g ON g.id = a.parent_id \
+             WHERE t.kind = 'track'",
+        )
+        .db()?;
+    let rows = st
+        .query_map([recording.to_ascii_lowercase()], |r| {
+            let (by, key): (Option<String>, Option<String>) = (r.get(1)?, r.get(5)?);
+            let album: Option<Vec<u8>> = r.get(4)?;
+            let song: Track = (
+                [r.get(2)?, album.unwrap_or_default()],
+                [r.get(3)?, key.unwrap_or_default()],
+            );
+            Ok((r.get::<_, String>(0)?, by, r.get::<_, bool>(6)?, song))
+        })
+        .db()?;
+    let (title, artist) = (plain(title), plain(artist));
+    let mut hits = Vec::new();
+    for row in rows {
+        let (name, by, same, song) = row.db()?;
+        let by = by.as_deref().map(plain).unwrap_or_default();
+        // An artist nobody knows could be this one.
+        let named = plain(&name) == title && (by == artist || by.is_empty() || artist.is_empty());
+        if same || named {
+            hits.push(song);
+        }
+    }
+    any_used(c, &hits)
+}
+
+/// Did anybody play one of them, like it or its album, or put it into a list?
+fn any_used(c: &Connection, hits: &[Track]) -> Result<bool> {
+    let mut asks = c
+        .prepare(
+            "SELECT EXISTS (SELECT 1 FROM user_item_data WHERE content_key = ?2 AND (played <> 0 OR play_count > 0 \
+                 OR position_ms > 0 OR is_favorite <> 0 OR rating IS NOT NULL OR last_played_at IS NOT NULL)) \
+             OR EXISTS (SELECT 1 FROM play_event WHERE item_id = ?1) \
+             OR EXISTS (SELECT 1 FROM play_session WHERE item_id = ?1) \
+             OR EXISTS (SELECT 1 FROM playlist_entry WHERE item_id = ?1 OR content_key = ?2) \
+             OR EXISTS (SELECT 1 FROM tree_playlist_entry WHERE item_id = ?1) \
+             OR EXISTS (SELECT 1 FROM collection_item WHERE item_id = ?1) \
+             OR EXISTS (SELECT 1 FROM user_item_data WHERE content_key = ?3 AND (is_favorite <> 0 OR rating IS NOT NULL)) \
+             OR EXISTS (SELECT 1 FROM playlist_entry WHERE item_id = ?4 OR content_key = ?3) \
+             OR EXISTS (SELECT 1 FROM collection_item WHERE item_id = ?4)",
+        )
+        .db()?;
+    for ([track, album], [key, album_key]) in hits {
+        if asks
+            .query_row(params![track, key, album_key, album], |r| r.get(0))
+            .db()?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A live track item with a live file that carries this MusicBrainz recording id. The tags

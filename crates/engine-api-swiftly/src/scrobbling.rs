@@ -1,4 +1,5 @@
 //! Scrobbling on the person's side and the admin's: `GET|PUT|DELETE /me/scrobbling`,
+//! `POST /me/plays` (songs heard offline),
 //! `POST /me/scrobbling/lastfm/start`, `GET /me/scrobbling/lastfm/callback` (where Last.fm sends the
 //! browser back; the one-time state in the address is the proof), `GET|PUT /admin/scrobbling`.
 //! Tokens go in and are stored sealed; they never come back.
@@ -35,6 +36,11 @@ pub(crate) fn routes() -> Vec<Entry> {
             "/me/scrobbling/lastfm/callback",
             &["GET"],
             get(lastfm_callback),
+        ),
+        (
+            "/me/plays",
+            &["POST"],
+            post(plays).layer(DefaultBodyLimit::max(64 * 1024)),
         ),
         (
             "/admin/scrobbling",
@@ -229,6 +235,55 @@ async fn lastfm_callback(s: Svc, Query(q): Query<CallbackQuery>) -> Response {
         Err(EngineError::External { .. }) => failed(StatusCode::BAD_GATEWAY),
         Err(_) => failed(StatusCode::UNAUTHORIZED),
     }
+}
+
+const PLAYS_MAX: usize = 500;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Play {
+    item_id: engine_domain::Id,
+    /// Unix ms: when the song began.
+    at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plays {
+    plays: Vec<Play>,
+}
+
+/// `POST /me/plays`: songs heard to their end while the app was offline, each with its own time.
+/// The same play sent again is known and counts once.
+async fn plays(
+    State(st): State<V1State>,
+    a: Authed,
+    V1Json(b): V1Json<Plays>,
+) -> Result<Json<Value>, ApiError> {
+    if b.plays.len() > PLAYS_MAX {
+        return Err(ApiError(EngineError::invalid("plays", "at most 500")));
+    }
+    if b.plays.iter().any(|p| p.at <= 0) {
+        return Err(ApiError(EngineError::invalid("at", "Unix milliseconds")));
+    }
+    let s = a.session.clone();
+    let (counted, known, missing) = blocking(&st.core, move |c| {
+        let (mut counted, mut known, mut missing) = (0, 0, 0);
+        for p in b.plays {
+            match c.heard(&s, p.item_id, Some(p.at)) {
+                Ok(true) => counted += 1,
+                Ok(false) => known += 1,
+                // Gone meanwhile: the app must not send it for ever.
+                Err(EngineError::NotFound) => missing += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((counted, known, missing))
+    })
+    .await?;
+    Ok(Json(
+        json!({ "counted": counted, "known": known, "missing": missing }),
+    ))
 }
 
 fn admin_view(c: &AdminConfig) -> Value {

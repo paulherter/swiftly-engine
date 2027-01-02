@@ -12,14 +12,14 @@ use engine_domain::{
 use engine_import::{Options, run};
 use rusqlite::Connection;
 
-fn opts(dry: bool) -> Options {
+pub fn opts(dry: bool) -> Options {
     Options {
         path_maps: vec![("/media".into(), "/data".into())],
         dry_run: dry,
     }
 }
 
-fn fixture(dir: &Path, name: &str) -> PathBuf {
+pub fn fixture(dir: &Path, name: &str) -> PathBuf {
     let sql = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -36,7 +36,7 @@ fn fixture(dir: &Path, name: &str) -> PathBuf {
 
 /// An engine with the seeded titles: Alpha (file path), Beta (file path), the series with a season
 /// and two episodes (by structure).
-fn engine() -> (Store, Library) {
+pub fn engine() -> (Store, Library) {
     let store = Store::new();
     let lib = LibraryRepo::create(
         &store,

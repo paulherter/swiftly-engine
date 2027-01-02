@@ -305,6 +305,7 @@ fn rights_of(u: &SUser, d: Option<SQuota>) -> (RequestRights, bool) {
             quota_seasons: seasons,
             quota_days: days,
             quota_inherit: !own,
+            ask_delete: None,
             from_flags: false,
         },
         own,

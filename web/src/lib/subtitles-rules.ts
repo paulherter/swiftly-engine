@@ -28,6 +28,7 @@ const KNOWN: [RegExp, string][] = [
   [/this value is not usable/i, 'Dieser Wert geht nicht. Prüf, ob du alles richtig kopiert hast.'],
   [/enter them again/i, 'Die gespeicherten Angaben sind nicht mehr lesbar. Trag sie noch mal ein.'],
   [/no title or id to search/i, 'Zu diesem Titel gibt es nichts, womit man suchen kann.'],
+  [/no subtitle file/i, 'Das ist keine Untertiteldatei.'],
   [/not available on this server/i, 'Untertitel gibt es auf diesem Server nicht.'],
   [/not accept the|not return|not usable|not a subtitle|too large/i, 'OpenSubtitles hat eine Antwort geschickt, die wir nicht lesen können. Versuch einen anderen Treffer.']
 ];

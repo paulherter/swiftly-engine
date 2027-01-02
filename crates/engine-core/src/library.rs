@@ -355,6 +355,39 @@ pub struct NextUpQuery {
     pub rewatching: bool,
 }
 
+/// Two entries of the same artist: one name, and ids that do not say otherwise. Within a library
+/// every entry is somebody of their own.
+fn same_artist(a: &ItemRow, b: &ItemRow) -> bool {
+    let id = |r: &ItemRow| {
+        let mut ids = r.provider_ids.iter();
+        ids.find(|(p, _)| *p == engine_domain::Provider::MusicBrainzArtist)
+            .map(|(_, id)| id.to_ascii_lowercase())
+    };
+    a.id == b.id
+        || (a.library_id != b.library_id
+            && crate::artist_key(&a.title) == crate::artist_key(&b.title)
+            && match (id(a), id(b)) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            })
+}
+
+/// Who of these is meant by `name`: case does not matter, unless somebody else differs only in
+/// that (LISA, LiSA). `None` also when the name alone cannot tell.
+pub fn one_artist_named(artists: Vec<ItemView>, name: &str) -> Option<ItemView> {
+    let key = crate::artist_key(name);
+    let mut all: Vec<ItemView> = artists
+        .into_iter()
+        .filter(|v| crate::artist_key(&v.row.title) == key)
+        .collect();
+    if all.iter().any(|v| v.row.title == name.trim()) {
+        all.retain(|v| v.row.title == name.trim());
+    }
+    let first = all.first()?;
+    let one = all.iter().all(|v| same_artist(&first.row, &v.row));
+    one.then(|| all.swap_remove(0))
+}
+
 impl Core {
     /// The metadata language that names the genres: the one chosen (`metadata.language`), else the
     /// one the server found, as for titles and texts; else English.
@@ -671,7 +704,7 @@ fn allowed(
     tags: impl FnOnce() -> Vec<String>,
     lookup: impl FnMut(Id) -> Option<ItemRow>,
 ) -> bool {
-    (!policy.has_tag_rules() || policy.tags_allow(&tags()))
+    (!policy.is_limited() || policy.tags_allow(&tags()))
         && policy.can_see_inherited(row, || engine_domain::inherited_rating(row, lookup))
 }
 
@@ -684,6 +717,41 @@ impl Core {
                 || self.inherited_tags(row),
                 |id| self.r().items.by_id(id).ok().flatten(),
             )
+    }
+
+    /// The rows [`Core::visible`] lets through, in two reads however many there are.
+    pub(crate) fn only_visible(&self, s: &Session, mut rows: Vec<ItemRow>) -> Result<Vec<ItemRow>> {
+        let policy = &s.user.policy;
+        rows.retain(|r| r.missing_since.is_none());
+        let marks = if policy.is_limited() && !rows.is_empty() {
+            let ids: Vec<Id> = rows.iter().map(|r| r.id).collect();
+            if policy.has_tag_rules() {
+                self.r().items.inherited_tags_many(&ids)?
+            } else {
+                self.r().items.unread_marks_many(&ids)?
+            }
+        } else {
+            HashMap::new()
+        };
+        // Only a row without a rating of its own takes the one above it.
+        let bare: Vec<Id> = (rows.iter())
+            .filter(|r| {
+                r.parent_id.is_some()
+                    && r.official_rating.as_deref().is_none_or(str::is_empty)
+                    && (policy.parental_rating.is_some() || policy.hides_unrated(r.kind))
+            })
+            .map(|r| r.id)
+            .collect();
+        let above = if bare.is_empty() {
+            HashMap::new()
+        } else {
+            self.r().items.ratings_above(&bare)?
+        };
+        rows.retain(|r| {
+            (!policy.is_limited() || policy.tags_allow(marks.get(&r.id).map_or(&[], Vec::as_slice)))
+                && policy.can_see_inherited(r, || above.get(&r.id).cloned())
+        });
+        Ok(rows)
     }
 
     /// [`Core::visible`] for many titles at once and for a person who is not signed in: a handful of
@@ -718,7 +786,7 @@ impl Core {
             next = found.values().filter_map(|x| x.parent_id).collect();
             above.extend(found);
         }
-        let tags = if policy.has_tag_rules() {
+        let tags = if policy.is_limited() {
             let own: Vec<Id> = rows.values().map(|x| x.id).collect();
             r.items.inherited_tags_many(&own)?
         } else {
@@ -1003,8 +1071,8 @@ impl Core {
         loop {
             let page = self.query_rows(q.clone())?;
             let n = page.items.len();
-            for r in page.items.into_iter().filter(|r| self.visible(s, r)) {
-                out.push((swiftly_naming::artist_key(&r.title), r.id, r.title));
+            for r in self.only_visible(s, page.items)? {
+                out.push((crate::artist_key(&r.title), r.id, r.title));
             }
             if n < ItemQuery::MAX_LIMIT as usize {
                 break;
@@ -1023,6 +1091,21 @@ impl Core {
         s: &Session,
         query: ItemQuery,
     ) -> Result<Vec<(String, String)>> {
+        self.names_by(s, query, crate::artist_key)
+    }
+
+    /// Every way the names are written that has an id of its own, for who an id made of a name is.
+    pub fn track_artist_spellings(&self, s: &Session, query: ItemQuery) -> Result<Vec<String>> {
+        let all = self.names_by(s, query, crate::artist_id_key)?;
+        Ok(all.into_iter().map(|(_, n)| n).collect())
+    }
+
+    fn names_by(
+        &self,
+        s: &Session,
+        query: ItemQuery,
+        key: fn(&str) -> String,
+    ) -> Result<Vec<(String, String)>> {
         let Some(mut q) = self.music_scope(s, query) else {
             return Ok(Vec::new());
         };
@@ -1030,7 +1113,7 @@ impl Core {
         let mut names: std::collections::BTreeMap<String, String> = Default::default();
         for tag in self.r().items.track_artist_tags(&q)? {
             for n in swiftly_naming::split_artist_names(&tag) {
-                let k = swiftly_naming::artist_key(&n);
+                let k = key(&n);
                 names
                     .entry(k)
                     .and_modify(|old| {
@@ -1097,7 +1180,7 @@ impl Core {
             {
                 if engine_domain::fold_name(&n).contains(&want) {
                     found
-                        .entry(swiftly_naming::artist_key(&n))
+                        .entry(crate::artist_key(&n))
                         .or_insert_with(|| (n, v.clone()));
                 }
             }
@@ -1114,20 +1197,21 @@ impl Core {
         Ok(found.into_values().take(limit).collect())
     }
 
-    /// The album artist of the user's libraries that goes by `name` (NFC, case-insensitive).
-    pub fn real_artist_named(&self, s: &Session, name: &str) -> Result<Option<ItemView>> {
+    /// The album artists of the user's libraries that go by `name`, whatever the case.
+    fn artists_named(&self, s: &Session, name: &str) -> Result<Vec<ItemView>> {
         let Some(scope) = self.music_scope(s, ItemQuery::default()) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let key = swiftly_naming::artist_key(name);
-        match self
-            .real_artist_index(s, &scope)?
-            .into_iter()
-            .find(|r| r.0 == key)
-        {
-            Some((_, id, _)) => self.item(s, id).map(Some),
-            None => Ok(None),
-        }
+        let key = crate::artist_key(name);
+        let all = self.real_artist_index(s, &scope)?.into_iter();
+        all.filter(|r| r.0 == key)
+            .map(|(_, id, _)| self.item(s, id))
+            .collect()
+    }
+
+    /// The album artist of the user's libraries that goes by `name`, see [`one_artist_named`].
+    pub fn real_artist_named(&self, s: &Session, name: &str) -> Result<Option<ItemView>> {
+        Ok(one_artist_named(self.artists_named(s, name)?, name))
     }
 
     /// One page of `/Artists`: album artists and performing artists together, A to Z by name
@@ -1255,7 +1339,37 @@ impl Core {
         }
         let lang = self.genre_language();
         let mut names: std::collections::BTreeMap<String, (String, u64)> = Default::default();
-        if self.inner.meta.is_some() {
+        let films = |k: &ItemKind| matches!(k, ItemKind::Movie | ItemKind::Series);
+        if let Some(meta) = &self.inner.meta
+            && query.kinds.iter().all(films)
+        {
+            // A film or a series has only genres of its own: nothing else of it is read.
+            query.no_files = true;
+            let most = 20 * ItemQuery::MAX_LIMIT as usize;
+            let (rows, _, _) = self.scoped(|| self.listed_rows(s, query, Some(most)))?;
+            let ids: Vec<Id> = rows.iter().map(|r| r.id).collect();
+            // Most titles share their genres with many others: each set is worked out once.
+            let all = meta.values_many(&ids, "genre")?;
+            let mut times: HashMap<&[String], u64> = HashMap::new();
+            let mut sets: Vec<&[String]> = Vec::new();
+            for own in ids.iter().filter_map(|id| all.get(id)) {
+                let n = times.entry(own).or_default();
+                if *n == 0 {
+                    sets.push(own);
+                }
+                *n += 1;
+            }
+            for own in sets {
+                let n = times[own];
+                let mut seen = std::collections::BTreeSet::new();
+                for g in engine_domain::canonical_genres(own, &lang) {
+                    let key = g.to_lowercase();
+                    if seen.insert(key.clone()) {
+                        names.entry(key).or_insert((g, 0)).1 += n;
+                    }
+                }
+            }
+        } else if self.inner.meta.is_some() {
             // Bounded: at most 20 pages of rows are read for one request.
             for page_no in 0..20u32 {
                 let mut q = query.clone();
@@ -1400,6 +1514,7 @@ impl Core {
         most: usize,
     ) -> Result<Vec<(String, String)>> {
         query.start = 0;
+        query.no_files = true;
         let (rows, _, _) = self.scoped(|| self.listed_rows(s, query, Some(UNPAGED_MAX)))?;
         Ok(rows
             .into_iter()
@@ -1422,6 +1537,7 @@ impl Core {
         // One title that exists twice (two libraries, or two folders of one library) shows once,
         // in every list: home rows, genre rows, libraries. The list is read in chunks, in the
         // requested order, until the page is full, so `start` and `total` stay right.
+        let no_files = query.no_files;
         let merge = query.ids.is_empty()
             && query.filter.among.is_none()
             && query.parent.is_none()
@@ -1443,10 +1559,14 @@ impl Core {
                 q.start = offset;
                 // Every row counts where none is left out: no more than is wanted.
                 q.limit = if merge {
-                    ItemQuery::MAX_LIMIT
+                    // The files are read at the end, for what is shown.
+                    q.no_files = true;
+                    u32::try_from(need - kept.len())
+                        .unwrap_or(ItemQuery::MAX_BARE)
+                        .clamp(ItemQuery::MAX_LIMIT, ItemQuery::MAX_BARE)
                 } else {
-                    u32::try_from(need - read)
-                        .map_or(ItemQuery::MAX_LIMIT, |n| n.min(ItemQuery::MAX_LIMIT))
+                    let most = query.most();
+                    u32::try_from(need - read).map_or(most, |n| n.min(most))
                 };
                 let asked = q.limit as usize;
                 // The count is the same for every chunk: only the first one asks for it.
@@ -1459,10 +1579,7 @@ impl Core {
                 if merge {
                     seen.note(self, &page.items)?;
                 }
-                for r in page.items {
-                    if !self.visible(s, &r) {
-                        continue;
-                    }
+                for r in self.only_visible(s, page.items)? {
                     if !merge || seen.first(self, &r) {
                         kept.push(r);
                     } else {
@@ -1481,15 +1598,13 @@ impl Core {
                 tracing::warn!(rows = all, "list without a limit cut short");
             }
             rows.truncate(want);
+            if merge && !no_files {
+                self.r().items.fill_files(&mut rows)?;
+            }
             (rows, total.map(|t| t.saturating_sub(dropped)), start)
         } else {
             let page = self.query_rows(query)?;
-            let rows = page
-                .items
-                .into_iter()
-                .filter(|r| self.visible(s, r))
-                .collect();
-            (rows, page.total, page.start)
+            (self.only_visible(s, page.items)?, page.total, page.start)
         })
     }
 
@@ -1662,7 +1777,7 @@ impl Core {
     }
 
     /// Titles like `id` (the item page's "similar titles"): same kind, shared genres, tags,
-    /// studios, cast and crew, close year; only what the user may see, one copy per title, best
+    /// studios, cast and crew, close year, and for music also the same sound; only what the user may see, one copy per title, best
     /// first, at most `limit`. `NotFound` when the item is not visible.
     pub fn similar(&self, s: &Session, id: Id, limit: u32) -> Result<Vec<ItemView>> {
         let me = self.visible_film(s, id)?;
@@ -1671,6 +1786,7 @@ impl Core {
             .r()
             .items
             .similar(me.id, &self.sight(s), (limit * 3) as u32)?;
+        let ids = self.with_sound_neighbours(me.kind, me.id, ids, limit * 3);
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -1701,7 +1817,7 @@ impl Core {
 
     /// Artists like `id`, best first: what [`Core::similar`] finds (the answer Jellyfin apps get),
     /// then the neighbours of the library (`music_related_artists`: shared genres of their songs,
-    /// played together). Only artists the person may see and that have an album, once per name.
+    /// played together). Only artists the person may see and that have an album, each once.
     pub fn similar_artists(&self, s: &Session, id: Id, limit: usize) -> Result<Vec<ItemView>> {
         let me = self.visible_row(s, id)?;
         if me.kind != ItemKind::Artist {
@@ -1726,10 +1842,14 @@ impl Core {
                 .collect();
             views.extend(near.iter().filter_map(|n| by_id.remove(&n.0)));
         }
-        let mut names = HashSet::from([swiftly_naming::artist_key(&me.title)]);
+        let mut seen = vec![me];
         views.retain(|v| {
-            v.counts.unwrap_or_default().children > 0
-                && names.insert(swiftly_naming::artist_key(&v.row.title))
+            let new = v.counts.unwrap_or_default().children > 0
+                && !seen.iter().any(|o| same_artist(o, &v.row));
+            if new {
+                seen.push(v.row.clone());
+            }
+            new
         });
         views.truncate(limit);
         Ok(views)
@@ -1750,7 +1870,17 @@ impl Core {
         if engine_domain::fold_name(&me.title).chars().count() >= 3 {
             scope.search = Some(me.title.clone());
         }
-        let key = swiftly_naming::artist_key(&me.title);
+        let key = crate::artist_key(&me.title);
+        // With somebody else of that name only how it is written tells who is meant.
+        let named = self.artists_named(s, &me.title)?;
+        let others = named.iter().any(|v| !same_artist(&me, &v.row));
+        if one_artist_named(named, &me.title).is_none_or(|v| !same_artist(&me, &v.row)) {
+            return Ok(Vec::new());
+        }
+        let mine = |n: &str| match others {
+            true => n.trim() == me.title,
+            false => crate::artist_key(n) == key,
+        };
         let mut seen = HashSet::new();
         let ids: Vec<Id> = self
             .r()
@@ -1760,7 +1890,7 @@ impl Core {
             .filter(|(tag, _)| {
                 swiftly_naming::split_artist_names(tag)
                     .iter()
-                    .any(|n| swiftly_naming::artist_key(n) == key)
+                    .any(|n| mine(n))
             })
             .map(|(_, album)| album)
             .filter(|a| seen.insert(*a))
@@ -1781,7 +1911,7 @@ impl Core {
                 && v.music
                     .as_ref()
                     .and_then(|m| m.artist.as_ref())
-                    .is_none_or(|a| swiftly_naming::artist_key(&a.1) != key)
+                    .is_none_or(|a| !mine(&a.1))
         });
         views.sort_by(|a, b| {
             b.row
@@ -1955,29 +2085,26 @@ impl Core {
     pub(crate) fn visible_rows(&self, s: &Session, mut q: ItemQuery) -> Result<Vec<ItemRow>> {
         q.user = Some(s.user.id);
         q.visibility = self.sight(s);
-        Ok(self
-            .query_rows(q)?
-            .items
-            .into_iter()
-            .filter(|r| self.visible(s, r))
-            .collect())
+        let rows = self.query_rows(q)?.items;
+        self.only_visible(s, rows)
     }
 
     /// `visible_rows` without its cap of one page: reads on until the list ends (a daily show has
     /// more than 1000 episodes).
     pub(crate) fn all_visible_rows(&self, s: &Session, mut q: ItemQuery) -> Result<Vec<ItemRow>> {
         q.start = 0;
-        q.limit = ItemQuery::MAX_LIMIT;
+        q.limit = q.most();
         q.skip_total = true;
+        let most = q.limit;
         let mut out = Vec::new();
         loop {
             let page = self.query_rows_for(s, q.clone())?;
             let n = page.len();
-            out.extend(page.into_iter().filter(|r| self.visible(s, r)));
-            if n < ItemQuery::MAX_LIMIT as usize {
+            out.extend(self.only_visible(s, page)?);
+            if n < most as usize {
                 return Ok(out);
             }
-            q.start = q.start.saturating_add(ItemQuery::MAX_LIMIT);
+            q.start = q.start.saturating_add(most);
         }
     }
 
@@ -2128,15 +2255,31 @@ impl Core {
                 self.one_copy_each(rows)
             }
         };
+        // Asked for one series, the answer does not care what somebody took off their start page.
+        let dismissed = match q.series {
+            Some(_) => HashMap::new(),
+            None => self.r().data.dismissed_next(s.user.id)?,
+        };
         let mut picks: Vec<(i64, ItemRow)> = Vec::new();
-        for show in series_rows {
-            let walk = self.walk(s, show.id)?;
+        // What goes on is looked for in all of them at once; the files of the few shown come after that.
+        let shows: Vec<Id> = series_rows.iter().map(|r| r.id).collect();
+        let walks = self.walks(s, &shows)?;
+        for show in &series_rows {
+            let Some(walk) = walks.get(&show.id) else {
+                continue;
+            };
             // Asked for ONE series, Jellyfin always answers (`alwaysEnableFirstEpisode`): a series
             // nothing was played in offers its first unplayed episode, and the date cutoff does not
             // apply. Without a series, such a series does not appear.
             let (when, next) = match walk.last() {
                 Some((last, when)) => {
                     if q.series.is_none() && q.date_cutoff.is_some_and(|c| when < c) {
+                        continue;
+                    }
+                    if dismissed
+                        .get(&show.content_key)
+                        .is_some_and(|at| when <= *at)
+                    {
                         continue;
                     }
                     // Somebody watches again: simply the one after it, seen or not.
@@ -2156,12 +2299,13 @@ impl Core {
             picks.push((when, next.clone()));
         }
         picks.sort_by_key(|p| std::cmp::Reverse(p.0));
-        let rows = picks
+        let mut rows: Vec<ItemRow> = picks
             .into_iter()
             .skip(q.start as usize)
             .take(q.limit.max(1) as usize)
             .map(|(_, r)| r)
             .collect();
+        self.r().items.fill_files(&mut rows)?;
         self.enrich(s, rows, false)
     }
 
@@ -2290,15 +2434,16 @@ impl Core {
         self.enrich(s, page, false)
     }
 
-    fn next_cache(&self) -> std::sync::MutexGuard<'_, crate::NextCache> {
+    pub(crate) fn next_cache(&self) -> std::sync::MutexGuard<'_, crate::NextCache> {
         self.inner
             .next_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Drops the cached NextUp answers of a user (after a write of theirs).
+    /// Drops the cached NextUp answers of a user and what their lists hold (after a write of theirs).
     pub(crate) fn forget_next_up(&self, user: Id) {
+        self.rule_lists().retain(|(u, _), _| *u != user);
         self.next_cache().retain(|(u, _), _| *u != user);
     }
 
@@ -2468,6 +2613,7 @@ impl Core {
                 q.start = start;
                 let raw = self.query_rows_for(s, q)?;
                 let fetched = raw.len();
+                let raw = self.only_visible(s, raw)?;
                 if group {
                     // Seasons and their series of the whole page in two reads.
                     let mut need: Vec<Id> = raw
@@ -2489,12 +2635,11 @@ impl Core {
                         .collect();
                     sids.sort();
                     sids.dedup();
-                    series_rows.extend(self.r().items.by_ids(&sids)?);
+                    let rows = self.r().items.by_ids(&sids)?.into_values().collect();
+                    let rows = self.only_visible(s, rows)?;
+                    series_rows.extend(rows.into_iter().map(|r| (r.id, r)));
                 }
                 for e in raw {
-                    if !self.visible(s, &e) {
-                        continue;
-                    }
                     if group {
                         let Some(season) = e.parent_id else { continue };
                         let series = match seasons.get(&season) {
@@ -2509,11 +2654,7 @@ impl Core {
                         if !taken.insert(series) {
                             continue;
                         }
-                        if let Some(row) = series_rows
-                            .get(&series)
-                            .filter(|r| self.visible(s, r))
-                            .cloned()
-                        {
+                        if let Some(row) = series_rows.get(&series).cloned() {
                             if seen.first(self, &row) {
                                 survivors += 1;
                             }
@@ -2913,7 +3054,7 @@ impl Core {
 
     /// Duration of the first readable file of `row` from its probe, if any.
     /// The live media files of a row that can carry a duration, in play order.
-    fn probe_candidates(row: &ItemRow) -> Vec<Id> {
+    pub(crate) fn probe_candidates(row: &ItemRow) -> Vec<Id> {
         let mut files: Vec<&engine_domain::FileRow> = row
             .files
             .iter()
@@ -2951,7 +3092,7 @@ impl Core {
 
     /// The first stored duration among the row's files, read from `durations` (one batched read
     /// for a whole page, see `enrich`).
-    fn probed_from(row: &ItemRow, durations: &HashMap<Id, i64>) -> Option<i64> {
+    pub(crate) fn probed_from(row: &ItemRow, durations: &HashMap<Id, i64>) -> Option<i64> {
         let mut files = Self::probe_candidates(row).into_iter();
         let disc = row
             .files
@@ -3072,6 +3213,25 @@ impl Core {
         } else {
             HashMap::new()
         };
+        if pictures && let Some(w) = &self.inner.poster_wishes {
+            let series = parents.values().flatten();
+            let bare: Vec<Id> = rows
+                .iter()
+                .chain(series)
+                .filter(|r| {
+                    r.metadata_at.is_none()
+                        && matches!(r.kind, ItemKind::Movie | ItemKind::Series)
+                        && !pics.get(&r.id).is_some_and(|p| {
+                            p.iter().any(|i| {
+                                matches!(i.kind.as_str(), "primary" | "poster")
+                                    && i.source != "generated"
+                            })
+                        })
+                })
+                .map(|r| r.id)
+                .collect();
+            w.add(&bare);
+        }
         for id in &pic_ids {
             pics.entry(*id).or_default();
         }
@@ -3290,18 +3450,17 @@ impl Core {
                         m.album_image_tag = match album_tags.get(&al.id) {
                             Some(t) => t.clone(),
                             None => {
-                                let t = pics
-                                    .get(&al.id)
-                                    .cloned()
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .find(|i| matches!(i.kind.as_str(), "primary" | "poster"))
-                                    .or(if pictures {
-                                        self.borrowed_memo(&al, &mut borrowed)?
-                                    } else {
-                                        None
-                                    })
-                                    .map(|i| i.tag);
+                                let own = pics.get(&al.id).and_then(|p| {
+                                    p.iter()
+                                        .find(|i| matches!(i.kind.as_str(), "primary" | "poster"))
+                                });
+                                let t = match own {
+                                    Some(i) => Some(i.tag.clone()),
+                                    None if pictures => {
+                                        self.borrowed_memo(&al, &mut borrowed)?.map(|i| i.tag)
+                                    }
+                                    None => None,
+                                };
                                 album_tags.insert(al.id, t.clone());
                                 t
                             }

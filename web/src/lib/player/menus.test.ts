@@ -27,6 +27,16 @@ describe('player menus', () => {
     const p = buildPage('tracks', base({ tab: 'audio', audios: [{ id: 'a:1', label: 'Englisch', on: true }], sideOffer: { on: false } }), tr);
     expect(p.rows.map((r) => r.kind)).toEqual(['check', 'rule', 'check']);
   });
+  it('a film in one quality has no row for it', () => {
+    const ids = (m: MenuInput) => buildPage('options', m, tr).rows.map((r) => (r.kind === 'nav' ? r.id : ''));
+    expect(ids(base({ oneQuality: true }))).toEqual(['speed', 'sleep', 'picture']);
+  });
+  it('the switch for changing stands below the qualities, and only where the automatic runs', () => {
+    const levels = [{ id: 'level:a', label: '1080p', on: false }, { id: 'level:b', label: '720p', on: false }];
+    const page = (m: Partial<MenuInput>) => buildPage('quality', base({ levels, autoLevel: { id: 'level:auto', label: 'Automatisch', detail: '720p', on: true }, ...m }), tr).rows;
+    expect(page({ follow: true }).slice(-2)).toMatchObject([{ kind: 'rule' }, { id: 'follow', on: true }]);
+    expect(page({})).toHaveLength(3);
+  });
   it('options show Version only with several files', () => {
     expect(buildPage('options', base(), tr).rows.map((r) => (r.kind === 'nav' ? r.id : ''))).toEqual(['speed', 'sleep', 'picture', 'quality']);
     const v = [{ id: 'f1', label: 'A', on: true }, { id: 'f2', label: 'B', on: false }];

@@ -335,9 +335,9 @@ fn a_running_jellyfin_carries_favourite_music_and_played_tracks() {
     let first = run_source(&store, &reader, &opts(), None).unwrap();
     assert_eq!(state_of(&store, "anna"), expected());
     assert_eq!(first.data.dropped, 1);
-    // The one thing to tell: she needs a link.
+    // The one thing to tell: the old server has to run until she has signed in.
     assert_eq!(first.notes.len(), 1, "{:?}", first.notes);
-    assert!(first.notes[0].starts_with("No password came along for anna."));
+    assert!(first.notes[0].starts_with("anna: the old password works here once"));
     let second = run_source(&store, &reader, &opts(), None).unwrap();
     assert_eq!((second.data.created, second.data.updated), (0, 0));
 }

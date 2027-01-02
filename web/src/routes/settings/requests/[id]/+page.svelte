@@ -11,8 +11,9 @@
   import { toast } from '#lib/parts/toast';
   import { arr } from '#lib/settings/arr.svelte';
   import { cleanUrl } from '#lib/import/seerr';
-  import { bare, bodyOf, folderChoices, idChoices, namesOf, tagRows } from '#lib/settings/arr-rules';
+  import { animeNote, arrDetails, bare, bodyOf, firstOr, folderChoices, idChoices, known, namesOf, tagRows, useChoices, useOf, USES } from '#lib/settings/arr-rules';
   import Choice from '#lib/settings/Choice.svelte';
+  import DetailRow from '#lib/settings/DetailRow.svelte';
   import Form from '#lib/settings/Form.svelte';
   import { href } from '#lib/settings/pages';
   import PickSheet from '#lib/settings/PickSheet.svelte';
@@ -27,7 +28,7 @@
   const probe = $derived(arr.probes[id]);
   const lists = $derived(probe?.lists ?? null);
   const word = $derived(!probe || probe.state === 'later' ? '' : probe.state === 'wait' ? t('Wird geprüft …') : probe.state === 'ok' ? t('Verbunden') : t('Nicht verbunden'));
-  let sheet = $state<'way' | 'tags' | 'animeTags' | null>(null);
+  let sheet = $state<'way' | 'tags' | null>(null);
   $effect(() => {
     if (one) place.title = one.name;
   });
@@ -64,17 +65,15 @@
 <Wait {view} again={() => void arr.load()}>
   {#snippet children(x)}
     {@const std = t('Standard')}
-    {@const same = t('Wie oben')}
     {@const off = !lists}
     {@const langs = lists?.languageProfiles ?? []}
-    <Cells title={t('Verbindung')} number={probe?.state === 'bad' ? probe.number : undefined}>
-      <Cell n="link" title={t('Adresse')} value={bare(x.url)} end="go" onclick={() => (sheet = 'way')} />
-      <Cell n="key" title={t('API-Schlüssel')} value="••••••••••••" end="go" onclick={() => (sheet = 'way')} />
-      <Cell n="sync" title={t('Verbindung prüfen')} verb={t('Prüfen')} sub={probe?.why} badSub={probe?.state === 'bad'} value={word} badValue={probe?.state === 'bad'} disabled={probe?.state === 'wait'} onclick={() => void arr.test(id, true)} />
+    <Cells number={probe?.state === 'bad' ? probe.number : undefined}>
+      <Cell n="link" title={t('Verbindung')} sub={probe?.why ?? bare(x.url)} badSub={probe?.state === 'bad'} value={word} badValue={probe?.state === 'bad'} end="go" verb={t('Ändern')} onclick={() => (sheet = 'way')} />
+      <Choice n="requests" title={t('Benutzen für')} list={useChoices(x, arr.all)} value={useOf(x, arr.all)} change={(u) => set(x, USES[u])} />
     </Cells>
     <Cells title={t('Vorgaben')}>
-      <Choice n="sliders" title={t('Qualitätsprofil')} list={idChoices(lists?.profiles, x.profileId, std)} value={x.profileId ?? null} disabled={off} change={(v) => set(x, { profileId: v })} />
-      <Choice n="folder" title={t('Zielordner')} list={folderChoices(lists?.rootFolders, x.rootFolder, std)} value={x.rootFolder ?? null} disabled={off} change={(v) => set(x, { rootFolder: v })} />
+      <Choice n="sliders" title={t('Qualitätsprofil')} list={known(idChoices(lists?.profiles, x.profileId, std), !!lists)} value={firstOr(lists?.profiles.map((p) => p.id), x.profileId)} disabled={off} change={(v) => set(x, { profileId: v })} />
+      <Choice n="folder" title={t('Zielordner')} list={known(folderChoices(lists?.rootFolders, x.rootFolder, std), !!lists)} value={firstOr(lists?.rootFolders.map((f) => f.path), x.rootFolder)} disabled={off} change={(v) => set(x, { rootFolder: v })} />
       <Cell n="tag" title={t('Tags')} value={namesOf(tagRows(lists), x.tags ?? [])} end="menu" disabled={!lists?.tags.length} onclick={() => (sheet = 'tags')} />
       <Cell n="person" title={t('Wer angefragt hat, als Tag')} on={x.tagRequests ?? false} onclick={() => set(x, { tagRequests: !(x.tagRequests ?? false) })} />
       {#if x.kind === 'radarr'}
@@ -82,27 +81,16 @@
       {:else}
         {#if langs.length}<Choice n="globe" title={t('Sprachprofil')} list={idChoices(langs, x.languageProfileId, std)} value={x.languageProfileId ?? null} change={(v) => set(x, { languageProfileId: v })} />{/if}
         <Cell n="eye" title={t('Neue Staffeln überwachen')} on={x.monitorNewSeasons ?? true} onclick={() => set(x, { monitorNewSeasons: !(x.monitorNewSeasons ?? true) })} />
-        <Cell n="folder" title={t('Ordner pro Staffel')} on={x.seasonFolder ?? true} onclick={() => set(x, { seasonFolder: !(x.seasonFolder ?? true) })} />
+        <Cell n="sparkle" title={t('Für Anime')} value={animeNote(x, lists)} end="go" href={href(`requests/${x.id}/anime`)} />
       {/if}
     </Cells>
-    {#if x.kind === 'sonarr'}
-      <Cells title={t('Für Anime')}>
-        <Choice n="sliders" title={t('Qualitätsprofil')} list={idChoices(lists?.profiles, x.animeProfileId, same)} value={x.animeProfileId ?? null} disabled={off} change={(v) => set(x, { animeProfileId: v })} />
-        {#if langs.length}<Choice n="globe" title={t('Sprachprofil')} list={idChoices(langs, x.animeLanguageProfileId, same)} value={x.animeLanguageProfileId ?? null} change={(v) => set(x, { animeLanguageProfileId: v })} />{/if}
-        <Choice n="folder" title={t('Zielordner')} list={folderChoices(lists?.rootFolders, x.animeRootFolder, same)} value={x.animeRootFolder ?? null} disabled={off} change={(v) => set(x, { animeRootFolder: v })} />
-        <Cell n="tag" title={t('Tags')} value={namesOf(tagRows(lists), x.animeTags ?? [])} end="menu" disabled={!lists?.tags.length} onclick={() => (sheet = 'animeTags')} />
-      </Cells>
-    {/if}
-    <Cells title={t('Benutzen')}>
-      <Cell n="check" title={t('Standard für neue Anfragen')} on={x.isDefault} onclick={() => set(x, { isDefault: !x.isDefault })} />
-      <Cell n="sparkle" title={t('Für 4K-Anfragen')} on={x.is4k} onclick={() => set(x, { is4k: !x.is4k })} />
-    </Cells>
+    {#if x.kind === 'sonarr'}<DetailRow to={`requests/${x.id}`} own={arrDetails(x)} />{/if}
     <Cells><Cell n="trash" tone="kill" title={t('{name} entfernen', { name: x.name })} onclick={() => void drop(x)} /></Cells>
 
     {#if sheet === 'way'}
       <Form
         title={x.name}
-        ok={t('Speichern')}
+        ok={probe?.state === 'bad' ? t('Nochmal') : t('Speichern')}
         fields={[
           { key: 'name', label: t('Name'), value: x.name, max: 80 },
           { key: 'url', label: t('Adresse'), type: 'url', value: x.url },
@@ -111,18 +99,8 @@
         save={(v) => way(x, v)}
         close={() => (sheet = null)}
       />
-    {:else if sheet}
-      {@const which = sheet}
-      <PickSheet
-        title={t('Tags')}
-        list={tagRows(lists)}
-        chosen={x[which] ?? []}
-        done={(v) => {
-          // `which` goes with the sheet: close it last.
-          if (v.join() !== (x[which] ?? []).join()) set(x, { [which]: v });
-          sheet = null;
-        }}
-      />
+    {:else if sheet === 'tags'}
+      <PickSheet title={t('Tags')} list={tagRows(lists)} chosen={x.tags ?? []} done={(v) => ((sheet = null), v.join() !== (x.tags ?? []).join() && set(x, { tags: v }))} />
     {/if}
   {/snippet}
 </Wait>

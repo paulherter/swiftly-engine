@@ -11,6 +11,8 @@ export interface QualityLevel {
   height: number;
   bitrateKbps: number;
   original: boolean;
+  /** Which of the plan's levels it is (`PlanLevel.id`). */
+  id?: string;
 }
 
 /** One subtitle track to draw: how, and where its file(s) are (signed engine addresses). */

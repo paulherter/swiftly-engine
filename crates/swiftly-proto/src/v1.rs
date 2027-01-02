@@ -196,6 +196,9 @@ pub struct User {
     pub name: String,
     // Whether THIS sign-in may administer: the role and a password. False after a PIN sign-in.
     pub is_admin: bool,
+    /// May keep a file (`GET /items/{id}/download`).
+    #[serde(default)]
+    pub can_download: bool,
 }
 
 /// One account on the login screen (`GET /auth/users`, LOCAL only).
@@ -552,6 +555,9 @@ pub struct UserData {
     /// Containers only: children not played yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unplayed_count: Option<u32>,
+    /// What this person gave the title, 0 to 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
 }
 
 /// `PATCH /user-data/{itemId}`: only the named fields change. `played` on a series or season
@@ -566,6 +572,23 @@ pub struct UserDataPatch {
     pub is_favorite: Option<bool>,
     #[serde(default)]
     pub position_ms: Option<i64>,
+    /// `true`: the series of this title does not come as the next episode until the person watches
+    /// more of it.
+    #[serde(default)]
+    pub dismissed: bool,
+    /// What the person gives the title, 0 to 10; `null` takes it back.
+    #[serde(
+        default,
+        deserialize_with = "named",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<f64>))]
+    pub rating: Option<Option<f64>>,
+}
+
+/// A field that was named, also as `null`.
+fn named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<f64>::deserialize(d).map(Some)
 }
 
 /// New items of one library for the home screen.
@@ -624,6 +647,21 @@ pub struct Home {
     /// name and pictures, so a client need not ask for the season and the series of each one.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub series: std::collections::BTreeMap<String, HomeSeries>,
+    /// Titles of the library like one the person watched lately ("Because you watched ..."). Only
+    /// when there are enough of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub because: Option<HomeBecause>,
+}
+
+/// A row of the home with its reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HomeBecause {
+    /// The film or series that was watched.
+    pub id: Id,
+    pub title: String,
+    pub items: Vec<Item>,
 }
 
 /// The series an episode of the home belongs to.
@@ -807,6 +845,9 @@ pub struct Item {
     pub season_number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode_number: Option<u32>,
+    /// The last number of a file that holds several episodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_number_end: Option<u32>,
     pub added_at: i64,
     pub modified_at: i64,
     pub rev: u64,

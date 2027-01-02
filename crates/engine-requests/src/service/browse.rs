@@ -280,6 +280,22 @@ fn by_weight(list: Option<&Value>) -> Value {
     Value::Array(l.into_iter().map(|(_, _, v)| v.clone()).collect())
 }
 
+/// A keyword of TMDB: what a rule stores is the id, what a person reads the name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Keyword {
+    pub id: i64,
+    pub name: String,
+}
+/// As many as a rule may hold of one kind.
+const KEYWORDS_MAX: usize = 50;
+
+fn keyword(v: &Value) -> Option<Keyword> {
+    Some(Keyword {
+        id: v.get("id")?.as_i64()?,
+        name: text(v, "name")?,
+    })
+}
+
 fn positive(id: i64) -> Result<i64> {
     if id > 0 {
         Ok(id)
@@ -317,6 +333,45 @@ impl Requests {
         };
         let titles = self.marked(a, cards_of(v.get("results"), None, usize::MAX))?;
         Ok(Found { titles, people })
+    }
+
+    /// The keywords of TMDB whose name has these words in it, best match first (admin, for the rules).
+    pub async fn keywords(&self, a: &Actor, q: &str) -> Result<Vec<Keyword>> {
+        if !a.admin {
+            return Err(EngineError::Forbidden);
+        }
+        let q = q.trim();
+        if q.is_empty() || q.chars().count() > 100 || q.chars().any(char::is_control) {
+            return Err(EngineError::invalid("q", "use 1 to 100 characters"));
+        }
+        let v = self
+            .browse_raw(
+                a,
+                "search/keyword",
+                &[("query".to_owned(), q.to_lowercase())],
+            )
+            .await?;
+        let found = v.get("results").and_then(Value::as_array);
+        Ok(found.into_iter().flatten().filter_map(keyword).collect())
+    }
+
+    /// The names of keywords a rule holds (admin). One TMDB does not know, or not now, is left out.
+    pub async fn keyword_names(&self, a: &Actor, ids: &[i64]) -> Result<Vec<Keyword>> {
+        if !a.admin {
+            return Err(EngineError::Forbidden);
+        }
+        if ids.len() > KEYWORDS_MAX {
+            return Err(EngineError::invalid("ids", "too many"));
+        }
+        self.throttle(a)?;
+        let mut out = Vec::new();
+        for id in ids {
+            let path = format!("keyword/{}", positive(*id)?);
+            if let Ok(v) = self.raw_cached(&path, &[]).await {
+                out.extend(keyword(&v));
+            }
+        }
+        Ok(out)
     }
 
     /// `GET /discover/person/{id}`: two TMDB reads (person, combined credits), both cached.

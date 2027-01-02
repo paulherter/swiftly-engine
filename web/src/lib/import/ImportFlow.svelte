@@ -50,7 +50,7 @@
   const watch = () => ((at = null), { signal: looks.signal, seen: (p: Progress) => void (at = p) });
   const send = (e: Event) => ((at = null), (s = reduce(s, e)));
   const fail = (error: unknown) => gone || send({ type: 'error', error, message: whyMove(error, way === 'file' ? 'jellyfin' : from, way === 'file') });
-  const pathOk = $derived(looksLikeImportPath(dbFile) && (imagesDir.trim() === '' || looksLikeImportPath(imagesDir)));
+  const pathOk = $derived(looksLikeImportPath(dbFile, found.map((f) => f.path)) && (imagesDir.trim() === '' || looksLikeImportPath(imagesDir)));
   const address = $derived(cleanUrl(url));
   const ready = $derived(way === 'file' ? pathOk : address !== null && key.trim() !== '');
 
@@ -196,9 +196,10 @@
     [t('In {name}', { name: server }), n(rep.users.in_jellyfin)],
     [t('Neu angelegt'), n(rep.users.created)],
     [t('Gab es hier schon'), n(rep.users.existing)],
-    [t('Passwort bleibt'), n(rep.users.password_kept)],
-    [t('Neues Passwort nötig'), n(rep.users.reset_required)]
+    [t('Passwort bleibt'), n(rep.users.password_kept + (rep.users.old_password ? rep.users.reset_required : 0))],
+    [t('Neues Passwort nötig'), n(rep.users.old_password ? 0 : rep.users.reset_required)]
   ])}
+  {#if rep.users.old_password && !rep.dry_run}<p class="gate-say">{t('Lass {name} laufen, bis sich alle einmal angemeldet haben.', { name: server })}</p>{/if}
   {#if rep.users.renamed?.length}
     <h3 class="gate-sec">{t('Neuer Name')}</h3>
     <div class="s-group s-c">
@@ -279,7 +280,7 @@
         {#if from === 'jellyfin'}<p class="gate-say">{t('Den legst du in Jellyfin an: Dashboard, API-Schlüssel.')}</p>{/if}
         {#if url.trim() && !address}<p class="s-err" role="alert">{t('Die Adresse beginnt mit http:// oder https://.')}</p>
         {:else if address && isOpen(address)}<p class="gate-say">{t('Ohne https geht der Schlüssel unverschlüsselt durchs Netz.')}</p>{/if}
-        <p class="gate-say">{from === 'jellyfin' ? t('Passwörter kommen nur mit einer Kopie der Datenbank mit.') : t('Passwörter kommen nicht mit.')}</p>
+        {#if from !== 'jellyfin'}<p class="gate-say">{t('Passwörter kommen nicht mit.')}</p>{/if}
       {/if}
       {#if way === 'file' || from === 'jellyfin'}<div class="s-group s-c"><Row kind="choice" n="mobile" title={t('Welche Apps gehen?')} aria-haspopup="dialog" onclick={() => (showApps = true)} /></div>{/if}
       <Btn type="submit" class="s-send" disabled={!ready}>{t('Vorschau')}</Btn>

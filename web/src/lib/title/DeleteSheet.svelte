@@ -23,7 +23,7 @@
   const question = $derived(film && data?.parts.length === 1 && chosen.length === 1);
   const amount = $derived(data ? scaleOf(data) : () => '');
   const problem = $derived(view.kind === 'choose' ? view.problem : '');
-  const word = $derived(data ? (removal.busy && !onlyTicked(chosen) ? t('Wird gelöscht …') : removal.repeat ? t('Erneut versuchen') : deleteWord(data, removal.picked)) : '');
+  const word = $derived(data ? (removal.busy && !onlyTicked(chosen) ? t('Wird gelöscht …') : removal.repeat ? t('Nochmal versuchen') : deleteWord(data, removal.picked)) : '');
   const off = $derived(removal.busy || !removal.picked.length || removal.missing.length > 0);
   /** What the button itself confirms, in one line, and what needs a tick of its own. */
   const sure = $derived(filesOf(chosen).filter((f) => !f.needsTick));

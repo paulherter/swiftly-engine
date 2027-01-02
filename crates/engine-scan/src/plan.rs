@@ -5,14 +5,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use engine_domain::namesakes::Namesakes;
 use engine_domain::{Confidence, ExtraType, ItemKind, LibraryKind, Numbers, Provider};
 use swiftly_naming::{self as naming, NameKind, NamingContext, RelPath};
 
+mod artists;
 mod books;
 mod steps;
 pub(crate) use books::{group_dir, is_book_ext};
 pub(crate) use steps::{FIRST_STEP, MusicSteps, cuts};
 
+use self::artists::{Filed, Who};
 use crate::keys;
 use crate::walk::{DirListing, WalkFile};
 
@@ -98,6 +101,9 @@ pub(crate) struct ExtraCand {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub containers: Vec<Container>,
+    /// Stored artists without an id that turned out to be somebody: what their key goes on with
+    /// behind `artist:` from now on.
+    pub found: Vec<(engine_domain::Id, String)>,
     pub leaves: Vec<Leaf>,
     pub extra_cands: Vec<ExtraCand>,
     pub unmatched: u64,
@@ -290,6 +296,15 @@ pub(crate) fn build(
     tags: &std::collections::HashMap<(PathBuf, String), engine_domain::MusicTags>,
     cues: &CueInput,
 ) -> Plan {
+    if kind == LibraryKind::Music {
+        if !music_enabled {
+            return Plan::default();
+        }
+        let new = |_: &str| Ok(Namesakes::default());
+        return MusicSteps::new(roots)
+            .add(listings, tags, cues, &new)
+            .unwrap_or_default();
+    }
     let mut b = Builder {
         roots: roots.to_vec(),
         ..Builder::default()
@@ -298,11 +313,6 @@ pub(crate) fn build(
         books::plan(&mut b, listings);
         return b.plan;
     }
-    let various = if kind == LibraryKind::Music && music_enabled {
-        various_albums(listings, tags)
-    } else {
-        HashSet::new()
-    };
     for listing in listings {
         // Mixed: one folder is either a show (season folder or SxxEyy names) or a movie; a
         // single episode-named file makes the whole folder a show, as Jellyfin's resolvers do.
@@ -348,11 +358,6 @@ pub(crate) fn build(
             }
             let is_audio = f.kind == naming::FileKind::Audio;
             match kind {
-                LibraryKind::Music => {
-                    if music_enabled && is_audio {
-                        steps::song(&mut b, &rel, lf, listing, tags, cues, &various);
-                    }
-                }
                 _ if is_audio => {}
                 LibraryKind::Movies => movie(&mut b, &rel, lf, listing),
                 LibraryKind::Shows => {
@@ -881,6 +886,7 @@ fn photos(b: &mut Builder, rel: &RelPath, lf: LeafFile, listing: &DirListing) {
 
 /// The album artist of a compilation that carries none (Jellyfin and Plex say the same).
 const VARIOUS_ARTISTS: &str = "Various Artists";
+const UNKNOWN_ARTIST: &str = "Unknown Artist";
 
 fn album_norm(t: &engine_domain::MusicTags) -> String {
     keys::norm(t.album.as_deref().unwrap_or(""))
@@ -923,24 +929,17 @@ fn various_albums(
     out
 }
 
-/// Embedded tags first, the folder and file names for what a tag leaves out. Albums group by the
-/// album artist (a compilation stays one album), tracks by disc and number.
-fn music(
-    b: &mut Builder,
+/// What one audio file is called: embedded tags first, the folder and file names for what a tag
+/// leaves out. `sheet` is the cue sheet that cuts it: it knows the album.
+fn named(
     rel: &RelPath,
-    lf: LeafFile,
     tags: Option<&engine_domain::MusicTags>,
-    sidecar: bool,
-    cue: Option<&CueTrackPlan>,
+    sheet: Option<&engine_media::cue::Cue>,
     various: bool,
-) {
-    let has_lyrics = cue.is_none()
-        && (sidecar
-            || tags
-                .and_then(|t| t.lyrics.as_deref())
-                .is_some_and(|l| !l.trim().is_empty()));
+) -> (naming::MusicName, Filed) {
     let mut m = naming::parse_music(rel);
     let clean = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
+    let mut id = None;
     if let Some(t) = tags {
         // No album artist on a compilation: one album by "Various Artists", the track artist stays.
         let fallback = if various && clean(&t.album_artist).is_none() {
@@ -956,63 +955,82 @@ fn music(
         if let Some(title) = clean(&t.title) {
             m.title = title;
         }
+        id = artists::artist_id(t, various);
     }
-    if let Some(c) = cue {
-        // The sheet knows the album and its tracks; the tags of the one big file are the fallback.
-        m.artist = c.album_artist.clone().or(m.artist);
-        m.album = c.album.clone().or(m.album);
+    if let Some(c) = sheet {
+        // The tags of the one big file are the fallback. Their id is that of their artist.
+        if let Some(by) = &c.performer {
+            let same = |a: &String| keys::norm(a) == keys::norm(by);
+            id = id.filter(|_| m.artist.as_ref().is_some_and(same));
+            m.artist = Some(by.clone());
+        }
+        m.album = c.title.clone().or(m.album);
         m.album_year = c.year.or(m.album_year);
+    }
+    let or = |s: &Option<String>, none: &str| clean(s).unwrap_or_else(|| none.to_owned());
+    let filed = Filed {
+        artist: or(&m.artist, UNKNOWN_ARTIST),
+        album: or(&m.album, "Unknown Album"),
+        id,
+    };
+    (m, filed)
+}
+
+/// Albums group by the album artist (a compilation stays one album), tracks by disc and number.
+#[allow(clippy::too_many_arguments)]
+fn music(
+    b: &mut Builder,
+    rel: &RelPath,
+    lf: LeafFile,
+    tags: Option<&engine_domain::MusicTags>,
+    (mut m, filed): (naming::MusicName, &Filed),
+    who: &Who,
+    sidecar: bool,
+    cue: Option<&CueTrackPlan>,
+) {
+    let has_lyrics = cue.is_none()
+        && (sidecar
+            || tags
+                .and_then(|t| t.lyrics.as_deref())
+                .is_some_and(|l| !l.trim().is_empty()));
+    if let Some(c) = cue {
         m.disc = Some(m.disc.unwrap_or(1));
         m.track = Some(c.number);
         m.title = c.title.clone();
     }
-    let artist = m
-        .artist
-        .clone()
-        .filter(|a| !a.trim().is_empty())
-        .unwrap_or_else(|| "Unknown Artist".to_owned());
-    let album = m
-        .album
-        .clone()
-        .filter(|a| !a.trim().is_empty())
-        .unwrap_or_else(|| "Unknown Album".to_owned());
+    let album = filed.album.clone();
     let title = if m.title.trim().is_empty() {
         stem(&lf.file.name).to_owned()
     } else {
         m.title.clone()
     };
-    let artist_content = keys::artist_key(&artist);
-    let album_content = keys::album_key(&artist, &album);
-    let artist_logical = format!("artist:{}", keys::norm(&artist));
-    let artist_legacy = keys::legacy_of(&artist_logical, || {
-        format!("artist:{}", keys::norm(&artist))
-    });
-    let album_logical = format!("album:{}:{}", keys::norm(&artist), keys::norm(&album));
+    let artist_content = keys::artist_key(&who.part);
+    let album_content = keys::album_key(&who.part, &album);
+    // The same artist as an engine before NFC names wrote them.
+    let apart = who.part.strip_prefix(&keys::norm(&filed.artist));
+    // Filed under the name as somebody else writes it: that key is none of an older engine.
+    let old = || match apart {
+        Some(a) => format!("{}{a}", keys::norm(&filed.artist)),
+        None => who.part.clone(),
+    };
+    let artist_logical = format!("artist:{}", who.part);
+    let artist_legacy = keys::legacy_of(&artist_logical, || format!("artist:{}", old()));
+    let album_logical = format!("album:{}:{}", who.part, keys::norm(&album));
     let album_legacy = keys::legacy_of(&album_logical, || {
-        format!("album:{}:{}", keys::norm(&artist), keys::norm(&album))
+        format!("album:{}:{}", old(), keys::norm(&album))
     });
     b.container(Container {
         kind: ItemKind::Artist,
         logical: artist_logical,
         legacy: artist_legacy,
         content: artist_content.clone(),
-        title: artist.clone(),
+        title: who.title.clone(),
         year: None,
         numbers: None,
         parent: None,
-        // The artist item is the album artist: its id is the album artist id. The track artist's
-        // id stands in only when both are the same person (a compilation never lends it).
-        provider_ids: tags
-            .and_then(|t| {
-                let same = match (&t.album_artist, &t.artist) {
-                    (Some(a), Some(b)) => keys::norm(a) == keys::norm(b),
-                    (None, _) => !various,
-                    _ => false,
-                };
-                t.mb_album_artist_id
-                    .clone()
-                    .or(if same { t.mb_artist_id.clone() } else { None })
-            })
+        provider_ids: who
+            .id
+            .clone()
             .map(|id| (Provider::MusicBrainzArtist, id))
             .into_iter()
             .collect(),
@@ -1060,7 +1078,7 @@ fn music(
         content = format!("{content}:{own}");
     }
     let track_legacy = keys::legacy_of(&format!("track:{content}"), || {
-        let album = keys::album_key(&artist, &album);
+        let album = keys::album_key(&old(), &album);
         let mut c = keys::track_key(&album, disc, no, &title);
         if let Some(own) = &twin {
             c = format!("{c}:{own}");
@@ -1112,9 +1130,6 @@ fn music(
 
 /// What a cue sheet says about one track of an album file.
 struct CueTrackPlan {
-    album_artist: Option<String>,
-    album: Option<String>,
-    year: Option<u16>,
     number: u32,
     title: String,
     offset_ms: i64,
@@ -1158,7 +1173,8 @@ fn music_cue(
     rel: &RelPath,
     lf: LeafFile,
     tags: Option<&engine_domain::MusicTags>,
-    sheet: &engine_media::cue::Cue,
+    (m, filed): (naming::MusicName, &Filed),
+    who: &Who,
     slices: Vec<engine_media::cue::CueSlice>,
 ) {
     // The content key of the first slice is the anchor: it needs the album key, so it is built
@@ -1166,9 +1182,6 @@ fn music_cue(
     let mut anchor = String::new();
     for (i, sl) in slices.iter().enumerate() {
         let plan = CueTrackPlan {
-            album_artist: sheet.performer.clone(),
-            album: sheet.title.clone(),
-            year: sheet.year,
             number: sl.number,
             title: sl
                 .title
@@ -1186,7 +1199,8 @@ fn music_cue(
             part_no: lf.part_no,
             version_label: lf.version_label.clone(),
         };
-        music(b, rel, one, tags, false, Some(&plan), false);
+        let name = (m.clone(), filed);
+        music(b, rel, one, tags, name, who, false, Some(&plan));
         if i == 0
             && let Some(l) = b.plan.leaves.get_mut(before)
         {

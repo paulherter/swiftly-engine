@@ -732,6 +732,9 @@ struct Have(
     Mutex<Vec<(MusicRequestKind, String, Vec<PathBuf>)>>,
 );
 impl MusicAvailabilityRepo for Have {
+    fn songs_missed(&self) -> engine_domain::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
+    }
     fn album_files(&self, _: &str) -> engine_domain::Result<Vec<PathBuf>> {
         Ok(self.1.lock().unwrap().clone())
     }

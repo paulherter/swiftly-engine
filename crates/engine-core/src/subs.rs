@@ -497,6 +497,7 @@ fn cached_plan(
         name,
         mtime_ns: i64::try_from(cached.mtime_ns).unwrap_or(0),
         file: cached.file,
+        in_use: None,
         outcome,
         slot: Some(slot),
     })

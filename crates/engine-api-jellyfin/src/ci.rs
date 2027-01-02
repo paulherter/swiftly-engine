@@ -80,6 +80,12 @@ where
 pub struct Q(Vec<(String, String)>);
 
 impl Q {
+    pub fn of(uri: &axum::http::Uri) -> Q {
+        Q(Query::<Vec<(String, String)>>::try_from_uri(uri)
+            .map(|q| q.0)
+            .unwrap_or_default())
+    }
+
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0
             .iter()
@@ -164,12 +170,8 @@ impl Q {
 impl<S: Send + Sync> FromRequestParts<S> for Q {
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let pairs = Query::<Vec<(String, String)>>::from_request_parts(parts, state)
-            .await
-            .map(|q| q.0)
-            .unwrap_or_default();
-        Ok(Q(pairs))
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Q::of(&parts.uri))
     }
 }
 

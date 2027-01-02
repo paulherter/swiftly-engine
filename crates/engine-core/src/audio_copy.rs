@@ -500,6 +500,9 @@ impl Core {
             }
             Start::Later => return Ok(AudioCopy::Busy),
         };
+        // Who converts a song mostly takes it along.
+        let in_use = engine_domain::in_use::InUse::new(&opened.path);
+        in_use.to_keep();
         let made = audio::transcode_copy_stop(
             &ffmpeg,
             &opened.path,
@@ -509,7 +512,7 @@ impl Core {
             cue.as_ref().map(|(_, c)| c),
             Some(&stop),
         );
-        drop(slot);
+        drop((slot, in_use));
         self.inner.audio_builds.finish(&out, made.is_some());
         match made {
             Some(p) => Ok(AudioCopy::Ready(p)),
@@ -604,6 +607,7 @@ impl Core {
             mtime_ns: i64::try_from(mtime).unwrap_or(0),
             outcome,
             slot: None,
+            in_use: None,
         })
     }
 }

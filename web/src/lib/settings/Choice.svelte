@@ -1,4 +1,4 @@
-<script lang="ts" generics="V extends string | number | null">
+<script lang="ts" generics="V extends string | number | boolean | null">
   // A row with one value out of a list: the value stands on the right, a press opens the list with a tick.
   // `level`: the values are amounts. In the window of the settings a line to pull on stands there, with the value beside it.
   import { getContext, onDestroy } from 'svelte';

@@ -100,10 +100,14 @@ async fn initiate(
     };
     let (ip, local) = (peer.key, peer.local);
     let p = blocking(&st.core, move |c| c.qc_initiate(&ip, local, &client)).await?;
-    let published = live.as_ref().and_then(|l| l.0.published_origin.as_deref());
+    // Over HTTPS the TV came by the address for outside; at home the phone takes what the TV used.
+    let published = live.as_ref().and_then(|l| {
+        let fixed = l.0.published_origin.clone();
+        fixed.or_else(|| l.0.live_origin.get().filter(|_| secure))
+    });
     let qr = format!(
         "swiftly://quickconnect?server={}&code={}",
-        pct(&origin(&headers, published, secure)),
+        pct(&origin(&headers, published.as_deref(), secure)),
         p.code
     );
     Ok(Json(w::QuickConnectStart {

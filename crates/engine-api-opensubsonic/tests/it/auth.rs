@@ -197,3 +197,24 @@ async fn a_disabled_person_is_refused() {
         .json();
     assert_eq!(r["status"], "failed");
 }
+
+/// Tries of strangers for one name do not stop an app at an address the person used before.
+#[tokio::test]
+async fn an_address_used_before_works_while_strangers_guess() {
+    let w = world();
+    let ping = async |ip: &str, pw: &str| {
+        let uri = format!("/rest/ping?u=alice&p={pw}&f=json");
+        let r = w.send_from(ip, Method::GET, &uri, &[], None).await.json();
+        r["status"] == "ok"
+    };
+    assert!(ping("198.51.100.4", PASSWORD).await);
+    for i in 1..=25 {
+        assert!(!ping(&format!("203.0.113.{i}"), "wrong").await);
+    }
+    assert!(!ping("203.0.113.77", PASSWORD).await, "a stranger waits");
+    assert!(ping("198.51.100.4", PASSWORD).await);
+    for _ in 0..5 {
+        assert!(!ping("198.51.100.4", "wrong").await);
+    }
+    assert!(!ping("198.51.100.4", PASSWORD).await, "no place to guess");
+}

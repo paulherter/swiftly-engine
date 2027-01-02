@@ -14,6 +14,10 @@ describe('library rules', () => {
     expect(wishQuery(w({ filter: 'begun' }))).toEqual({ sort: 'latest', begun: true });
     expect(wishQuery(w({ filter: 'unwatched' }))).toEqual({ sort: 'latest', played: false });
     expect(wishQuery(w({ filter: 'watchlist' }))).toEqual({ sort: 'latest', favorite: true });
+    expect(wishQuery(w({ filter: 'watched' }))).toEqual({ sort: 'latest', played: true });
+    expect(wishQuery(w({ filter: 'uhd' }))).toEqual({ sort: 'latest', resolution: 'uhd' });
+    expect(wishQuery(w({ filter: 'spoken' })).audio).toMatch(/^(de,deu,ger|en,eng)$/);
+    expect(wishQuery(w({ sort: 'random', seed: 7 }))).toEqual({ sort: 'random', seed: 7 });
     expect(wishQuery(w({ filter: 'begun', genre: 'Drama' }))).toEqual({ sort: 'latest', genre: 'Drama' });
   });
   it('letters only where the engine counts the same list', () => {

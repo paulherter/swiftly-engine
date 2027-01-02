@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use engine_domain::LibraryKind;
+use engine_domain::namesakes::{Namesakes, SongKey, one_name};
 use engine_domain::{
     DirRef, DirRow, EngineError, Event, FileKind, FileRow, FileUpsert, Id, ImageOwner, ImageRow,
     ItemKind, ItemQuery, ItemUpsert, Library, ParentRef, ProbeError, Result, ScanState,
@@ -241,7 +242,7 @@ pub(crate) fn run(s: &Scanner, id: Id, scope: Scope) -> Result<ScanReport> {
     };
     match done {
         _ if r.outdated() => run_full(s, id),
-        Ok(_) => Ok(r.report),
+        Ok(_) => read_again(s, id, std::mem::take(&mut r.again)).map(|()| r.report),
         Err(e) => {
             r.set_state(ScanState::Failed {
                 reason: e.to_string(),
@@ -249,6 +250,34 @@ pub(crate) fn run(s: &Scanner, id: Id, scope: Scope) -> Result<ScanReport> {
             Err(e)
         }
     }
+}
+
+/// Files the songs of these folders once more, see `Run::settle_artists`.
+fn read_again(s: &Scanner, id: Id, folders: Vec<PathBuf>) -> Result<()> {
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let start = |path| Start {
+        path,
+        recursive: false,
+    };
+    let scope = Scope::Paths {
+        starts: folders.into_iter().map(start).collect(),
+        deleted: Vec::new(),
+        touched: Vec::new(),
+        flat: false,
+    };
+    let mut r = Run::new(s, s.repos.libraries.get(id)?);
+    r.settling = true;
+    let _running = s.running(id);
+    let done = r.go(scope, false).map(|_| ());
+    // A library that changed meanwhile is read anew by whoever changed it.
+    if let Err(e) = &done {
+        r.set_state(ScanState::Failed {
+            reason: e.to_string(),
+        });
+    }
+    done
 }
 
 /// Scans several libraries in two rounds: every library is walked, parsed and persisted first
@@ -289,7 +318,10 @@ pub(crate) fn run_all(s: &Scanner, ids: &[Id]) -> Vec<Result<ScanReport>> {
             // Its description changed meanwhile: it is read again when the others are listed.
             Err(_) | Ok(None) if r.outdated() => {}
             Ok(Some(p)) => pending.push((i, r, p)),
-            Ok(None) => out[i] = Some(Ok(r.report)),
+            Ok(None) => {
+                let again = read_again(s, id, std::mem::take(&mut r.again));
+                out[i] = Some(again.map(|()| r.report));
+            }
             Err(e) => {
                 r.set_state(ScanState::Failed {
                     reason: e.to_string(),
@@ -314,7 +346,7 @@ pub(crate) fn run_all(s: &Scanner, ids: &[Id]) -> Vec<Result<ScanReport>> {
         };
         out[i] = Some(match done {
             _ if r.outdated() => run_full(s, id),
-            Ok(()) => Ok(r.report),
+            Ok(()) => read_again(s, id, std::mem::take(&mut r.again)).map(|()| r.report),
             Err(e) => {
                 r.set_state(ScanState::Failed {
                     reason: e.to_string(),
@@ -367,6 +399,31 @@ struct Run<'a> {
     /// Every folder of the library was listed without trouble.
     whole: bool,
     full: bool,
+    /// Songs whose file is gone, for a file that is one of them under another name and with other tags.
+    lost: Lost,
+    /// Folders to file once more, and whether this run is the one that does.
+    again: Vec<PathBuf>,
+    settling: bool,
+}
+
+/// Songs whose file is gone: as files until somebody asks who they were.
+enum Lost {
+    Files(Vec<FileRow>),
+    Songs(LostSongs),
+}
+
+#[derive(Default)]
+struct LostSongs {
+    all: Vec<LostSong>,
+    by_title: HashMap<String, Vec<usize>>,
+    by_inode: HashMap<u64, Vec<usize>>,
+}
+
+struct LostSong {
+    id: Id,
+    key: String,
+    inode: Option<u64>,
+    duration_ms: Option<i64>,
 }
 
 /// At most this many left-over files are probed again by a small scan, and at most this many that
@@ -538,6 +595,9 @@ impl<'a> Run<'a> {
             hidden: Vec::new(),
             whole: false,
             full: false,
+            lost: Lost::Songs(LostSongs::default()),
+            again: Vec::new(),
+            settling: false,
         }
     }
 
@@ -670,6 +730,9 @@ impl<'a> Run<'a> {
         let mut st = Stored::new(&known_dirs);
         let tagged = self.lib.kind == LibraryKind::Music && self.lib.music_enabled;
         let mut steps = tagged.then(|| plan::MusicSteps::new(&self.lib.roots));
+        if let Some(steps) = steps.as_mut().filter(|_| !st.fresh) {
+            steps.knows(&repos.items.artist_parts(id)?);
+        }
         let what = Walk {
             starts: starts.clone(),
             roots: ok_roots.clone(),
@@ -694,9 +757,10 @@ impl<'a> Run<'a> {
             return Ok(None);
         }
         let mut walked = walk::walk(what, &self.s.cancel, &self.s.reach);
-        let deferred = self.defer_growing(&mut walked, &ok_roots);
+        let mut deferred = self.defer_growing(&mut walked, &ok_roots);
         let growing: BTreeSet<&Path> = deferred.iter().filter_map(|f| f.parent()).collect();
         self.report.growing = growing.into_iter().map(Path::to_path_buf).collect();
+        deferred.extend(self.leave_held_back(&mut walked));
         // A drive inside the library folder that is away: its titles stay, like those of a whole
         // folder that is offline.
         let empty = |at: &Path| {
@@ -769,6 +833,11 @@ impl<'a> Run<'a> {
         } else {
             changed
         };
+        let songs = self.lib.kind == LibraryKind::Music;
+        // The second part of a run goes on with what its first one began.
+        if songs && !self.settling {
+            repos.items.songs_start_moving(id)?;
+        }
         let (vanished, gone_dirs) =
             self.find_vanished(&known_dirs, &walked, &starts, &deleted, &deferred)?;
         let mut affected_items: BTreeSet<Id> = BTreeSet::new();
@@ -779,6 +848,9 @@ impl<'a> Run<'a> {
                 // The tracks cut from an album file go missing with it.
                 affected_items.extend(repos.items.cue_items_of_file(row.id).unwrap_or_default());
             }
+        }
+        if songs {
+            self.lost = Lost::Files(vanished.clone());
         }
         for dir_id in gone_dirs {
             let _ = repos.dirs.mark_missing(dir_id, self.now);
@@ -818,9 +890,13 @@ impl<'a> Run<'a> {
             );
             self.store_part(&changed, &plan, &known, &failed, &mut st, true)?
         };
-        drop(steps);
         if !stored {
             return Ok(None);
+        }
+        if let Some(steps) = steps
+            && !self.report.cancelled
+        {
+            self.settle_artists(steps)?;
         }
         let complete = !self.report.cancelled && st.failed_dirs.is_empty();
         let Stored {
@@ -866,6 +942,10 @@ impl<'a> Run<'a> {
             if full_scan || !affected_items.is_empty() || !updated.is_empty() {
                 let empty = repos.items.hide_empty(id, self.now)?;
                 self.hidden.extend(empty);
+            }
+            // With folders to file once more, when they are.
+            if songs && self.again.is_empty() {
+                repos.items.songs_have_moved(id)?;
             }
         }
         self.full = full_scan;
@@ -1048,7 +1128,8 @@ impl<'a> Run<'a> {
             return Ok(true); // the walk after this one says so
         }
         // A file that still grows waits, and so does its folder.
-        let growing = self.defer_growing(&mut walked, roots);
+        let mut growing = self.defer_growing(&mut walked, roots);
+        growing.extend(self.leave_held_back(&mut walked));
         let growing: HashSet<&Path> = growing.iter().filter_map(|f| f.parent()).collect();
         let failed: HashSet<&Path> = walked.failed.iter().map(PathBuf::as_path).collect();
         let part: Vec<&DirListing> = walked
@@ -1141,6 +1222,33 @@ impl<'a> Run<'a> {
         Ok(true)
     }
 
+    /// What was learnt about artists of one name: who the stored ones are, and which folders are
+    /// filed under another of them than all that is known now says. Those are read once more right
+    /// after this run, or by the next full scan.
+    fn settle_artists(&mut self, steps: plan::MusicSteps) -> Result<()> {
+        let (fixes, unsettled) = steps.finish();
+        for (artist, who) in fixes {
+            self.s.repos.items.settle_artist(artist, &who)?;
+        }
+        if self.settling {
+            return Ok(());
+        }
+        let dirs = &self.s.repos.dirs;
+        for path in unsettled {
+            let at = DirRef {
+                library: self.lib.id,
+                abs_path: path,
+            };
+            let Some(d) = dirs.find(&at)?.filter(|d| d.missing_since.is_none()) else {
+                continue;
+            };
+            let old = engine_domain::READ_BY_OLDER_RULES;
+            dirs.upsert(&at, d.parent_id, old, d.mtime_ns, d.num_subdirs, d.seen_at)?;
+            self.again.push(at.abs_path);
+        }
+        Ok(())
+    }
+
     /// Whether the songs of a folder are the ones that were stored.
     fn same_songs(&self, dir: Id, l: &DirListing) -> bool {
         let Ok(rows) = self.s.repos.files.list_dir(dir) else {
@@ -1179,7 +1287,19 @@ impl<'a> Run<'a> {
             .filter(|l| !unread.contains(&l.path))
             .collect();
         self.read_cues(&part, roots);
-        let plan = steps.add(&part, &self.tags, &self.cues);
+        let (items, lib, fresh) = (&self.s.repos.items, self.lib.id, st.fresh);
+        let look = |key: &str| match fresh {
+            true => Ok(Namesakes::default()),
+            false => items.namesakes(lib, key),
+        };
+        let plan = steps.add(&part, &self.tags, &self.cues, &look)?;
+        for (artist, who) in &plan.found {
+            let (logical, content) = (format!("artist:{who}"), keys::artist_key(who));
+            self.s
+                .repos
+                .items
+                .artist_becomes(*artist, &logical, &content)?;
+        }
         let going = self.store_part(&part, &plan, known, failed, st, false)?;
         st.done_dirs.extend(part.iter().map(|l| l.path.clone()));
         // Read by now, and for a cover perhaps once more later.
@@ -1428,7 +1548,11 @@ impl<'a> Run<'a> {
             ScanState::Done { stats } if !self.full => stats.whole_at,
             _ => None,
         };
-        let stats = self.report.stats.clone();
+        let stats = match &self.lib.state {
+            // This run is the end of the one before it, which says what was seen.
+            ScanState::Done { stats } if self.settling => stats.clone(),
+            _ => self.report.stats.clone(),
+        };
         self.set_state(ScanState::Done { stats });
         let removed = std::mem::take(&mut self.hidden);
         if !(added.is_empty() && updated.is_empty() && removed.is_empty()) {
@@ -1942,6 +2066,35 @@ impl<'a> Run<'a> {
             }
         }
         deferred
+    }
+
+    /// Takes out what somebody still decides on ([`crate::Scanner::with_held_back`]). Never counts as vanished either.
+    fn leave_held_back(&self, walked: &mut WalkResult) -> HashSet<PathBuf> {
+        let mut out = HashSet::new();
+        let Some(held) = self
+            .s
+            .held_back
+            .as_ref()
+            .filter(|_| self.lib.kind == engine_domain::LibraryKind::Music)
+        else {
+            return out;
+        };
+        for l in &mut walked.listings {
+            let before = l.files.len();
+            l.files.retain(|f| {
+                let at = l.path.join(&f.name);
+                let wait = f.kind == swiftly_naming::FileKind::Audio && held(&at);
+                if wait {
+                    out.insert(at);
+                }
+                !wait
+            });
+            if l.files.len() != before {
+                // The stored fingerprint must differ from that of the walk that has the file.
+                l.fingerprint = walk::fingerprint(&l.files, l.subdirs);
+            }
+        }
+        out
     }
 
     /// Known live files that are no longer on disk, and known folders that are gone. Only
@@ -2480,6 +2633,98 @@ impl<'a> Run<'a> {
         Ok(None)
     }
 
+    /// The song this file was before it got another name and other tags at once, or before a better
+    /// copy took its place: the one lost song with the same title, artist and length, of the same
+    /// album first. Never one of several.
+    fn lost_song(&mut self, leaf: &Leaf) -> Result<Option<Id>> {
+        if let Lost::Files(files) = &mut self.lost {
+            let files = std::mem::take(files);
+            let of: Vec<Id> = files.iter().filter_map(|f| f.item_id).collect();
+            let items = self.s.repos.items.by_ids(&of)?;
+            let of: Vec<Id> = files.iter().map(|f| f.id).collect();
+            let long = self.s.repos.files.durations(&of)?;
+            let mut songs = LostSongs::default();
+            for f in files {
+                let Some(i) = f.item_id.and_then(|i| items.get(&i)) else {
+                    continue;
+                };
+                if i.kind != ItemKind::Track || i.files.iter().any(|f| f.missing_since.is_none()) {
+                    continue;
+                }
+                let Some(k) = SongKey::parse(&i.logical_key) else {
+                    continue;
+                };
+                let n = songs.all.len();
+                songs.by_title.entry(one_name(k.title)).or_default().push(n);
+                if let Some(inode) = f.inode.filter(|i| *i != 0) {
+                    songs.by_inode.entry(inode).or_default().push(n);
+                }
+                songs.all.push(LostSong {
+                    id: i.id,
+                    key: i.logical_key.clone(),
+                    inode: f.inode,
+                    duration_ms: long.get(&f.id).copied(),
+                });
+            }
+            self.lost = Lost::Songs(songs);
+        }
+        let Lost::Songs(lost) = &self.lost else {
+            return Ok(None);
+        };
+        let (Some(lf), Some(me)) = (leaf.files.first(), SongKey::parse(&leaf.logical)) else {
+            return Ok(None);
+        };
+        if lost.all.is_empty() {
+            return Ok(None);
+        }
+        let now = self
+            .pre_probed
+            .get(&(lf.dir.clone(), lf.file.name.clone()))
+            .and_then(|m| m.duration_ms);
+        let (artist, title) = (one_name(me.artist), one_name(me.title));
+        // How sure it is; the best one counts when it is alone.
+        let mut best: Vec<(u8, Id)> = Vec::new();
+        let named = lost.by_title.get(&title).into_iter().flatten();
+        let there = lost.by_inode.get(&lf.file.inode).into_iter().flatten();
+        let some: BTreeSet<usize> = named.chain(there).copied().collect();
+        for l in some.into_iter().filter_map(|n| lost.all.get(n)) {
+            if self.items_taken.contains(&l.id) {
+                continue;
+            }
+            let Some(k) = SongKey::parse(&l.key) else {
+                continue;
+            };
+            // A length nobody knows speaks against nothing.
+            let apart = l
+                .duration_ms
+                .zip(now)
+                .map(|(a, b)| ((a - b).abs(), a.max(b)));
+            if apart.is_some_and(|(d, long)| d * 50 > long) {
+                continue;
+            }
+            let called = one_name(k.title) == title && one_name(k.artist) == artist;
+            let place = k.album == me.album && (k.disc, k.no) == (me.disc, me.no);
+            let written_over = l.inode.is_some_and(|i| i != 0 && i == lf.file.inode);
+            let sure = match (called, place, written_over) {
+                (true, true, _) => 4,
+                (true, _, true) => 3,
+                (_, true, true) => 2,
+                (true, ..) => 1,
+                _ => continue,
+            };
+            best.push((sure, l.id));
+        }
+        let most = best.iter().map(|b| b.0).max();
+        best.retain(|b| Some(b.0) == most);
+        Ok(match best[..] {
+            [(_, id)] if self.items_taken.insert(id) => {
+                self.moved.insert(id);
+                Some(id)
+            }
+            _ => None,
+        })
+    }
+
     fn leaf_upsert(
         &mut self,
         leaf: &Leaf,
@@ -2618,6 +2863,9 @@ impl<'a> Run<'a> {
             {
                 existing_item = Some(cands[0].id);
             }
+        }
+        if existing_item.is_none() && !fresh && leaf.kind == ItemKind::Track && leaf.cue.is_none() {
+            existing_item = self.lost_song(leaf)?;
         }
         // A photo's date taken is its premiere date (Jellyfin: `DateCreated` of the photo).
         let taken = (leaf.kind == ItemKind::Photo)
@@ -2773,6 +3021,10 @@ impl<'a> Run<'a> {
                     {
                         continue;
                     }
+                }
+                // The better copy was there for a while before the old file went.
+                if item.kind == ItemKind::Track {
+                    repos.items.song_lives_on(item.id)?;
                 }
                 dead.push(item.id);
             }

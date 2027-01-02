@@ -1,8 +1,9 @@
 // Shared bits of the Swiftly Wish settings: Seerr's permission bits (the server's `perm`), limits and error text.
-import type { RequestSource, RequestsMissing, WishRights } from '#lib/api/admin';
+import type { AutoApprove, RequestSource, RequestsMissing, WishRights } from '#lib/api/admin';
 import { errorText } from '#lib/api/error-text';
 import type { SeerrTest } from '#lib/api/import';
 import { t } from '#lib/i18n';
+import { AUTO_SWITCHES } from '#lib/requests';
 
 /** One switch on the page = a mask of bits; "on" means any bit of the mask is set. */
 export const RIGHTS = [
@@ -58,4 +59,13 @@ export function missingNote(m: RequestsMissing): MissingNote | null {
     default:
       return null; // a newer server names something this page does not know
   }
+}
+
+/** What goes without somebody saying yes, as the choices of one sheet. `fresh` = new people, there only where Seerr brought that along. */
+export const autoChoices = (fresh: boolean): [string, string][] => [...AUTO_SWITCHES.map((s): [string, string] => [s.id, t(s.label)]), ...(fresh ? [['fresh', t('Neue Leute')] as [string, string]] : [])];
+export const autoChosen = (a: AutoApprove, fresh: boolean): string[] => [...AUTO_SWITCHES.filter((s) => a[s.id]).map((s) => s.id as string), ...(fresh ? ['fresh'] : [])];
+export function autoWord(a: AutoApprove, fresh: boolean): string {
+  const on = AUTO_SWITCHES.filter((s) => a[s.id]);
+  if (on.length === AUTO_SWITCHES.length) return t('Alles von selbst');
+  return on.length ? t('{what} von selbst', { what: on.map((s) => t(s.label)).join(', ') }) : fresh ? t('Neue Leute') : t('Von Hand');
 }

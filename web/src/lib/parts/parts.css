@@ -88,6 +88,18 @@
   color: var(--color-text-on-glass);
 }
 
+/* On a plain ground there is nothing to blur, and the blur costs the same. */
+:is(.side, .rail-head, .s-infield) .s-glass,
+.s-glass.s-low {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Browsers on Linux often draw without the graphics chip (parts/soft.ts): the head keeps its dark fade, the blur under it goes. */
+:root[data-soft] :is(.veil, .s-veil) i {
+  display: none;
+}
+
 .s-glass::before,
 .s-glass::after {
   content: '';
@@ -2028,8 +2040,23 @@ a.s-code {
   overflow-wrap: anywhere;
 }
 
+/* Beside a long choice the name wraps between its words and is never cut into pieces: then the choice gives way. */
+.s-cell:has(>.s-pick>.s-cv)>.s-ct {
+  flex-shrink: 99999;
+  min-width: min-content;
+}
+
+.s-cell:has(>.s-pick>.s-cv)>.s-ct b {
+  overflow-wrap: break-word;
+}
+
+/* A choice too long for its place, such as the name of a graphics card, takes a second line. */
+.s-cell>.s-pick>.s-cv {
+  white-space: normal;
+}
+
 .s-cv {
-  flex: none;
+  flex: 0 1 auto;
   max-width: 62%;
   font-size: var(--p-17);
   line-height: var(--p-21);
@@ -2395,7 +2422,8 @@ dialog.s-sheet::backdrop {
   opacity: 0;
 }
 
-.s-side-btn .s-spin.s-dark {
+.s-side-btn .s-spin.s-dark,
+.s-col-btn .s-spin.s-dark {
   border-color: var(--white-22);
   border-top-color: var(--color-text-primary);
 }
@@ -2421,16 +2449,12 @@ a.s-glass {
   opacity: 1;
 }
 
-/* The width of the side bar, which every page and bar stands beside. From one half to the other it glides, and all of it in one movement:
-   the bars with the width, the page by a shift of its own (routes/+layout.svelte). It is laid out once, not with every picture. */
+/* The width of the side bar, which every page and bar stands beside. It is set once; from one half to the other what is seen of it glides
+   by a clip, and the bars and the page beside it by a shift (side-glide.ts, routes/+layout.svelte). */
 @property --side-w {
   syntax: '<length>';
   inherits: true;
   initial-value: 0;
-}
-
-:root[data-glide] .page.framed > :is(.side, .topbar) {
-  transition: --side-w var(--motion-page);
 }
 
 /* The light behind does not glide: drawing it anew for every picture takes Safari half a second. It stands still in the window anyhow, and
@@ -2438,11 +2462,6 @@ a.s-glass {
 :root[data-glide][data-half='music'] .page.framed > .s-ground {
   transition: --side-w var(--motion-page);
   transition-timing-function: step-end;
-}
-
-/* it comes and goes by itself as well */
-:root[data-glide] .page.framed > .s-mini {
-  transition: --side-w var(--motion-page), transform var(--time-emph) var(--ease-spring), opacity var(--time-standard) var(--ease-spring);
 }
 
 /* The page comes from beside its place: nothing to scroll to over there. */

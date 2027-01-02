@@ -119,6 +119,18 @@ pub fn set_used_since(used: engine_scan::UsedSince) {
     *USED_SINCE.lock().unwrap_or_else(|p| p.into_inner()) = Some(used);
 }
 
+static HELD_BACK: std::sync::Mutex<Option<engine_scan::HeldBack>> = std::sync::Mutex::new(None);
+
+/// Music files `held` answers true for stay out of the library for now. Heard by scanners that run already.
+pub fn set_held_back(held: engine_scan::HeldBack) {
+    *HELD_BACK.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
+}
+
+fn held_back(path: &std::path::Path) -> bool {
+    let held = HELD_BACK.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    held.is_some_and(|h| h(path))
+}
+
 static HEAVY_GATE: std::sync::Mutex<Option<HeavyFlag>> = std::sync::Mutex::new(None);
 
 /// True while a video re-encode runs.
@@ -216,6 +228,7 @@ pub fn default_scanner() -> ScannerFactory {
         )
         .with_thumbnailer(probe)
         .with_expecting(Arc::new(crate::hooks::expecting))
+        .with_held_back(Arc::new(held_back))
         .with_meta(meta)
         .with_events(events);
         let scanner = match FULL_SCAN_GATE

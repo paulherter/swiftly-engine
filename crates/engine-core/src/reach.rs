@@ -63,6 +63,7 @@ impl Core {
         if !p.enable_media_playback || (!open && !p.is_administrator) {
             self.kill_transcodes(user.id);
         }
+        self.syncplay_lost_reach(user);
         let running = hub.streams(user.id);
         if running.is_empty() {
             return;

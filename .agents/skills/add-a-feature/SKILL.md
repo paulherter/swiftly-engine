@@ -55,8 +55,7 @@ Follow one that exists, step by step, with all files: [settings-card.md](referen
 
 1. An entry in `allPages()` in `web/src/lib/settings/pages.ts`: path, title, icon, `server: true` for administrators only, and the names of its rows for the search. The test `web/src/lib/settings/pages.test.ts` knows every page; add yours.
 2. The page at the same path: `web/src/routes/settings/<path>/+page.svelte`. The frame, the title and the way back come by themselves.
-3. Content: `Wait` around `Cells` around `Cell` or `Choice`. Good patterns: `web/src/routes/settings/playback/+page.svelte` and `web/src/routes/settings/requests/limits/+page.svelte`. A page that only leads to others is one `Hub`.
-4. Not a pattern: the pages below `web/src/routes/settings/music`. They are older.
+3. Content: `Wait` around `Cells` around `Cell` or `Choice`. Good patterns: `web/src/routes/settings/playback/+page.svelte` and `web/src/routes/settings/requests/limits/+page.svelte`.
 
 ### A new page that is not a setting
 

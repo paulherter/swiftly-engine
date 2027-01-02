@@ -1,7 +1,7 @@
 // Music: the routes of /swiftly/v1/music* (crates/engine-api-swiftly/API.md, "Music"), the music requests and the admin drop import.
 // The server decides sort ids, labels, what a browser plays and what is lossless; the web only shows it.
 import { ApiError, api, call, csrf, qs, sendKeepalive } from './core';
-import type { RequestStateName } from './types';
+import type { NotOut, RequestStateName } from './types';
 
 export interface MusicCover { itemId: string; tag: string; blurhash?: string; color?: string }
 export interface MusicSummary { available: boolean; libraries: { id: string; name: string }[]; artistCount: number; albumCount: number; trackCount: number }
@@ -17,7 +17,7 @@ export interface PictureCredit { author?: string; license: string; sourceUrl: st
 export interface ArtistPage { artist: ArtistCard; overview?: string; overviewSource?: OverviewSource; pictureCredit?: PictureCredit; genres: string[]; albums: AlbumCard[]; totalDurationMs: number; topTracks?: TrackRow[]; trackCount?: number }
 export interface PlaylistCard { id: string; name: string; trackCount: number; durationMs: number; cover?: MusicCover; updatedAt: number }
 /** `tracks[i]` stands at the place `entryIds[i]` names. */
-export interface MusicPlaylist { playlist: PlaylistCard; tracks: TrackRow[]; entryIds: string[]; /** there are more behind this entry */ nextAfter?: string }
+export interface MusicPlaylist { playlist: PlaylistCard; tracks: TrackRow[]; entryIds: string[]; /** there are more behind this entry */ nextAfter?: string; /** some came from a file: others of it may be missing */ imported?: boolean }
 /** Every rail of Start in one answer. */
 export interface MusicHome { summary: MusicSummary; recentlyHeard: AlbumCard[]; recentlyPlayed: AlbumCard[]; added: AlbumCard[]; frequent: AlbumCard[]; random: AlbumCard[]; playlists: PlaylistCard[]; favourites: { total: number; tracks: TrackRow[] }; genres: string[]; mixes: MixCard[] }
 export interface AlbumPage { album: AlbumCard; overview?: string; genres: string[]; tracks: TrackRow[]; discs: { number: number; trackCount: number; durationMs: number }[]; discCount: number; trackCount: number; totalDurationMs: number; lossless: boolean }
@@ -36,8 +36,10 @@ export interface TopArtist { mbid: string; name: string; listenCount: number; in
 export interface TopArtists { title: string; available: boolean; items: TopArtist[] }
 
 export type MusicRequestKind = 'artist' | 'album' | 'track';
-export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; /** of an album, once it is known: `Album`, `EP`, `Single` */ primaryType?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; /** how far the download of an album is, under the name films use (`withProgress`) */ progress?: number; approvedBy?: string; error?: string; /** why nothing comes; unknown codes are ignored */ errorCode?: string; createdAt: number; updatedAt: number }
-export interface MusicRights { perm: number; request: boolean; autoApprove: boolean; manage: boolean; view: boolean; quotaAlbums?: number | null; quotaDays?: number; quotaInherit?: boolean }
+/** Where a requested song comes from. `otherSongs`: 0 is the song alone, more is how many others come with it and stay. */
+export interface SongFrom { releaseGroup: string; releaseTitle: string; /** `Single`, `EP`, `Album` */ primaryType?: string | null; otherSongs: number; coverUrl: string }
+export interface MusicRequest { area: 'music'; id: string; kind: MusicRequestKind; mbid: string; title: string; artist?: string; /** of an album, once it is known: `Album`, `EP`, `Single` */ primaryType?: string; state: RequestStateName; userId: string; /** only for who manages the requests */ userName?: string; /** only while an album comes through Usenet, and for an artist: how many of its albums are in the library */ percent?: number; /** how far the download of an album is, under the name films use (`withProgress`) */ progress?: number; approvedBy?: string; error?: string; /** nothing of it is out yet */ notOut?: NotOut | null; /** when it was last searched for (Unix ms), while nothing of it loads */ searchedAt?: number; /** why nothing comes; unknown codes are ignored */ errorCode?: string; /** of a song, until `songFrom` is known */ coverUrl?: string; /** only of a song (`kind: 'track'`), once it is known */ songFrom?: SongFrom; createdAt: number; updatedAt: number }
+export interface MusicRights { perm: number; request: boolean; autoApprove: boolean; manage: boolean; view: boolean; quotaAlbums?: number | null; quotaDays?: number; quotaInherit?: boolean; /** what is left of the limit; without one there is nothing */ left?: { albums: number } }
 export interface MbArtist { mbid: string; name: string; disambiguation?: string; country?: string }
 export interface MbAlbum { mbid: string; title: string; artist?: string; artistMbid?: string; primaryType?: string; /** `Live`, `Compilation`, `Soundtrack`, ...; missing for a plain studio release */ secondaryTypes?: string[]; year?: number; /** the whole day, where it is known; may lie ahead */ releaseDate?: string; coverUrl: string }
 
@@ -46,19 +48,20 @@ export interface RequestRef { id?: string; state: RequestStateName }
 /** Hits of the outside catalogue with what this server knows about them. */
 export interface OutAlbum extends MbAlbum { inLibrary: boolean; requested?: RequestRef | null; libraryAlbumId?: string }
 export interface OutArtist extends MbArtist { inLibrary: boolean; requested?: RequestRef | null; libraryArtistId?: string }
-export interface OutAlbumPage { album: OutAlbum; tracks: { disc: number; number: number; title: string; durationMs?: number | null }[]; inLibrary: boolean; request?: RequestRef | null }
+export interface OutAlbumPage { album: OutAlbum; tracks: { /** recording; without one the song cannot be asked for alone */ mbid?: string | null; disc: number; number: number; title: string; durationMs?: number | null; inLibrary?: boolean; requested?: RequestRef | null }[]; inLibrary: boolean; /** one of its songs can be asked for alone */ singleSongs?: boolean; request?: RequestRef | null }
 /** `partial`: only some of the albums. `retryAfterSecs`: ask again then, the rest is on its way. */
 export interface OutArtistPage { artist: OutArtist; albums: OutAlbum[]; partial?: boolean; retryAfterSecs?: number }
-export interface OutSearch { artists: OutArtist[]; albums: OutAlbum[] }
+/** `partial`: some kinds still come. */
+export interface OutSearch { artists: OutArtist[]; albums: OutAlbum[]; partial?: boolean; retryAfterSecs?: number }
 
 /** Somebody on a song that is not here: `libraryArtistId` leads to their page here, `mbid` to the one outside. */
 export interface OutPerson { mbid?: string; name: string; libraryArtistId?: string }
 /** What the button of a song asks for: the song itself, or the release it is on. */
 export interface SongAsk { kind: MusicRequestKind; mbid: string; title: string; artist?: string; type?: string; year?: number }
 /** A song of the charts, of an artist or of the search. `track`: it is here and plays. Without `ask` nobody looked yet what brings it (`outSong`). */
-export interface OutSong { mbid: string; title: string; artists: OutPerson[]; durationMs?: number; coverUrl?: string; track?: TrackRow; ask?: SongAsk; requested?: RequestRef | null; /** another release with it was asked for already */ coming?: { title: string; state: RequestStateName }; libraryAlbumId?: string }
+export interface OutSong { mbid: string; title: string; artists: OutPerson[]; durationMs?: number; coverUrl?: string; /** when the first one is missing */ coverFallbackUrl?: string; track?: TrackRow; ask?: SongAsk; requested?: RequestRef | null; /** another release with it was asked for already */ coming?: { title: string; state: RequestStateName }; libraryAlbumId?: string }
 /** A row from outside. `available` false: switched off. `away`: nobody answers. `retryAfterSecs`: on its way, ask again. */
-export interface OutRow<T> { available: boolean; away?: boolean; retryAfterSecs?: number; items: T[] }
+export interface OutRow<T> { available: boolean; /** what is known so far */ partial?: boolean; away?: boolean; retryAfterSecs?: number; items: T[] }
 /** `because`: whom of the person's artists this one is close to. */
 export interface NearArtist { mbid: string; name: string; disambiguation?: string; inLibrary: boolean; libraryArtistId?: string; cover?: MusicCover; pictureUrl?: string; because?: { id: string; name: string } }
 export type ChartRange = 'week' | 'month' | 'year' | 'all_time';
@@ -114,22 +117,24 @@ export const musicApi = {
 
   musicRights: () => call<MusicRights>('GET', '/music/requests/rights'),
   musicRequests: (mine = true) => call<{ requests: MusicRequest[] }>('GET', `/music/requests${qs({ mine, limit: 100 })}`).then((r) => r.requests.map(withProgress)),
-  musicRequest: (kind: MusicRequestKind, mbid: string, title: string, artist?: string) => call<MusicRequest>('POST', '/music/requests', { kind, mbid, title, ...(artist ? { artist } : {}) }).then(withProgress),
+  musicRequest: (kind: MusicRequestKind, mbid: string, title: string, artist?: string, coverUrl?: string) => call<MusicRequest>('POST', '/music/requests', { kind, mbid, title, ...(artist ? { artist } : {}), ...(coverUrl ? { coverUrl } : {}) }).then(withProgress),
   musicWithdraw: (id: string) => call<void>('DELETE', `/music/requests/${id}`),
   musicApprove: (id: string) => call<MusicRequest>('POST', `/music/requests/${id}/approve`, {}).then(withProgress),
   musicDecline: (id: string, reason?: string) => call<MusicRequest>('POST', `/music/requests/${id}/decline`, reason ? { reason } : {}).then(withProgress),
   /** Who manages lets it be searched for once more: it failed, or nobody had it. */
   musicRetry: (id: string) => call<MusicRequest>('POST', `/music/requests/${id}/retry`, {}).then(withProgress),
-  outMusicSearch: (q: string, signal?: AbortSignal) => call<OutSearch>('GET', `/music-requests/search${qs({ q })}`, undefined, {}, signal),
+  outMusicSearch: (q: string, signal?: AbortSignal, parts = false) => call<OutSearch>('GET', `/music-requests/search${qs({ q, ...(parts ? { parts } : {}) })}`, undefined, {}, signal),
 
   outAlbum: (mbid: string) => call<OutAlbumPage>('GET', `/music-requests/albums/${mbid}`),
   outArtist: (mbid: string) => call<OutArtistPage>('GET', `/music-requests/artists/${mbid}`),
 
   outCharts: (range: ChartRange = 'week', limit = 50) => call<OutRow<OutSong>>('GET', `/music-requests/charts${qs({ range, limit })}`),
   outSuggestions: () => call<OutRow<NearArtist>>('GET', '/music-requests/suggestions'),
-  outSongs: (q: string, signal?: AbortSignal) => call<OutRow<OutSong>>('GET', `/music-requests/songs${qs({ q })}`, undefined, {}, signal),
+  /** `parts`: answers with the first ones and says that more follow. */
+  outSongs: (q: string, signal?: AbortSignal, parts = false) => call<OutRow<OutSong>>('GET', `/music-requests/songs${qs({ q, parts: parts || undefined })}`, undefined, {}, signal),
   outSong: (mbid: string) => call<OutSong>('GET', `/music-requests/songs/${mbid}`),
-  outPopular: (mbid: string) => call<OutRow<OutSong>>('GET', `/music-requests/artists/${mbid}/songs`),
+  /** `parts`: answers at once with what is known; without it once the songs are there. */
+  outPopular: (mbid: string, parts = true) => call<OutRow<OutSong>>('GET', `/music-requests/artists/${mbid}/songs${parts ? '?parts=true' : ''}`),
   outSimilar: (mbid: string) => call<OutRow<NearArtist>>('GET', `/music-requests/artists/${mbid}/similar`),
   /** Who an artist of the library or a guest is outside. */
   outPerson: (id: string) => call<{ mbid: string | null }>('GET', `/music-requests/people/${id}`),

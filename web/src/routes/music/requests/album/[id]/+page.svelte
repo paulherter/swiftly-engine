@@ -4,7 +4,7 @@
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { engineUrl, v1 } from '#lib/api/client';
-  import type { MusicRequest, OutAlbumPage } from '#lib/api/music';
+  import type { MusicRequest, OutAlbumPage, OutSong } from '#lib/api/music';
   import { t } from '#lib/i18n';
   import { songCount } from '#lib/music-library-rules';
   import { clock, releaseType } from '#lib/music-rules';
@@ -19,6 +19,7 @@
   import Ask from '#lib/ui/music/Ask.svelte';
   import Detail from '#lib/ui/music/Detail.svelte';
   import Page from '#lib/ui/music/Page.svelte';
+  import Songs from '#lib/ui/music/Songs.svelte';
 
   // An album that is not on this server: what is on it, how its request stands, the button that asks for it. The head comes from the
   // tile and the button works without the outside catalogue; only the songs wait for it.
@@ -86,6 +87,12 @@
     if (view.kind === 'ready') view = { kind: 'ready', data: { ...view.data, request: r } };
   }
   const tracks = $derived(view.kind === 'ready' ? view.data.tracks : []);
+  /** The songs as rows that can be asked for one by one, where the server can bring one alone. */
+  const songs = $derived.by((): OutSong[] => {
+    if (view.kind !== 'ready' || !view.data.singleSongs || !tracks.every((tr) => tr.mbid)) return [];
+    const people = artist ? [{ mbid: artistId ?? undefined, name: artist }] : [];
+    return tracks.map((tr) => ({ mbid: tr.mbid!, title: tr.title, artists: people, durationMs: tr.durationMs ?? undefined, coverUrl: cover, requested: tr.requested, ...(tr.inLibrary ? { libraryAlbumId: id } : { ask: { kind: 'track' as const, mbid: tr.mbid!, title: tr.title, artist } }) }));
+  });
 </script>
 
 <svelte:head><title>{name || t('Album')} · Swiftly</title></svelte:head>
@@ -95,11 +102,13 @@
   <Detail title={name} url={cover ? engineUrl(cover) : undefined} facts={[releaseType(album?.primaryType ?? base?.type), album?.year, tracks.length ? songCount(tracks.length) : '', t('Nicht auf deinem Server')].filter(Boolean).join(' · ')}>
     {#snippet line()}{#if artistId}<a href={outArtist({ mbid: artistId, name: artist ?? '' })}>{artist}</a>{:else}{artist ?? ''}{/if}{/snippet}
     {#snippet act()}<Ask kind="album" mbid={id} title={name} {artist} request={view.kind === 'ready' ? standing(view.data.request, row) : openRequest(list, id)} {row} changed={took} {look} />{/snippet}
-    {#if tracks.length}
+    {#if songs.length}
+      <Songs mixed={songs} kind="album" by={artist} />
+    {:else if tracks.length}
       <ol class="songs">{#each tracks as tr, i (`${tr.disc} ${tr.number} ${i}`)}<li><span>{tr.number}</span><b>{tr.title}</b><small>{clock(tr.durationMs)}</small></li>{/each}</ol>
     {:else if view.kind === 'loading'}
       <StateView state={view} retry={load}>{#snippet skeleton()}{#each Array(6) as _, i (i)}<div class="s-song-row"><span class="s-sk s-c s-bar"></span></div>{/each}{/snippet}</StateView>
-    {:else if view.kind !== 'ready'}
+    {:else}
       <p class="wquiet">{t('Die Titel lassen sich gerade nicht laden. Anfragen geht trotzdem.')}</p>
     {/if}
   </Detail>

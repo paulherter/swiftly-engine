@@ -44,6 +44,23 @@ pub fn client_auth(parts: &Parts, q: &Q) -> ClientAuth {
     auth
 }
 
+/// Every token a request may carry, for who only asks whether somebody is signed in: what it may open is
+/// decided where it is opened ([`client_auth`] and the v1 API).
+pub fn any_token(parts: &Parts) -> Option<String> {
+    let bearer = header(parts, "authorization")
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, t)| t.trim().to_owned());
+    bearer
+        .or_else(|| {
+            let t = client_auth(parts, &Q::of(&parts.uri)).token?;
+            Some(t.expose().to_owned())
+        })
+        .or_else(|| cookie_value(parts, SESSION_COOKIE))
+        .or_else(|| cookie_value(parts, "connect.sid")) // the Seerr API
+        .filter(|t| !t.is_empty())
+}
+
 /// Name of the web UI's session cookie (HttpOnly, SameSite=Strict, Secure over HTTPS).
 pub const SESSION_COOKIE: &str = "swiftly_session";
 
@@ -200,7 +217,10 @@ impl Peer {
         let ip = socket_ip(parts);
         let forwarded = joined(parts, "forwarded");
         let xff = joined(parts, "x-forwarded-for");
-        let mut client = core.client_addr(ip, forwarded.as_deref(), xff.as_deref());
+        let mut client = client_addr(parts, core);
+        if over_tls(parts) {
+            return Peer::from_client(client);
+        }
         let private = engine_auth::is_private(ip);
         if forwarded.is_none() && xff.is_none() {
             // No forward header at all: the private peer may be a proxy that keeps quiet about whom it
@@ -351,7 +371,7 @@ const HOME_ENDINGS: [&str; 10] = [
 
 /// Whether a `Host` value is one of the home network: a private address, a bare name (`nas`, a
 /// container) or a name with one of the endings above. `tv.example.org` is not.
-fn home_host(host: &str) -> bool {
+pub fn home_host(host: &str) -> bool {
     let name = host_name(host);
     if let Ok(ip) = name.parse::<IpAddr>() {
         // `0.0.0.0` typed in on the server's own machine leads to it.
@@ -363,7 +383,7 @@ fn home_host(host: &str) -> bool {
 
 /// `100.64.0.0/10`: the server's own address in a Tailscale network. The peer decides about it, not
 /// the name it was called by.
-fn is_tailscale(ip: IpAddr) -> bool {
+pub fn is_tailscale(ip: IpAddr) -> bool {
     matches!(ip.to_canonical(), IpAddr::V4(v) if v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64)
 }
 
@@ -375,6 +395,28 @@ pub fn socket_ip(parts: &Parts) -> IpAddr {
         .map(|c| c.0.ip())
         .or_else(|| test_peer(parts))
         .unwrap_or(IpAddr::from([0, 0, 0, 0]))
+}
+
+/// The own HTTPS port took the request.
+fn over_tls(parts: &Parts) -> bool {
+    parts.extensions.get::<engine_auth::OverTls>().is_some()
+}
+
+/// The address a request really comes from: the socket peer, or whom a trusted proxy names.
+///
+/// The own HTTPS port is there for outside and has no proxy in front. A router or Docker may show every
+/// visitor there with an address of its own, also a trusted one, and then the headers are the visitor's own
+/// words: they count for nothing, and nobody is at home.
+pub fn client_addr(parts: &Parts, core: &engine_core::Core) -> engine_auth::ClientAddr {
+    let ip = socket_ip(parts);
+    if over_tls(parts) {
+        let mut c = core.client_addr(ip, None, None);
+        c.local = false;
+        return c;
+    }
+    let forwarded = joined(parts, "forwarded");
+    let xff = joined(parts, "x-forwarded-for");
+    core.client_addr(ip, forwarded.as_deref(), xff.as_deref())
 }
 
 /// All values of a header, joined with a comma (a proxy may send several lines). One that is no text

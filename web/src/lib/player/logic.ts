@@ -44,6 +44,15 @@ export function planNeedsPlayer(p: Pick<PlanResponse, 'method' | 'streams' | 'ur
   return !needsHlsFor(p.method, p.streams, audioIndex) && p.method !== 'direct_play' && !isHls(p.url);
 }
 
+/**
+ * A film that did not play the way the plan said: the ways to leave out from now on, or null when nothing cheaper is left to give up
+ * (or the film had begun to play: then it is the line or the file, not the way). `tried` = what was left out so far.
+ */
+export function nextWay(p: Pick<PlanResponse, 'method' | 'url' | 'optimized'>, tried: string[], started: boolean, live: boolean): string[] | null {
+  if (live || started || p.optimized || !['direct_play', 'direct_stream', 'remux_audio'].includes(p.method) || tried.includes(p.method)) return null;
+  return [...tried, p.method];
+}
+
 /** Every cause that stops this browser, without the switch: `transcoding_off` and `transcoding_not_allowed` say why the server does not help. */
 export function unsupportedCauses(reasons: string[]): UnsupportedReason[] {
   const map: Record<string, UnsupportedReason> = { video_codec_unsupported: 'video', hdr_unsupported: 'hdr', dolby_vision_unconvertible: 'hdr', resolution_too_high: 'resolution', audio_codec_unsupported: 'audio', container_unsupported: 'container' };

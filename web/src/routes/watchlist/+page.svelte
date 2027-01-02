@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
+  import Btn from '#lib/parts/Btn.svelte';
   import State from '#lib/parts/State.svelte';
   import { toast } from '#lib/parts/toast';
   import { openMenu } from '#lib/parts/menu';
@@ -38,7 +40,7 @@
 <Shelf base={{ favorite: true, kind: 'movie,series', recursive: true }} hue={320} bare={!outside.length}>
   {#snippet title()}<h1 class="libtitle">{t('Merkliste')}</h1>{/snippet}
   {#snippet empty()}
-    {#if !outside.length}<div class="none"><State n="bookmarkO" title={t('Deine Merkliste ist leer')} /></div>{/if}
+    {#if !outside.length}<div class="none"><State n="bookmarkO" title={t('Deine Merkliste ist leer')}>{#snippet ways()}<Btn compact href={resolve('/library/[kind]', { kind: 'movies' })}>{t('Filme ansehen')}</Btn>{/snippet}</State></div>{/if}
   {/snippet}
   {#if outside.length}
     <div class="s-res s-more"><h2>{t('Nicht auf deinem Server')}</h2><small>{count(outside.length)}</small></div>

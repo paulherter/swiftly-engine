@@ -42,6 +42,18 @@ export const languageChoice = (code: string | null): string => {
   return ALIASES[c] ?? c;
 };
 
+/** Which choice of a track counts for the next title too: two switches of the account as one row. */
+export type Keep = 'both' | 'audio' | 'subtitles' | 'off';
+export const KEEPS: { id: Keep; label: string }[] = [
+  { id: 'both', label: 'Ton und Untertitel' },
+  { id: 'audio', label: 'Nur Ton' },
+  { id: 'subtitles', label: 'Nur Untertitel' },
+  { id: 'off', label: 'Aus' }
+];
+type Kept = { rememberAudioSelections: boolean; rememberSubtitleSelections: boolean };
+export const keeps = (v: Kept): Keep => (v.rememberAudioSelections ? (v.rememberSubtitleSelections ? 'both' : 'audio') : v.rememberSubtitleSelections ? 'subtitles' : 'off');
+export const keepPatch = (k: Keep): Kept => ({ rememberAudioSelections: k === 'both' || k === 'audio', rememberSubtitleSelections: k === 'both' || k === 'subtitles' });
+
 export const MIN_PASSWORD = 8;
 
 export type PasswordProblem = 'current' | 'short' | 'same' | 'repeat' | null;

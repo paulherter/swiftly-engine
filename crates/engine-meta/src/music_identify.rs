@@ -8,14 +8,15 @@
 //! archive through the cover proxy and is stored as a chosen picture (source `user`), which a
 //! refresh keeps.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engine_domain::music_requests::{CoverImage, CoverSource, MusicAlbumHit, MusicArtistHit};
 use engine_domain::{
-    EngineError, Id, ImageOwner, ImageRow, ItemKind, MetaPatch, Provider, ProviderRef, Result,
+    EngineError, Id, ImageOwner, ImageRow, ItemKind, ItemQuery, MetaPatch, Provider, ProviderRef,
+    Result,
 };
 use swiftly_net::HttpTransport;
 
@@ -56,6 +57,24 @@ pub struct MusicIdentity<T> {
     cache: Mutex<HashMap<String, (Instant, Arc<Answer>)>>,
     /// Covers that are gone from the cache, for [`Self::restore_covers`].
     lost: crate::LostPictures,
+    /// Albums without a cover, for [`Self::fill_covers`].
+    bare: Mutex<Bare>,
+}
+
+/// So often the library is looked through for albums without a cover.
+const LOOK_EVERY_MS: i64 = 10 * 60 * 1000;
+/// An album the archive has no cover of is asked for again after this.
+const ASK_AGAIN_MS: i64 = 7 * 24 * 3600 * 1000;
+/// Came from the archive by itself: a picture next to the music or one chosen by hand replaces it.
+const ARCHIVE: &str = "archive";
+
+#[derive(Default)]
+struct Bare {
+    queue: VecDeque<(Id, String)>,
+    looked_at: Option<i64>,
+    /// No cover at the last look. Only the second one counts: a scan may still be reading the files.
+    before: HashSet<Id>,
+    asked: HashMap<Id, i64>,
 }
 
 /// Runs a MusicBrainz call; when it is throttled with a short wait, waits and asks once more.
@@ -86,6 +105,7 @@ impl<T: HttpTransport> MusicIdentity<T> {
             client,
             covers,
             cache: Mutex::new(HashMap::new()),
+            bare: Mutex::default(),
         }
     }
 
@@ -172,7 +192,7 @@ impl<T: HttpTransport> MusicIdentity<T> {
         Ok(row)
     }
 
-    fn pin(&self, item: Id, provider: Provider, id: &str) -> Result<()> {
+    pub(crate) fn pin(&self, item: Id, provider: Provider, id: &str) -> Result<()> {
         self.env.refs.set(ProviderRef {
             item_id: item,
             provider,
@@ -228,7 +248,7 @@ impl<T: HttpTransport> MusicIdentity<T> {
         if let Some(c) = &self.covers {
             match c.cover(true, album.mbid.clone(), 500).await {
                 Ok(Some(img)) => {
-                    if let Err(e) = self.put_cover(item, &album.mbid, &img) {
+                    if let Err(e) = self.put_cover(item, &album.mbid, &img, "user") {
                         tracing::warn!(error = %e, "identified album: cover not stored");
                     }
                 }
@@ -277,7 +297,7 @@ impl<T: HttpTransport> MusicIdentity<T> {
                 .map(str::to_owned);
             let Some(group) = group else { continue };
             match covers.cover(true, group.clone(), 500).await {
-                Ok(Some(img)) => match self.put_cover(row.owner_id, &group, &img) {
+                Ok(Some(img)) => match self.put_cover(row.owner_id, &group, &img, &row.source) {
                     Ok(()) => back += 1,
                     Err(e) => tracing::warn!(error = %e, "lost album cover not stored"),
                 },
@@ -291,8 +311,116 @@ impl<T: HttpTransport> MusicIdentity<T> {
         Ok(back)
     }
 
+    /// Fetches the covers of up to `limit` library albums that have none, by their release group.
+    /// A picture that is there stays, whoever brought it. Returns how many were found.
+    pub async fn fill_covers(&self, limit: u32) -> Result<u32> {
+        let Some(covers) = &self.covers else {
+            return Ok(0);
+        };
+        self.look_for_bare()?;
+        let mut found = 0;
+        for _ in 0..limit {
+            let Some((item, group)) = self.bare().queue.pop_front() else {
+                break;
+            };
+            match covers.cover(true, group.clone(), 500).await {
+                // Somebody may have been faster.
+                Ok(Some(img)) if self.without_cover(&[item])?.contains(&item) => {
+                    match self.put_cover(item, &group, &img, ARCHIVE) {
+                        Ok(()) => found += 1,
+                        Err(e) => tracing::warn!(error = %e, "album cover not stored"),
+                    }
+                }
+                Ok(_) => {}
+                // The archive is away: the next look finds the album again.
+                Err(_) => {
+                    self.bare().queue.clear();
+                    break;
+                }
+            }
+            let now = self.now();
+            self.bare().asked.insert(item, now);
+        }
+        Ok(found)
+    }
+
+    fn bare(&self) -> std::sync::MutexGuard<'_, Bare> {
+        self.bare.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn look_for_bare(&self) -> Result<()> {
+        let now = self.now();
+        {
+            let mut b = self.bare();
+            let lately = |at: i64| (0..LOOK_EVERY_MS).contains(&(now - at));
+            if !b.queue.is_empty() || b.looked_at.is_some_and(lately) {
+                return Ok(());
+            }
+            b.looked_at = Some(now);
+            b.asked
+                .retain(|_, at| (0..ASK_AGAIN_MS).contains(&(now - *at)));
+        }
+        let (mut bare, mut queue, mut start) = (HashSet::new(), VecDeque::new(), 0);
+        loop {
+            let page = self.env.items.query(&ItemQuery {
+                kinds: vec![ItemKind::Album],
+                hide_missing: true,
+                start,
+                limit: 200,
+                ..ItemQuery::default()
+            })?;
+            let n = page.items.len() as u32;
+            let with_group: Vec<(Id, String)> = page
+                .items
+                .iter()
+                .filter_map(|row| {
+                    let mut ids = row.provider_ids.iter();
+                    let (_, group) = ids.find(|(p, _)| *p == Provider::MusicBrainzReleaseGroup)?;
+                    Some((row.id, group.to_ascii_lowercase()))
+                })
+                .filter(|(_, group)| crate::musicbrainz::is_uuid(group))
+                .collect();
+            let ids: Vec<Id> = with_group.iter().map(|a| a.0).collect();
+            let none = self.without_cover(&ids)?;
+            let b = self.bare();
+            for (id, group) in with_group {
+                if none.contains(&id) {
+                    bare.insert(id);
+                    if b.before.contains(&id) && !b.asked.contains_key(&id) {
+                        queue.push_back((id, group));
+                    }
+                }
+            }
+            drop(b);
+            if n < 200 {
+                break;
+            }
+            start += n;
+        }
+        let mut b = self.bare();
+        (b.before, b.queue) = (bare, queue);
+        Ok(())
+    }
+
+    /// Those of the albums that show no cover, neither one of their own nor one of their songs.
+    fn without_cover(&self, albums: &[Id]) -> Result<HashSet<Id>> {
+        let cover = |i: &ImageRow| i.idx == 0 && matches!(i.kind.as_str(), "primary" | "poster");
+        let own = self.env.images.list_many(ImageOwner::Item, albums)?;
+        let none: Vec<Id> = albums
+            .iter()
+            .filter(|a| !own.get(a).is_some_and(|all| all.iter().any(cover)))
+            .copied()
+            .collect();
+        let roots: Vec<(Id, ItemKind)> = none.iter().map(|a| (*a, ItemKind::Album)).collect();
+        let songs = self.env.images.borrowed_covers(&roots)?.unwrap_or_default();
+        Ok(none
+            .into_iter()
+            .filter(|a| songs.get(a).is_none_or(Vec::is_empty))
+            .collect())
+    }
+
     /// The cover as the album's own picture (source `user`: refreshes keep it).
-    fn put_cover(&self, item: Id, group: &str, img: &CoverImage) -> Result<()> {
+    fn put_cover(&self, item: Id, group: &str, img: &CoverImage, source: &str) -> Result<()> {
         let ext = match img.content_type {
             "image/png" => "png",
             "image/gif" => "gif",
@@ -332,7 +460,7 @@ impl<T: HttpTransport> MusicIdentity<T> {
             owner_id: item,
             kind: "primary".to_owned(),
             idx: 0,
-            source: "user".to_owned(),
+            source: source.to_owned(),
             path: path.to_string_lossy().into_owned(),
             width: Some(d.width),
             height: Some(d.height),

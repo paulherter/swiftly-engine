@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Item } from './api/types';
-import { canDirectPlay, clock, continueRow, episodeCode, resumeLabel, tileHref, type DirectSupport } from './home-rules';
+import { canDirectPlay, clock, continueRow, episodeCode, resumeLabel, tileHref, tilePicture, type DirectSupport } from './home-rules';
 
 const base = { libraryId: 'l', title: 'x', sortTitle: 'x', addedAt: 0, modifiedAt: 0, rev: 1 };
 const file = { id: 'f', name: 'f', size: 1, container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' };
@@ -53,4 +53,16 @@ describe('Direct Play', () => {
   it('no chip when audio does not play', () => expect(canDirectPlay(file, { ...all, audio: () => false })).toBe(false));
   it('no chip when the engine sent no codecs', () => expect(canDirectPlay({ container: 'mp4' }, all)).toBe(false));
   it('no chip without a file', () => expect(canDirectPlay(undefined, all)).toBe(false));
+});
+
+describe('tilePicture', () => {
+  const poster: Item['images'] = { primary: { tag: 'p' } };
+  const wide: Item['images'] = { backdrop: { tag: 'w' } };
+  it('takes the picture of its shape, else the other one whole, else the sign of an own one', () => {
+    expect(tilePicture({ ...poster, ...wide }, 'land')).toEqual({ kind: 'backdrop', whole: false });
+    expect(tilePicture(poster, 'land')).toEqual({ kind: 'primary', whole: true });
+    expect(tilePicture(poster, 'poster')).toEqual({ kind: 'primary', whole: false });
+    expect(tilePicture(wide, 'poster')).toEqual({ kind: 'backdrop', whole: true });
+    expect(tilePicture(undefined, 'land')).toEqual({ kind: 'backdrop', whole: false });
+  });
 });

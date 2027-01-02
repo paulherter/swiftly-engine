@@ -36,7 +36,8 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | a group of rows in the settings; a card | [Settings group](#settings-group) | `Cells.svelte` |
 | a row with a value; a row with a switch; a row that leads to another page | [Settings row](#settings-row) | `Cell.svelte` |
 | one value out of a list in the settings | [Settings row with a choice](#settings-row-with-a-choice) | `Choice.svelte` |
-| a settings page that only leads to others | [List of settings pages](#list-of-settings-pages) | `Hub.svelte` |
+| values of a settings page only an unusual setup needs | [Set in more detail](#set-in-more-detail) | `AllAuto.svelte` |
+| rows a person puts in order; shelves of the start page or rules by rank | [Rows to put in order](#rows-to-put-in-order) | `DragRows.svelte` |
 | a switch in a row that has buttons of its own | [Switch](#switch) | `Toggle.svelte` |
 | two to four words side by side on a settings row | [Segments](#segments) | `Segs.svelte` |
 | a row in a sheet; a list to tick in a sheet | [Sheet row](#sheet-row) | `Row.svelte` |
@@ -46,6 +47,8 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 | choose seasons for a request | [Seasons to tick](#seasons-to-tick) | `SeasonRows.svelte` |
 | a list of songs | [Songs](#songs) | `Songs.svelte` |
 | change the order of songs | [Rows to reorder](#rows-to-reorder) | `Movable.svelte` |
+| how many songs of an imported playlist are missing | [Missing songs of a playlist](#missing-songs-of-a-playlist) | `MissingBar.svelte` |
+| playlists that were asked for as a whole | [Requested playlists](#requested-playlists) | `PlaylistWish.svelte` |
 | who sings a song or an album | [Names of artists](#names-of-artists) | `Names.svelte` |
 | the songs the world hears | [Charts](#charts) | `Charts.svelte` |
 
@@ -94,10 +97,12 @@ In the examples, long arguments and wording are shortened to `…`. The wording 
 
 | You need | Use | Web |
 | --- | --- | --- |
+| make a playlist from a file | [Import a playlist](#import-a-playlist) | `ImportSheet.svelte` |
 | a window over the page; a form; details | [Sheet](#sheet) | `Sheet.svelte` |
 | are you sure?; delete something | [Question](#question) | `ask.ts` |
 | ask for one to four values | [Form in a sheet](#form-in-a-sheet) | `Form.svelte` |
 | several values out of a list in the settings | [List to tick in a sheet](#list-to-tick-in-a-sheet) | `PickSheet.svelte` |
+| choose keywords of TMDB by their words | [Keywords](#keywords) | `KeywordSheet.svelte` |
 | show a key that is told only once | [One-time key](#one-time-key) | `SecretSheet.svelte` |
 | share or copy a link | [Share a link](#share-a-link) | `share.ts` |
 
@@ -224,15 +229,23 @@ A settings row whose value stands at the end; a press opens the list with a tick
 
 - **Web:** `Choice` in [Choice.svelte](web/src/lib/settings/Choice.svelte)
   - Takes: `Choice(n, title, sub, list, value, level = false, disabled = false, change)`
-  - Used: `<Choice n={r.n} title={r.title} list={SAYS()} value={sayOf(p)} change={(s) => void set(p, s, r.also)} />` in [+page.svelte](web/src/routes/settings/notices/+page.svelte), `+page`
+  - Used: `<Choice n="folder" title={t('Speichern')} list={places} value={s.location} change={(l) => void put(l)} />` in [+page.svelte](web/src/routes/settings/connections/subtitles/+page.svelte), `+page`
 
-### List of settings pages
+### Set in more detail
 
-The pages under one settings page, as rows. It reads them from `web/src/lib/settings/pages.ts`.
+`DetailRow` is the one quiet row at the end of a settings page that leads to the values the server takes by itself, and says how many somebody set. Each of them stands on automatic with the value the server took; `AllAuto` at the end of that page puts them all back.
 
-- **Web:** `Hub` in [Hub.svelte](web/src/lib/settings/Hub.svelte)
-  - Takes: `Hub(path)`
-  - Used: no direct call in the app; another component draws it, or it waits for its first use
+- **Web:** `AllAuto` in [AllAuto.svelte](web/src/lib/settings/AllAuto.svelte); also `DetailRow` ([DetailRow.svelte](web/src/lib/settings/DetailRow.svelte))
+  - Takes: `AllAuto(own, back)`
+  - Used: `<AllAuto own={[ownStuck(days)]} back={() => void save(STUCK)} />` in [+page.svelte](web/src/routes/settings/requests/details/+page.svelte), `+page`
+
+### Rows to put in order
+
+Rows with a grip, by mouse, finger and the arrow keys.
+
+- **Web:** `DragRows` in [DragRows.svelte](web/src/lib/settings/DragRows.svelte)
+  - Takes: `DragRows(rows, name, label, sw = false, row, commit)`
+  - Used: `<DragRows rows={d.rules} name={(r) => r.name} label={t('Sonderregeln')} {commit}>` in [+page.svelte](web/src/routes/settings/requests/rules/+page.svelte), `+page`
 
 ### Switch
 
@@ -240,7 +253,7 @@ The bare switch of a row that is no button itself. A plain row with a switch is 
 
 - **Web:** `Toggle` in [Toggle.svelte](web/src/lib/ui/Toggle.svelte)
   - Takes: `Toggle(on, label, change, disabled = false)`
-  - Used: `<Toggle on={enabled} label={t('Usenet an')} change={(x) => (enabled = x)} />` in [MusicUsenet.svelte](web/src/routes/settings/music/MusicUsenet.svelte), `MusicUsenet`
+  - Used: `<Toggle on={f.included} label={t('{name} aufnehmen', { name: f.name })} disabled={busy} change={() => (s = toggle(s, f.path))} />` in [StepLibraries.svelte](web/src/lib/setup/StepLibraries.svelte), `StepLibraries`
 
 ### Segments
 
@@ -248,7 +261,7 @@ The switch between a few words on a settings row; the field glides under the cho
 
 - **Web:** `Segs` in [Segs.svelte](web/src/lib/parts/Segs.svelte)
   - Takes: `Segs(label, list, value, change, face)`
-  - Used: `<Segs label={t('Farbe')} list={colours} value={now.look.colour} change={(colour) => void set({ look: { colour } })} >` in [+page.svelte](web/src/routes/settings/subtitles/look/+page.svelte), `+page`
+  - Used: `<Segs label={t('Farbe')} list={colours} value={now.look.colour} change={(colour) => void set({ look: { colour } })} >` in [+page.svelte](web/src/routes/settings/playback/subtitles/+page.svelte), `+page`
 
 ### Sheet row
 
@@ -297,7 +310,7 @@ The rows of songs. A press plays from there on; the menu button and the right cl
 `PagedSongs` loads a long list as it is scrolled. `More` is the end of any list that comes in parts and asks for the next one.
 
 - **Web:** `Songs` in [Songs.svelte](web/src/lib/ui/music/Songs.svelte); also `PagedSongs` ([PagedSongs.svelte](web/src/lib/ui/music/PagedSongs.svelte)), `More` ([More.svelte](web/src/lib/ui/music/More.svelte)), `Plus` ([Plus.svelte](web/src/lib/ui/music/Plus.svelte)), `Waves` ([Waves.svelte](web/src/lib/ui/music/Waves.svelte))
-  - Takes: `Songs(tracks = [], mixed, kind = 'list', numbered: counts = true, here = '', by = '', source = '', first = 1, extra, all, rest, rowKey = …)`
+  - Takes: `Songs(tracks = [], mixed, kind = 'list', numbered: counts = true, here = '', by = '', source = '', first = 1, extra, all, rest, rowKey = …, gone = [], goneMore = false, goneMenu)`
   - Used: `<Songs mixed={row.items} source="charts" />` in [+page.svelte](web/src/routes/music/charts/+page.svelte), `+page`
 
 ### Rows to reorder
@@ -307,6 +320,21 @@ Songs whose order can be changed, with a handle that is pulled or moved with the
 - **Web:** `Movable` in [Movable.svelte](web/src/lib/ui/music/Movable.svelte)
   - Takes: `Movable(rows, onmove, onplay, onmenu, onremove)`
   - Used: `<Movable … >` in [+page.svelte](web/src/routes/music/playlist/[id]/+page.svelte), `+page`
+
+### Missing songs of a playlist
+
+How many songs of an imported playlist are missing, with the button that asks for all of them.
+
+- **Web:** `MissingBar` in [MissingBar.svelte](web/src/lib/ui/music/MissingBar.svelte)
+  - Takes: `MissingBar(playlist, missing, changed)`
+  - Used: `<MissingBar playlist={id} missing={missing.now} changed={() => missing.look()} />` in [+page.svelte](web/src/routes/music/playlist/[id]/+page.svelte), `+page`
+
+### Requested playlists
+
+One line for each playlist whose missing songs were asked for at once: how far it is, yes, no and taking back.
+
+- **Web:** `PlaylistWish` in [PlaylistWish.svelte](web/src/lib/ui/music/PlaylistWish.svelte)
+  - Used: `<PlaylistWish />` in [+page.svelte](web/src/routes/music/requests/+page.svelte), `+page`
 
 ### Names of artists
 
@@ -392,8 +420,8 @@ A title from outside the library: where its request stands, or a plus.
 
 What was asked for of one title: the seasons and where they stand, who asked and when.
 
-- **Web:** `AskedCard` in [AskedCard.svelte](web/src/lib/ui/AskedCard.svelte)
-  - Takes: `AskedCard(card, names)`
+- **Web:** `AskedCard` in [AskedCard.svelte](web/src/lib/ui/AskedCard.svelte); also `AskedFace` ([AskedFace.svelte](web/src/lib/ui/AskedFace.svelte))
+  - Takes: `AskedCard(card, deletion, names, bare = false, pick)`
   - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### People
@@ -424,8 +452,8 @@ The logo of a channel on its tile. A dark one gets a light plate, a missing one 
 
 The tile of music: a square cover, round for an artist, and two lines.
 
-- **Web:** `MusicTile` in [MusicTile.svelte](web/src/lib/ui/music/MusicTile.svelte); also `ArtistTile` ([ArtistTile.svelte](web/src/lib/ui/music/ArtistTile.svelte)), `ReleaseTile` ([ReleaseTile.svelte](web/src/lib/ui/music/ReleaseTile.svelte))
-  - Takes: `MusicTile(album, artist, playlist, href, onclick, onplay, cover, url, name, sub, by, round = false, heart = false, disabled = false, label, badge)`
+- **Web:** `MusicTile` in [MusicTile.svelte](web/src/lib/ui/music/MusicTile.svelte); also `Way` ([Way.svelte](web/src/lib/ui/music/Way.svelte)), `ArtistTile` ([ArtistTile.svelte](web/src/lib/ui/music/ArtistTile.svelte)), `ReleaseTile` ([ReleaseTile.svelte](web/src/lib/ui/music/ReleaseTile.svelte))
+  - Takes: `MusicTile(album, artist, playlist, href, onclick, onplay, of = '', cover, url, name, sub, by, round = false, heart = false, disabled = false, label, badge)`
   - Used: `<MusicTile album={a} />` in [+page.svelte](web/src/routes/music/+page.svelte), `+page`
 
 ### Music cover
@@ -433,7 +461,7 @@ The tile of music: a square cover, round for an artist, and two lines.
 The one picture of music, square, as large as its place.
 
 - **Web:** `Cover` in [Cover.svelte](web/src/lib/ui/music/Cover.svelte); also `Heart` ([Heart.svelte](web/src/lib/ui/music/Heart.svelte))
-  - Takes: `Cover(cover, url, name = '', width = 320, person = false, eager = false)`
+  - Takes: `Cover(cover, url, next, name = '', width = 320, person = false, eager = false)`
   - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### Genre tiles
@@ -534,6 +562,14 @@ One gesture for right click, menu key and a finger that stays for half a second.
   - Takes: `hold(el: HTMLElement, open: (el: HTMLElement) => void)`
   - Used: no direct call in the app; another component draws it, or it waits for its first use
 
+### Import a playlist
+
+Reads the song list of another service, shows what it comes to and makes the playlist. Opened by `addPlaylist()` in `new-playlist.ts`.
+
+- **Web:** `ImportSheet` in [ImportSheet.svelte](web/src/lib/ui/music/ImportSheet.svelte)
+  - Takes: `ImportSheet(close)`
+  - Used: no direct call in the app; another component draws it, or it waits for its first use
+
 ### Sheet
 
 The one sheet: from below on a phone, where it follows the finger; in the middle of a wide window. `end` holds its buttons.
@@ -568,13 +604,21 @@ Several values out of a list. What was chosen goes out once, when the sheet clos
   - Takes: `PickSheet(title, list, chosen, done)`
   - Used: `<PickSheet … >` in [+page.svelte](web/src/routes/settings/requests/[id]/+page.svelte), `+page`
 
+### Keywords
+
+Keywords of TMDB, looked for while typing. The words are shown, never their numbers.
+
+- **Web:** `KeywordSheet` in [KeywordSheet.svelte](web/src/lib/settings/KeywordSheet.svelte)
+  - Takes: `KeywordSheet(chosen, words, done)`
+  - Used: `<KeywordSheet chosen={r.keywords} {words} done={(v) => ((sheet = null), v.join() !== r.keywords.join() && put({ keywords: v }))} />` in [+page.svelte](web/src/routes/settings/requests/rules/[id]/+page.svelte), `+page`
+
 ### One-time key
 
 A key or an address the server tells only this once.
 
 - **Web:** `SecretSheet` in [SecretSheet.svelte](web/src/lib/settings/SecretSheet.svelte)
   - Takes: `SecretSheet(title, say, secret, close)`
-  - Used: `<SecretSheet title={fresh.name} say={t('Die Adresse siehst du nur jetzt.')} secret={fresh.url} close={() => (fresh = null)} />` in [+page.svelte](web/src/routes/settings/connections/inbound/+page.svelte), `+page`
+  - Used: `<SecretSheet title={fresh.name} say={t('Den Schlüssel siehst du nur jetzt.')} secret={fresh.key} close={() => (fresh = null)} />` in [+page.svelte](web/src/routes/settings/connections/keys/+page.svelte), `+page`
 
 ### Share a link
 
@@ -615,7 +659,7 @@ The number under the text of an error, small; it leads to the page with the caus
 
 - **Web:** `ErrorCode` in [ErrorCode.svelte](web/src/lib/parts/ErrorCode.svelte)
   - Takes: `ErrorCode(number)`
-  - Used: `<ErrorCode number={msg?.number} />` in [MusicLidarr.svelte](web/src/routes/settings/music/MusicLidarr.svelte), `MusicLidarr`
+  - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### Short message
 
@@ -630,7 +674,7 @@ A short line at the bottom that leaves by itself. Call `toast()`.
 The server goes down and comes back: until then there is nothing to press.
 
 - **Web:** `Restart` in [Restart.svelte](web/src/lib/settings/Restart.svelte)
-  - Takes: `Restart(before, done)`
+  - Takes: `Restart(before, long: LONG = 120_000, done)`
   - Used: no direct call in the app; another component draws it, or it waits for its first use
 
 ### No music yet
@@ -719,7 +763,7 @@ The frame of every music page with a head: cover, name, facts, the actions, the 
 
 `Page` holds the states, `Detail` draws the head. An artist has the wide head of `ArtistDetail`.
 
-- **Web:** `Page` in [Page.svelte](web/src/lib/ui/music/Page.svelte); also `Detail` ([Detail.svelte](web/src/lib/ui/music/Detail.svelte)), `ArtistDetail` ([ArtistDetail.svelte](web/src/lib/ui/music/ArtistDetail.svelte)), `About` ([About.svelte](web/src/lib/ui/music/About.svelte))
+- **Web:** `Page` in [Page.svelte](web/src/lib/ui/music/Page.svelte); also `Detail` ([Detail.svelte](web/src/lib/ui/music/Detail.svelte)), `ArtistDetail` ([ArtistDetail.svelte](web/src/lib/ui/music/ArtistDetail.svelte)), `HeadCols` ([HeadCols.svelte](web/src/lib/ui/music/HeadCols.svelte)), `About` ([About.svelte](web/src/lib/ui/music/About.svelte))
   - Takes: `Page(view, of = '', retry, artist = false, ready)`
   - Used: `<Page {view} retry={load}>` in [+page.svelte](web/src/routes/music/requests/album/[id]/+page.svelte), `+page`
 
@@ -837,10 +881,16 @@ Place `Glow`. `Ground` stands in the root layout and draws it.
 
 These belong to one page or one job. Do not build a second one, and do not use them elsewhere.
 
-- Web: `HomeWish.svelte`, `VideoWish.svelte`, `DiscoverRows.svelte`, `MusicWish.svelte`, `MusicFind.svelte`, `Outside.svelte`, `PhotoViewer.svelte`, `EpisodeBatch.svelte`, `CastEditor.svelte`. A part of one page.
+- Web: `AppCard.svelte`. A part of the side bar and the start pages.
+- Web: `HomeWish.svelte`, `VideoWish.svelte`, `DiscoverRows.svelte`, `MusicWish.svelte`, `MusicFind.svelte`, `KeepCharts.svelte`, `Outside.svelte`, `PhotoViewer.svelte`, `EpisodeBatch.svelte`, `CastEditor.svelte`. A part of one page.
 - Web: `NoticePic.svelte`. A part of the bell.
-- Web: `AddToPlaylist.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `PluginSheet.svelte`, `InviteSheet.svelte`, `SongSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
+- Web: `AddToPlaylist.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `AskDeleteSheet.svelte`, `DeletionSheet.svelte`, `PluginSheet.svelte`, `InviteSheet.svelte`, `UpdateSheet.svelte`, `SongSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
+- Web: `RequestsOff.svelte`. One answer for where asking is off or not allowed; put it in place of the page.
 - Web: `ChannelsMenu.svelte`, `EpisodesMenu.svelte`, `LookMenu.svelte`, `SettingsMenu.svelte`, `TracksMenu.svelte`. A menu of the video player.
-- Web: `PageHead.svelte`. The head of the older settings pages. New ones have none: the frame shows the title.
 - Web: `path.ts`. Shortens the path of a folder for a row.
 - Web: `stage.ts`. Decides where a menu or a sheet is attached.
+- Web: `Inbound.svelte`. The addresses other programs call, a part of the webhooks page.
+- Web: `MusicUpload.svelte`. Music put into a library by hand, a part of the page of a music library.
+- Web: `ResumeFrom.svelte`. From where a title counts as begun, a row of the start page settings for everybody.
+- Web: `Tasks.svelte`. The list of tasks, shared by the tasks page and its maintenance page.
+- Web: `Warnings.svelte`. What is wrong with the server, on top of the overview.

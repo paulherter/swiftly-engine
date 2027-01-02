@@ -7,6 +7,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
+use engine_core::levels::LevelAsk;
 use engine_core::optimized::{OptimizedPatch, OptimizedView, TranscodeParams};
 use engine_domain::{Id, OptimizedState};
 use serde::Deserialize;
@@ -37,6 +38,7 @@ pub(crate) fn routes() -> Vec<Entry> {
         ),
         ("/play/{id}/optimized/{*rest}", &["GET"], get(serve)),
         ("/play/{id}/original/{*rest}", &["GET"], get(serve_original)),
+        ("/play/{id}/levels/{*rest}", &["GET"], get(serve_levels)),
         (
             "/play/{id}/transcode/{*rest}",
             &["GET"],
@@ -259,6 +261,93 @@ async fn serve_original(
         .and_then(|r| r.parse().ok())
         .filter(|n| (-1..1_000_000).contains(n))
         .ok_or(ApiError(engine_domain::EngineError::NotFound))?;
+    engine_api_jellyfin::serve_transcode_segment(&st.core, s, item, req, n)
+        .await
+        .map_err(|e| ApiError(e.0))
+}
+
+/// The URL of the list with every quality of a film a player may move between.
+pub(crate) fn levels_url(id: &str, sig: &str, ask: &LevelAsk) -> String {
+    format!(
+        "/swiftly/v1/play/{id}/levels/master.m3u8{}",
+        ask.suffix(sig)
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LevelsQuery {
+    sig: Option<String>,
+    hevc: Option<u8>,
+    hdr: Option<u8>,
+    max_height: Option<u32>,
+    max_kbps: Option<u32>,
+    audio: Option<u32>,
+    start_ms: Option<u32>,
+    first: Option<u32>,
+    stored: Option<u8>,
+}
+
+/// `GET /play/{id}/levels/master.m3u8?sig=` lists the qualities of the film; `.../levels/{file}/main.m3u8?sig=` and
+/// `.../levels/{file}/hls1/main/{n}.mp4?sig=` are one file of it, its picture as it is. No token: the signature is the proof.
+async fn serve_levels(
+    State(st): State<V1State>,
+    // `rest` is parsed below into fixed names, an id and a segment number, never used as a path.
+    V1Path((id, rest)): V1Path<(Id, String)>, // lint-security: allow SEC-26
+    V1Query(q): V1Query<LevelsQuery>,
+) -> Result<Response, ApiError> {
+    let sig = q.sig.unwrap_or_default();
+    let id = id.to_string();
+    let audio = q.audio.and_then(|a| i32::try_from(a).ok());
+    let gone = || ApiError(engine_domain::EngineError::NotFound);
+    let list = |text: String| {
+        let mut res = text.into_response();
+        let h = res.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/vnd.apple.mpegurl"),
+        );
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        res
+    };
+    if rest == "master.m3u8" {
+        let ask = LevelAsk {
+            hevc: q.hevc == Some(1),
+            hdr: q.hdr == Some(1),
+            max_height: q.max_height,
+            max_kbps: q.max_kbps,
+            audio: q.audio,
+            start_ms: q.start_ms,
+            first_kbps: q.first,
+            stored: q.stored == Some(1),
+        };
+        let text = blocking(&st.core, move |c| c.levels_master_signed(&id, &sig, &ask)).await?;
+        return Ok(list(text));
+    }
+    // The signature is checked before the name, so an unsigned request always gets 401.
+    let (file, name) = rest.split_once('/').unwrap_or((rest.as_str(), ""));
+    let file = file.parse::<Id>();
+    if name == "main.m3u8"
+        && let Ok(file) = file
+    {
+        let text = blocking(&st.core, move |c| {
+            c.file_level_playlist_signed(&id, &sig, file, audio)
+        })
+        .await?;
+        return Ok(list(text));
+    }
+    let of = *file.as_ref().unwrap_or(&Id::from_bytes([0; 16]));
+    let (s, item, req) =
+        blocking(&st.core, move |c| c.file_level_signed(&id, &sig, of, audio)).await?;
+    let n: i64 = name
+        .strip_prefix("hls1/main/")
+        .and_then(|r| r.strip_suffix(".mp4"))
+        .and_then(|r| r.parse().ok())
+        .filter(|n| file.is_ok() && (-1..1_000_000).contains(n))
+        .ok_or_else(gone)?;
     engine_api_jellyfin::serve_transcode_segment(&st.core, s, item, req, n)
         .await
         .map_err(|e| ApiError(e.0))

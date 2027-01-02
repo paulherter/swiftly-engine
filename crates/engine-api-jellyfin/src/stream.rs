@@ -213,6 +213,15 @@ fn disposition(name: &str) -> String {
     format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{enc}")
 }
 
+/// `body`, and `held` is let go with it.
+fn with<T: Send + 'static>(body: Body, held: T) -> Body {
+    use futures_util::StreamExt;
+    Body::from_stream(body.into_data_stream().map(move |piece| {
+        let _ = &held;
+        piece
+    }))
+}
+
 /// `body` until `slot` says that the right to it is gone; then it breaks off with an error, so no
 /// client takes the piece it got for the whole file.
 pub fn while_allowed(body: Body, slot: Option<engine_hub::StreamSlot>) -> Body {
@@ -287,7 +296,10 @@ pub async fn respond_with(
                     .map_err(|_| engine_domain::EngineError::NotFound)?;
             }
             let body = Body::from_stream(ReaderStream::with_capacity(file.take(len), 64 * 1024));
-            let body = while_allowed(body, plan.slot);
+            if let Some(u) = plan.in_use.as_ref().filter(|_| opts.download) {
+                u.to_keep();
+            }
+            let body = with(while_allowed(body, plan.slot), plan.in_use);
             let mut res = Response::new(body);
             *res.status_mut() = status;
             let hdrs = res.headers_mut();

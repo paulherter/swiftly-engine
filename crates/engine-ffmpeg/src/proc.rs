@@ -395,10 +395,16 @@ pub fn pid_alive(pid: u32) -> bool {
 
 /// Free bytes on the filesystem holding `dir`.
 pub fn free_bytes(dir: &Path) -> Option<u64> {
+    disk_bytes(dir).map(|(free, _)| free)
+}
+
+/// Free and total bytes of the filesystem holding `dir`.
+pub fn disk_bytes(dir: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         let s = rustix::fs::statvfs(dir).ok()?;
-        Some(s.f_bavail.saturating_mul(s.f_frsize))
+        let bytes = |blocks: u64| blocks.saturating_mul(s.f_frsize);
+        Some((bytes(s.f_bavail), bytes(s.f_blocks)))
     }
     #[cfg(not(unix))]
     {

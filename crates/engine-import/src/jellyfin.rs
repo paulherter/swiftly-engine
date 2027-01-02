@@ -56,6 +56,7 @@ impl SourceReader for JellyfinReader {
             crate::encoding::find_xml(&self.path).and_then(|p| crate::encoding::read_xml(&p));
         crate::library_options::fill(&self.path, &mut db);
         db.unique_ids = true;
+        db.carries_id = true;
         db.server_id = self.path.parent().and_then(crate::detect::read_device_txt);
         Ok(db)
     }
@@ -269,6 +270,8 @@ pub(crate) fn provider_of(name: &str) -> Option<Provider> {
 pub fn read(c: &Connection) -> Result<SrcDb> {
     let mut db = SrcDb::default();
     read_users(c, &mut db)?;
+    crate::signins::read(c, &mut db)?;
+    crate::own::read(c, &mut db)?;
     let embedded = read_items(c, &mut db)?;
     crate::scale::settle(&mut db);
     read_collection_members(c, &mut db, &embedded)?;
@@ -304,6 +307,7 @@ pub(crate) fn read_users(c: &Connection, db: &mut SrcDb) -> Result<()> {
     let mut prefs = read_preferences(c)?;
     let (mut schedules, odd_hours) = read_schedules(c)?;
     let mut limits = read_session_limits(c)?;
+    let mut together = read_sync_play(c)?;
     let mut subs = read_sub_limits(c)?;
     // `Users.RemoteClientBitrateLimit` exists only in newer Jellyfin databases.
     let has_limit_column = c
@@ -397,6 +401,7 @@ pub(crate) fn read_users(c: &Connection, db: &mut SrcDb) -> Result<()> {
                 schedules: schedules.remove(&id).unwrap_or_default(),
                 max_active_sessions,
                 login_attempts_before_lockout,
+                sync_play_access: together.remove(&id),
                 // `PermissionKind` 10 and 14: `plan.rs` reads them from `perms`.
                 enable_all_devices: None,
                 enable_content_deletion: None,
@@ -407,7 +412,7 @@ pub(crate) fn read_users(c: &Connection, db: &mut SrcDb) -> Result<()> {
             },
         });
     }
-    Ok(())
+    crate::habits::read(c, db)
 }
 
 /// The `Preferences` lists by person and `PreferenceKind` (Jellyfin `Enums/PreferenceKind.cs`):
@@ -522,6 +527,36 @@ fn read_session_limits(c: &Connection) -> Result<SessionLimits> {
         let (u, v) = row.map_err(sql)?;
         if let Some(u) = guid(&u) {
             out.insert(u, v);
+        }
+    }
+    Ok(out)
+}
+
+/// `SyncPlayAccess` by person: 0 create and join, 1 join only, 2 none.
+fn read_sync_play(c: &Connection) -> Result<HashMap<Id, engine_domain::SyncPlayAccess>> {
+    use engine_domain::SyncPlayAccess as A;
+    let mut out = HashMap::new();
+    if !has_column(c, "Users", "SyncPlayAccess") {
+        return Ok(out);
+    }
+    let mut st = c
+        .prepare("SELECT Id, SyncPlayAccess FROM Users")
+        .map_err(sql)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+        })
+        .map_err(sql)?;
+    for row in rows {
+        let (u, v) = row.map_err(sql)?;
+        let access = match v {
+            Some(0) => A::CreateAndJoinGroups,
+            Some(1) => A::JoinGroups,
+            Some(2) => A::None,
+            _ => continue,
+        };
+        if let Some(u) = guid(&u) {
+            out.insert(u, access);
         }
     }
     Ok(out)

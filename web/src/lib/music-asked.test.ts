@@ -10,9 +10,9 @@ const ALL: RequestStateName[] = ['pending', 'approved', 'processing', 'partially
 const row = (state: RequestStateName, userId = 'me', errorCode?: string) => ({ state, userId, errorCode });
 
 describe('a request for music', () => {
-  it('has one word for each state, the one of the player', () => {
-    expect(ALL.map((state) => askedWord({ state }).text)).toEqual(['Waiting for approval', 'Requested', 'Requested', 'Partly on your server', 'On your server', 'Declined', 'Failed']);
-    expect(askedWord({ state: 'processing', progress: 41.6 }).text).toMatch(/^Requested · 42.?%$/);
+  it('has one word for each state, the one of films and series', () => {
+    expect(ALL.map((state) => askedWord({ state }).text)).toEqual(['Waiting for approval', 'Searching', 'Searching', 'Partly available', 'On your server', 'Declined', 'Fetching failed']);
+    expect(askedWord({ state: 'processing', progress: 41.6 }).text).toMatch(/^Being fetched · 42.?%$/);
     expect(askedWord({ state: 'processing', errorCode: 'nobody_has_it' })).toEqual({ text: 'Nothing found', tone: 'wait' });
   });
   it('is taken back by who made it until something is here', () => {
@@ -45,5 +45,9 @@ describe('a request for music', () => {
     expect(whyNot({ ...none, error: `Die Suche hat nichts Passendes gefunden. ${took}` })).toBe('Lidarr took another version.');
     expect(whyNot({ ...row('processing'), error: 'Der Download hakt: No space left' })).toMatch(/: No space left$/);
     expect(whyNot(row('processing'))).toBe('');
+    expect(whyNot({ ...row('failed'), error: 'Lidarr does not know this album.' })).toBe(t('Lidarr kennt dieses Album nicht.'));
+    expect(whyNot({ ...row('failed'), error: 'Das Album konnte nicht geholt werden. Ein Admin weiß Bescheid.' })).toBe('The album could not be fetched. An admin knows about it.');
+    expect(whyNot({ ...row('failed'), error: 'Root folder is missing' })).toBe('Root folder is missing');
+    expect(whyNot(row('failed'))).toBe('');
   });
 });

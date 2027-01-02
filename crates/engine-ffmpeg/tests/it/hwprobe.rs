@@ -17,8 +17,11 @@ const FFMPEG: &str = r#"
 D=$(dirname "$0")
 case "$*" in
   -version) cat "$D/version"; exit 0;;
+  *mpeg2video*) exit 0;;
   *libx26*|*libsvtav1*|*libvpx*) exit 0;;
   *tonemap*) S=tonemap;;
+  *overlay_*) S=overlay;;
+  *deinterlace_*) S=deinterlace;;
   *-hwaccel*h264_vaapi*) S=pipeline_h264;;
   *-hwaccel*) S=decode_$(echo "$*" | sed 's/.*hwprobe\/\([a-z0-9]*\)-.*/\1/');;
   *h264_vaapi*) S=encode_h264;;
@@ -833,4 +836,81 @@ fn server_that_ends() {
         std::thread::sleep(Duration::from_millis(5));
     }
     ending(&d.join("cache"));
+}
+
+/// An Intel card also shows whether it lays subtitles over the picture and deinterlaces itself. A
+/// hang there costs only that, everything proven before stays.
+#[test]
+fn an_intel_card_proves_subtitles_and_deinterlacing_last() {
+    let intel = |r: &Rig| {
+        std::fs::write(r.at("sys/renderD128/device/vendor"), "0x8086\n").expect("write");
+    };
+    let r = Rig::new();
+    intel(&r);
+    let i = test_new(&r.env, &r.cache());
+    assert!(i.overlays() && i.deinterlaces() && i.can_hw_decode("h264", false));
+    assert!(i.can_hw_decode("mpeg2video", false) && !i.can_hw_decode("vc1", false));
+
+    let r = Rig::new();
+    intel(&r);
+    r.put("overlay.does", "exit 1");
+    let i = test_new(&r.env, &r.cache());
+    assert!(!i.overlays() && i.deinterlaces());
+
+    let r = Rig::new();
+    intel(&r);
+    r.put("overlay.does", HANGS);
+    let i = test_new(&r.env, &r.cache());
+    assert!(!i.overlays() && !i.deinterlaces());
+    assert!(i.can_hw_decode("h264", false) && i.tonemap().is_some());
+    assert_eq!(dev(&i).errors[0].step, "overlay");
+
+    // No other maker's card was ever seen doing it: it is not even tried.
+    let i = test_new(&Rig::new().env, &r.at("other"));
+    assert!(!i.overlays() && !i.deinterlaces());
+}
+
+/// The video unit of an AMD card maps no HDR colours: Vulkan does it, and without that the CPU.
+#[test]
+fn an_amd_card_maps_hdr_through_vulkan() {
+    let r = Rig::new();
+    r.put(
+        "tonemap.does",
+        "case \"$*\" in *tonemap_vaapi*) exit 1;; esac",
+    );
+    let i = test_new(&r.env, &r.cache());
+    assert_eq!(i.tonemap(), Some(engine_ffmpeg::ToneMap::Placebo));
+    assert!(i.tonemap().is_some_and(engine_ffmpeg::ToneMap::reads_dovi));
+
+    let r = Rig::new();
+    r.put("tonemap.does", "exit 1");
+    let i = test_new(&r.env, &r.cache());
+    assert!(i.tonemap().is_none() && i.can_hw_decode("h264", false));
+}
+
+/// What an administrator takes away is not used, the report stays whole, and nothing unproven comes on.
+#[test]
+fn an_administrator_can_take_parts_of_the_card_away() {
+    use engine_ffmpeg::argv::Hw;
+    use engine_ffmpeg::hw::Tuning;
+    let r = Rig::new();
+    std::fs::write(r.at("sys/renderD128/device/vendor"), "0x8086\n").expect("write");
+    r.card("renderD129", "0x1111");
+    let i = test_new(&r.env, &r.cache());
+    let other = r.at("dri/renderD129");
+    assert_eq!(i.tuned(&Tuning::default()), i);
+
+    let of = |t: serde_json::Value| i.tuned(&serde_json::from_value(t).expect("tuning"));
+    let none = of(serde_json::json!({"card": "none"}));
+    assert!(none.hw() == Hw::None && none.device.is_none() && !none.can_hw_decode("h264", false));
+    let second = of(serde_json::json!({"card": other}));
+    assert!(second.device.as_deref() == Some(other.as_path()) && second.hw() == Hw::Vaapi);
+    assert!(!second.overlays(), "not proven on that card");
+    let less = of(
+        serde_json::json!({"decodeOff": ["h264", "mpeg2"], "toneMapOnCpu": true, "filtersOnCpu": true}),
+    );
+    assert!(less.hw() == i.hw() && less.can_hw_decode("hevc", false));
+    assert!(!less.can_hw_decode("h264", false) && !less.can_hw_decode("mpeg2video", false));
+    assert!(less.tonemap().is_none() && !less.overlays() && !less.deinterlaces());
+    assert!(serde_json::from_value::<Tuning>(serde_json::json!({"cardd": "x"})).is_err());
 }

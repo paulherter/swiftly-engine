@@ -53,9 +53,10 @@ pub(crate) fn needs(pattern: &str) -> Option<Needs> {
     ]) {
         return Some(Needs::Service);
     }
-    // How loud the own music is has nothing to do with music from outside.
+    // How loud the own music is and what sounds alike has nothing to do with music from outside.
     let open = under(&[
         "/admin/music-loudness",
+        "/admin/music-sound",
         "/admin/music-lidarr",
         "/admin/music-request-rights",
         "/admin/music-request-quota",
@@ -127,6 +128,7 @@ mod tests {
             "/admin/music/apps-password",
             "/admin/music/import",
             "/admin/music-loudness",
+            "/admin/music-sound",
             "/admin/music-lidarr",
             "/admin/music-lidarr/test",
             "/admin/music-request-rights",

@@ -1,15 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { ageChoices, awayQualities, clockMinutes, clockText, deviceLimits, isInvited, isLocked, librariesAfter, librariesValue, lockChoices, youthValue } from './person-rules';
+import { ageChoices, awayChoices, awayOf, awayPatch, NOT_AWAY, clockMinutes, clockText, deviceLimits, isInvited, isLocked, librariesAfter, librariesValue, lockChoices, youthValue } from './person-rules';
 
 describe('the lists of a person', () => {
   it('keep a saved value that is not offered', () => {
     expect(deviceLimits(9).at(-1)?.[0]).toBe(9);
     expect(deviceLimits(2)).toHaveLength(6);
-    expect(awayQualities(3_500_000).at(-1)).toEqual([3_500_000, '3.5 Mbit/s']);
+    expect(awayChoices({ enableRemoteAccess: true, remoteBitrateLimit: 3_500_000 }).at(-1)).toEqual([3_500_000, '3.5 Mbit/s']);
     expect(lockChoices(7).at(-1)?.[0]).toBe(7);
     expect(lockChoices(0)).toHaveLength(4);
     expect(ageChoices('PG-13').at(-1)).toEqual(['PG-13', 'PG-13']);
     expect(ageChoices(null)).toHaveLength(6);
+  });
+});
+describe('away from home', () => {
+  it('two settings of before read as one, and only what changes is sent', () => {
+    const on = { enableRemoteAccess: true, remoteBitrateLimit: 8_000_000 };
+    const off = { ...on, enableRemoteAccess: false };
+    expect([awayOf(on), awayOf(off)]).toEqual([8_000_000, NOT_AWAY]);
+    expect(awayPatch(on, NOT_AWAY)).toEqual({ enableRemoteAccess: false });
+    expect(awayPatch(off, 8_000_000)).toEqual({ enableRemoteAccess: true });
+    expect(awayPatch(on, 0)).toEqual({ remoteBitrateLimit: 0 });
+    expect(awayPatch(off, 0)).toEqual({ enableRemoteAccess: true, remoteBitrateLimit: 0 });
   });
 });
 describe('times of day', () => {

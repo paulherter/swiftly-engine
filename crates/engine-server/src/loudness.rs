@@ -65,6 +65,7 @@ pub fn start(store: Store, ffmpeg: PathBuf, gate: Arc<Gate>) -> LoudnessJob {
                     let path = crate::acoustid::file_path(&store, file).ok()?;
                     let begun = Instant::now();
                     let lufs = engine_ffmpeg::loudness::measure(&ffmpeg, low_io, &path, &s, &pause);
+                    gate.note_disk_used();
                     sleep(&s, begun.elapsed().min(REST_MAX));
                     lufs
                 });

@@ -107,6 +107,21 @@ impl World {
     }
 }
 
+/// A server that starts, says how the plugin stands and ends without closing. Its work ends with
+/// it, as with a real one: one that is still translating beside the next server would look to that
+/// one like an end during the translation.
+fn boot_and_end(w: &World) -> Value {
+    std::thread::scope(|s| {
+        let run = || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _here = rt.enter();
+            let p = w.boot();
+            p.list().unwrap()["plugins"][0].clone()
+        };
+        s.spawn(run).join().unwrap()
+    })
+}
+
 /// The service blocks: its calls belong off the async threads.
 async fn off<T: Send + 'static>(p: &Plugins, f: impl FnOnce(&Plugins) -> T + Send + 'static) -> T {
     let p = p.clone();
@@ -767,11 +782,7 @@ async fn a_plugin_the_server_ended_with_stays_off() {
     // It ended during an event: that may be a restart, three in a row are not.
     std::fs::write(note("running"), "0 busy").unwrap();
     for _ in 0..3 {
-        assert_eq!(
-            view(&w.boot()).await["enabled"],
-            true,
-            "one end counts once"
-        );
+        assert_eq!(boot_and_end(&w)["enabled"], true, "one end counts once");
     }
     let p = w.boot();
     p.offer(&stop());

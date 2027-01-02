@@ -308,6 +308,23 @@ pub fn durations(c: &Connection, files: &[Id]) -> Result<std::collections::HashM
     Ok(out)
 }
 
+pub fn preview_worth(c: &Connection) -> Result<std::collections::HashMap<Id, i64>> {
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT f.id, MAX(COALESCE(i.added_at, 0), COALESCE(p.last, 0)) \
+               + MIN(COALESCE(p.plays, 0), 12) * 2592000000 \
+             FROM file f LEFT JOIN item i ON i.id = f.item_id \
+             LEFT JOIN (SELECT content_key, MAX(last_played_at) AS last, SUM(play_count) AS plays \
+               FROM user_item_data GROUP BY content_key) p ON p.content_key = i.content_key \
+             WHERE f.kind = 'video'",
+        )
+        .db()?;
+    stmt.query_map([], |r| Ok((get_id(r, 0)?, r.get::<_, i64>(1)?)))
+        .db()?
+        .map(|r| r.db())
+        .collect()
+}
+
 pub fn media_info(c: &Connection, file: Id) -> Result<Option<Tier1Info>> {
     Ok(media_infos(c, &[file])?.remove(&file))
 }

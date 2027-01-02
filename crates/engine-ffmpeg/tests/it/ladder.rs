@@ -30,7 +30,7 @@ fn line(s: &LadderSpec, l: Level, hw: Hw) -> String {
 }
 
 const HEAD: &str = "-nostdin -hide_banner -nostats -loglevel error -protocol_whitelist file,pipe -format_whitelist matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpegts,mpeg,ogg,flac,mp3,wav,aac,ac3,eac3,dts,asf,flv,h264,hevc";
-const TAIL: &str = "-force_key_frames expr:gte(t,n_forced*2) -c:a aac -ac 2 -b:a 128000 -f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type fmp4 -hls_flags independent_segments -hls_fmp4_init_filename init.mp4 -hls_segment_filename /cache/optimized/f1.tmp/720p/%05d.m4s /cache/optimized/f1.tmp/720p/index.m3u8";
+const TAIL: &str = "-force_key_frames expr:gte(t,n_forced*2) -c:a aac -ac 2 -b:a 128000 -f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type fmp4 -hls_segment_options use_editlist=0 -hls_flags independent_segments -hls_fmp4_init_filename init.mp4 -hls_segment_filename /cache/optimized/f1.tmp/720p/%05d.m4s /cache/optimized/f1.tmp/720p/index.m3u8";
 
 #[test]
 fn software_snapshot() {
@@ -38,7 +38,7 @@ fn software_snapshot() {
     assert_eq!(
         l,
         format!(
-            "{HEAD} -i file:/m/a.mkv -map 0:v:0 -map 0:a:1? -sn -dn -map_metadata -1 -map_chapters -1 -vf scale=-2:720,format=yuv420p -c:v libx264 -preset veryfast -profile:v high -sc_threshold 0 -b:v 2000000 -maxrate 2000000 -bufsize 4000000 {TAIL}"
+            "{HEAD} -i file:/m/a.mkv -map 0:v:0 -map 0:a:1? -sn -dn -map_metadata -1 -map_chapters -1 -vf scale=-2:720,format=yuv420p -c:v libx264 -preset veryfast -profile:v high -sc_threshold 0 -fps_mode:v vfr -enc_time_base:v 1:90000 -b:v 2000000 -maxrate 2000000 -bufsize 4000000 {TAIL}"
         )
     );
 }

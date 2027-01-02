@@ -60,6 +60,13 @@ impl Core {
 
     /// Forgets the environment password mark once `user` chose a password on purpose.
     pub(crate) fn password_chosen(&self, user: engine_domain::Id) -> Result<()> {
+        // Who came from another server has an answer of this one now, also when it was taken away again: the old server is
+        // not asked about them any more. Without a password they still wait for one.
+        let moved = |u: &engine_domain::User| u.auth_provider == engine_domain::model::MOVED;
+        if self.r().users.get(user)?.as_ref().is_some_and(moved) {
+            let waits = engine_domain::model::INVITED;
+            self.r().users.set_auth_provider(user, waits)?;
+        }
         let key = crate::settings::Key::BootstrapPasswordUser;
         if self.settings().get_string(key)? == user.to_string() {
             self.settings().reset(key)?;
@@ -126,8 +133,7 @@ impl Core {
     /// Takes over the server id of an old Jellyfin (`PUT /admin/server-id`). Only while no other
     /// device than the administrator's own session has ever signed in: an id never changes under
     /// running apps (reason: every sign-in, also the admin's own in the web,
-    /// makes a device row, so the caller's own device cannot count). The id is saved now and
-    /// used from the next start: the running core keeps the id it booted with.
+    /// makes a device row, so the caller's own device cannot count). The id counts at once.
     pub fn set_server_id(&self, s: &Session, id: engine_domain::Id) -> Result<()> {
         self.require_admin(s)?;
         let others = self
@@ -151,7 +157,8 @@ impl Core {
             "server_id",
             serde_json::Value::String(id.to_string()),
             self.now(),
-        )
+        )?;
+        self.reload_server_id()
     }
 
     /// `Forbidden` unless the session is an administrator.

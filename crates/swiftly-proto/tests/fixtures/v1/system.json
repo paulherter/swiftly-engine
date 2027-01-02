@@ -15,6 +15,7 @@
     "sync",
     "livetv",
     "remote-control",
+    "syncplay",
     "unknown-enum-fallback",
     "books",
     "scrobbling",

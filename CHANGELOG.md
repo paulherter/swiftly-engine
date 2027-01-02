@@ -1,5 +1,162 @@
 # Changelog
 
+## 0.1.0-beta.7
+
+- Coming from Jellyfin: devices stay signed in. Apps that used Jellyfin in the last 90 days go on under the same address without a new sign-in, and Sonarr, Radarr and other programs keep their key. Needs the import from Jellyfin's data folder, before the first app signs in.
+- Coming from Jellyfin: titles, descriptions and genres you wrote yourself and locked there stay as you wrote them, and the pictures you chose win over the ones found here.
+- Coming from Jellyfin: everybody keeps their languages for sound and subtitles, when subtitles show, and whether the next episode starts by itself.
+- Start page: a series can be taken out of "Next episode". It comes back once you watch more of it.
+- Titles: films and episodes can be downloaded in the browser, by everybody who may download.
+- Subtitles: a subtitle file of your own can be added to a film or an episode.
+- Library: sort by "Last watched" and "Shuffle", and filter by "Watched", "4K" and "In English" (titles with sound in your language).
+- Library: several titles can be chosen at once (hold a title, or right click) and marked, kept, or put into a playlist or a collection.
+- Playlists that fill themselves: pick a filter in the library, such as "Unwatched" or a genre, and save it as a list. It follows what you watch and what arrives, also in Jellyfin apps.
+- Jellyfin apps: playlists also appear when an app asks for them together with collections or other kinds.
+- Playlists with more than 500 titles show all of them and play on past the 500th.
+- Coming from Jellyfin over its address: everybody keeps their password. The first sign-in asks the old server once, so let it run until everybody has signed in.
+- Series: "Random episode" in the menu of a series.
+- Series: a season that is only partly there shows its missing episodes in their place, and the day of those still to come.
+- Titles: films and series can be rated from 1 to 10, everybody for themselves. Ratings given in Jellyfin come along.
+- Setup: a Jellyfin found next to the server can be taken over wherever its folder lies, not only in a container.
+- Converting: a server whose Intel chip proves it now lays burned-in subtitles over the picture and deinterlaces on the chip itself. Before, a single subtitle moved the whole film to the processor.
+- Live TV: channels that have to be converted are converted by the graphics chip. Before, the processor always did it, also beside a chip that stood idle.
+- Converting: a film runs ahead only as far as it is needed and then steadily at the speed it is watched, and a paused film lets the chip rest at once.
+- Converting: when several people watch the same film in the same quality, together or a little apart, it is converted once for all of them.
+- Converting: AAC sound stays as it is when only the picture has to be converted, and a converted picture is never made larger than the screen.
+- Converting: on AMD cards, HDR films are meant to become SDR on the card, through Vulkan. This has not been tried on a real AMD card yet; where it does not work, the processor does it as before.
+- Converting: after a jump in a film the picture fits the sound again on Intel chips. It could be up to a quarter of a second behind.
+- Playing in the browser: the quality of a film that is being converted can be changed while it plays, without starting the film anew.
+- Requests: the popular titles can be narrowed to what is popular on the streaming services of your country.
+- For app developers: the server can list all qualities of a film in one playlist. Nothing uses it yet.
+- Converting: films in Dolby Vision profile 5 can be converted, in their real colours. Before, they were refused.
+- Playing in the browser: HDR films play as they are where the browser shows them rightly, and a film that does not start is tried the next way by itself.
+- Converting: stereo sound costs the processor less than half as much as before, in every film whose sound has to be converted.
+- Converting: a special setup can be told by hand, through the API, which card to use, what to keep away from it, how far to run ahead and how carefully the processor works. Who says nothing gets what the server found out itself.
+- Jellyfin apps: when an app asks for text subtitles inside the picture, they are there. Before, the wish was lost on the way.
+- Watching together: groups in Swiftly Player and in Jellyfin apps (SyncPlay). Play, pause, jumps and the next episode count for everybody, and the group waits for a slow line. Who loses the connection for a moment comes back to the same place without stopping the others. Who may open or join groups is a right of each person, and nobody hears of a title they may not watch.
+- Playing: in converted films, sound and picture stay exactly together in every player. Before, the sound ran up to a tenth of a second ahead in some apps, such as the Swiftly Player on Linux. The same goes for live TV in HEVC and for versions you prepare from now on; those prepared earlier keep the offset until they are made again.
+- Playing: after a jump in a film whose picture is converted, sound that is kept as it is begins with the picture. Before, it could begin up to ten seconds early, and the player was ahead of the film by that much.
+- Music requests: a single song can be asked for with Lidarr alone. It comes from the smallest official release that has it, and a refresh in Lidarr does not turn that into the big edition.
+- Music requests: a song that only an album has can be asked for too. The list says from which release it comes and how many other songs come with it and stay.
+- Music requests: when a whole album had to be loaded for one song, the other songs of that download go again once the song is in the library. Whatever was there before, somebody asked for, a playlist waits for or has, or somebody played or likes stays.
+- Music requests: songs that are on the same album share one download, also when several people ask for them, one after the other or with a playlist.
+- Requests: Lidarr, too, gets the name of the person who asked as a tag, on the artist. One switch in the Lidarr connection.
+- Requests: an administrator can mark a series as complete when nothing more will come, and take that back.
+- Requests: where you ask it says how much of your limit is left. A request says on which day a title comes out and when it was last looked for.
+- Music requests: people can ask for an artist, an album or a song to be deleted. The administrator sees which files go before saying yes, and Lidarr deletes them.
+- Delete requests: a title counts as deleted only once its files are gone. Before, "mark as done" told people so while the film was still there.
+- Delete requests: the card shows the poster of the title.
+- Music requests: when the chosen recording is on no release Lidarr can load, the same song is looked for on another one, and the original album or single comes before obscure remixes.
+- Music requests: whoever may see the requests of others sees them under Music too.
+- Music requests: on the page of an album that is not here, every song can be asked for alone.
+- Music requests: a song has its cover from the start, and one that was asked for says so in every list, also in the charts.
+- Music requests: in English the button reads "Request", and several artists are called "Artists". The Lidarr page no longer says that single songs cannot be loaded.
+- Music requests: whoever asks for the whole album after one of its songs gets all of it, and a song that is here already is not loaded again.
+- Music: the page of an artist no longer waits for pictures and covers of other pages. What was read once stays for a month and is shown at once, also after a restart, while it is renewed behind it.
+- Music: the artists of your library are read ahead at quiet times, so their pages are there when you open them.
+- Music: the most heard songs of an artist no longer show instrumentals, karaoke, sped up, live or remix versions next to the song itself, and have the cover of their album.
+- Music: when nobody outside says which songs of an artist are heard most, the songs of your library are shown instead of nothing.
+- Music search: finds artists, albums and songs also with a typing mistake, shows the closest first and no longer gives up when MusicBrainz is busy.
+- Music: a radio, and the songs an app plays after the last one, now go by how the music sounds, not only by genre, year and artist. At night the server listens to three short pieces of every song for it, slowly and never while somebody plays; nothing leaves the server. Similar artists, albums and songs use it too, also in Jellyfin and OpenSubsonic apps.
+- Music: in a very large library a radio starts much faster, and takes songs from all of it.
+- Music: albums of your library without a cover get one by themselves. A picture that is there is never replaced.
+- Music: playlists can be imported from a file: CSV from Exportify or TuneMyMusic, the data export of Spotify, M3U, or plain "Artist - Title". The server finds the songs it has, asks about the ones it is not sure of, and keeps the order.
+- Music: songs of an imported playlist that are not there keep their place and can all be asked for with one button. They show as one line in the requests, go out one after the other, and take their place by themselves once they are there, however they came.
+- Music: two artists of one name, such as LISA and LiSA, are two artists, each with their own albums and songs. Before, they were one. Libraries that have them as one are put right by the next scan; favourites, plays, ratings and playlists stay with the songs.
+- Music: what you did with a song stays with it whatever happens to its file: new tags, another name or folder, a better copy, another artist or album. Heart, rating, plays, place in playlists and collections go along, and so do the heart and the follow of its album and artist. When one artist turns out to be two, the heart goes to the one whose songs you play, or to both when nobody can tell.
+- Music: LISA and LiSA stay two artists also when their files carry no MusicBrainz id: two ways to write a name that differ inside a word, each with an artist folder, are two. Where no folder tells, the albums MusicBrainz knows of each part them at night. Beyonce and Beyoncé, AC/DC and ACDC, the Beatles and The Beatles are one. Libraries that have it otherwise are put right by the next scan, and nothing is lost.
+- Music: an artist whose files carry no MusicBrainz id only gets one when nobody else has the name, or when the albums and songs in the library say who it is. A wrong one from before is taken back, with its picture and text.
+- Music requests: an artist, a song or an album counts as being in the library only when it is the same artist, not one of the same name.
+- Music: play on an artist, an album or a playlist answers on the first press and starts with the first songs while the others follow. Pressing again no longer starts it anew, and when nothing can be played or the browser refuses, the page says so.
+- Music: the page of an artist stands at once, and what comes from outside fills places that are kept for it. Coming back shows it as it was, and what was cut short is asked for again by itself. Albums, singles and EPs have a row each.
+- Music requests: a song is asked for with one press in its row. The row says so at once, and how many songs of the same release come along.
+- Music requests: before all albums of an artist are asked for, the page names how many that are.
+- Music search: what is meant stands on top, your library answers while you type, and hits from outside come in without moving what is already there.
+- Requests: the start page and the music requests show the same cards as the requests of films. Who manages requests sees on the start page what everybody asked for, with names; a song is called a song and has the cover it comes with.
+- The side bar sets off at once between Player and Music and no longer stutters on slow machines.
+- Scrolling is lighter in browsers on Linux: no blur over the whole width under the head, and nowhere a blur that nobody can see.
+- Music: on the page of an artist nothing moves any more when the songs or the last albums arrive.
+- Music: a heart instead of "Merken" puts an artist, an album or a playlist among your favorites.
+- Requests: everybody who may request titles can ask for a film, a series or single seasons to be deleted. An administrator gets a notice, looks at the files and says yes or no, and whoever asked hears of it. The right can be switched off for each person.
+- Swiftly Player: its server page shows how many films and episodes are in 4K, HD and SD.
+- Setup: the last step asks what the server is called and proposes the name of the computer. Settings > System changes it later.
+- Music search: a text that looks like a song, three words and more, finds songs and who sings them with one question to MusicBrainz, so both are there sooner.
+- Pictures: after moving from Jellyfin, and whenever many titles are new, posters come first and several at once: what somebody is watching, the newest and the first ones of each library. Backdrops, logos and people follow. A poster somebody is looking at goes to the front.
+- Moving from Jellyfin: when its config folder is mounted for the move, the posters, backdrops and logos in it are used at once instead of being fetched again.
+- Preview pictures on the seek bar: how much room they get follows the disk instead of stopping at 10 GB, and they no longer vanish after half a year. Only when space is short do the oldest titles nobody watches go without, and the task says so.
+- Tags from NFO files are read.
+- People: the hours somebody may use the server follow the time zone of the server, or of the browser they are set in, instead of always Berlin time. Hours that are set already stay as they are.
+- Music requests: with Lidarr, the songs of a chart can stay in the library by themselves. Settings > Requests > Lidarr picks the chart, how many songs and their quality. At most ten a day are asked for, none while space is short, and nothing is ever deleted. Off until you pick one.
+- Web: a small card at the foot of the side bar, on a phone at the end of the start page, leads to Swiftly Player, and in the music half to Swiftly Music. Closed once, it stays away on all your devices; the profile menu keeps the way.
+- Music search: the song people mean stands first, before covers, remixes and karaoke, and a typing mistake hardly matters. What was found once is there at once the next time, also after a restart.
+- Music search: a song is offered only when a release is known that brings it, and "nothing found" is never said because a source was busy.
+- Music search: songs stand first, then artists and albums. When MusicBrainz or ListenBrainz do not answer, the page waits and asks again by itself.
+- Music requests: one click on an artist who is not here no longer ends in "too many requests" while MusicBrainz is busy. The albums follow by themselves, and the songs keep their place.
+- Music search: artists who only share a word with the song that was typed are left out.
+- Music: the songs heard most of an artist who is not here come sooner and no longer change their order so much.
+- Music: the songs heard most of an artist who is not here stand there within about two seconds, also while MusicBrainz is busy. When nobody says which they are, their place closes.
+- Music: the page of an artist who is not here no longer has an English line under the name in other languages.
+- Music you play can go to Last.fm and ListenBrainz: everybody links their own account under Settings > Account > Linked accounts. For Last.fm the administrator enters an API key once. Songs played offline follow later with their real time and never count twice.
+- An account that no longer accepts the link says so once, instead of trying for ever.
+- Simkl: films and episodes you watched are kept the same here and there. First you see how many are new on each side, and nothing is ever unmarked. The administrator enters a client ID from Simkl once.
+- Start page: a row "Because you watched ..." with titles of your library you have not seen, when there are enough of them.
+- Settings: a shorter list. Subtitles are part of Playback, links to other services are part of Account, OpenSubtitles and TMDB stand under Connections, and the move from another server under System. Old addresses and old words in the search still lead there.
+- Settings: one row "Remember" for the choice of sound and subtitles in place of two.
+- Settings: notices are six topics, each on, in the bell only or off. An unusual mixture of before stays as it is until the topic is changed.
+- Settings: what a person may do fits one page: from away with its quality in one row, watching together as a right, and requests in six rows. Films and music can still be set apart.
+- Transcoding: a new server switches it on by itself once its graphics card passed the test. Servers that are running stay as they are.
+- Transcoding: which graphics card, the processor only, HEVC and the limits can be set under "Fine-tune". Each stands on automatic and says what the server chose; one press brings everything back.
+- Settings: fewer rows for a library and for transcoding. What the server decides by itself moved behind "Fine-tune", and what was set before still counts.
+- Subtitles: where the folder of a film is read-only, a subtitle from OpenSubtitles goes to the server's own folder in place of an error.
+- Settings: requests by rule, incoming webhooks and ready-made channel lists are there for everyone; the switch for hidden features is no longer needed.
+- Settings: what is wrong with the server stands on top of the overview, with the way to where it is put right. The system page is shorter: storage is one row, maintenance jobs have a list of their own, and the version says since when the server runs.
+- Settings: webhooks in both directions are on one page, and remote access names the address it was reached by from outside, with a way to the guide.
+- Settings: requests in fewer rows. Approval and limits are one page, Radarr and Sonarr name the profile and folder they take, and what a connection is used for is one choice.
+- Settings: special rules for requests look for keywords by their words in place of numbers from TMDB, and their order is pulled by a grip.
+- Settings: new people start with "Remember" on for sound and subtitles, in the browser and in Jellyfin apps. Whoever was there before stays as it was.
+- Settings: music is uploaded on the page of the music library, and the AcoustID key stands under Connections.
+- Settings: the five sliders of the music sound show only for "Custom".
+- Settings: unusual graphics cards and processors have their values under "Fine-tune" of the transcoding, all on automatic.
+- Requests: when Radarr, Sonarr or Lidarr is away and a proxy answers in its place, an open request waits and goes out once the service is back. Before, it failed for good.
+- Requests: a music request that comes while Lidarr is away says so at once.
+- Music deletion: a song whose folder cannot be read at the moment stays, and the list says so. Files somebody is playing and lyrics are also protected when Lidarr and the server see the music folder under different paths.
+- Music requests: when MusicBrainz does not answer, a song no longer says "too many tries", and an album says that its songs cannot be loaded right now.
+- Disk full: new films that come while the disk is full are read once there is room, not only the next night. A backup says that the disk is full, and a server that starts with a full disk starts by itself once there is room.
+- Speed: with a big library the start page, the lists of films and series, genres, letters and the search open several times faster, most of all for people with an age limit.
+- Speed: the music start page, song lists, playlists and radio open many times faster. A radio of a genre no longer ends in an error for people with an age limit.
+- Music requests: the page of an artist somebody asked for opens at once with the name when MusicBrainz and Lidarr are slow. The albums follow.
+- Behind a reverse proxy, every visitor has room of their own, and people who are signed in always find some.
+- Remote access: a domain of your own can be entered under Settings > Connections > Remote access. The page says whether the server is reachable there, until when the certificate is valid, or what is wrong and what to do.
+- Remote access: the server can get a free HTTPS certificate from Let's Encrypt and renew it by itself. Off until you switch it on. Certificate files of your own work too.
+- Remote access: a reverse proxy in front is found by itself and trusted with one press, without a file and without a restart.
+- Remote access: the page names accounts whose password is easy to guess, and says how many have none and work at home only.
+- Behind HTTPS, links, pictures and sign-in cookies use the right address in Swiftly, Jellyfin and Subsonic apps.
+- Signing in from outside: a device or an address you signed in from before gets in also while sign-ins for your name are held back.
+- Radarr, Sonarr and Lidarr: a webhook with the right key always arrives, also behind a proxy.
+- Music requests: songs added to a playlist after its request was approved need their own approval. What was approved goes on. If songs were added while you looked, the page shows the new number first.
+- Playlist import: one person can keep up to 50,000 imported songs, and the server reads one file per person at a time. The page waits for its turn.
+- An upload whose connection is lost ends after 15 seconds and holds up nobody. A slow one may take as long as it needs.
+- Requests: music says where a request stands in the same words as films and series: "Searching", "Being fetched", "Partly available".
+- Requests: in music, too, what was asked for stands in one row at the top, above the suggestions.
+- Requests: where they are switched off, an administrator gets the button to set them up. Somebody who may not ask reads just that, not that requests are off.
+- Sign-in and set-up: after a wrong password or key the cursor stands in the field that has to be typed again.
+- Set-up: when no folder was chosen, the last page no longer says that your library is being read.
+- On a phone with live TV, where "Requests" stands in the profile menu, its page carries its name.
+- On a phone, the profile menu in the music half no longer has a second "Requests" that leads to films.
+- Playlist import: the link to Exportify says what it is for.
+- Deletion: who can only ask for it reads "Ask for deletion" in the menu of a title, not "Delete", and the card of it no longer cuts the word off.
+- Requests: approving with other values calls them "Quality" and "Folder", as asking does. Several seasons read "Seasons 1–3".
+- Keyboard: after asking or approving, the focus stays at the title and does not jump to the top of the page.
+- Search: when the catalogue does not answer, the page says that titles that are not on your server cannot be searched right now.
+- Music: who may not ask for music no longer gets new releases to ask for on the start page.
+- Requests: who may not ask no longer sees "Requests" in the navigation, as in music.
+- Music: where an age limit or a missing right hides all music, the page no longer says that there is none on the server.
+- Music: "Start mix" says that it runs; it can begin with the song that plays already.
+- Requests for music: one that failed tells the administrator why, as for films and series.
+- Start page: a title with only a poster shows it whole in "Continue watching", on its own blurred picture; the same the other way round in the rows of posters. It was a grey tile.
+- Requests for music: "No requests yet" no longer stands below requests that wait for an answer.
+- An empty watch list has a button that leads to the movies.
+
 ## 0.1.0-beta.6
 
 - Music requests: whoever asks for a single song gets it, also when the file that came is from the album or a compilation and Lidarr refuses it. The server takes it when artist, title and length surely match; a live, remix or karaoke version is not taken for the original. Nothing that is in the library already is replaced.

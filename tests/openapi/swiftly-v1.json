@@ -37,6 +37,10 @@
       "BandwidthLast": {
         "description": "`GET /playback/bandwidth` answers with bytes; this is what `GET /playback/bandwidth/last` says.",
         "properties": {
+          "here": {
+            "description": "Measured on the network this question came from.",
+            "type": "boolean"
+          },
           "kbps": {
             "description": "The speed of the caller's last test in kbit/s, if one is younger than a week.",
             "format": "int32",
@@ -492,8 +496,32 @@
             },
             "type": "array"
           },
+          "displayHeight": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "displayWidth": {
+            "description": "The screen in real pixels. Never a reason to convert: a picture that is converted anyway is made no larger.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "dv": {
             "type": "boolean"
+          },
+          "eightBitCodecs": {
+            "description": "Codecs of `videoCodecs` that play only in 8 bit and 4:2:0 here. Without this list a file goes out whatever its depth is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "hdr": {
             "type": "boolean"
@@ -523,9 +551,38 @@
               "null"
             ]
           },
+          "mkvAudioCodecs": {
+            "description": "The sound codecs that play inside a Matroska file, where that is fewer than `audioCodecs` (Firefox plays MP3, but\nsilently in `mkv`). Left out: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "mse": {
             "description": "The browser can run Media Source Extensions (HLS through a script).",
             "type": "boolean"
+          },
+          "streamAudioCodecs": {
+            "description": "The codecs that play in the pieces of a stream (fragmented MP4), where that is fewer. Left out: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "streamVideoCodecs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "subtitles": {
             "description": "Subtitle formats the player renders itself (`vtt`, `srt`, `ass`, `pgs`).",
@@ -763,6 +820,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "notOut": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NotOut",
+                "description": "What was asked for (`status`) is not out yet; absent otherwise."
+              }
             ]
           },
           "onWatchlist": {
@@ -1158,6 +1226,17 @@
       "Home": {
         "description": "`GET /home`: continue watching, next up and the latest items per library.",
         "properties": {
+          "because": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HomeBecause",
+                "description": "Titles of the library like one the person watched lately (\"Because you watched ...\"). Only\nwhen there are enough of them."
+              }
+            ]
+          },
           "continueWatching": {
             "items": {
               "$ref": "#/components/schemas/Item"
@@ -1213,6 +1292,30 @@
           "continueWatching",
           "nextUp",
           "latest"
+        ],
+        "type": "object"
+      },
+      "HomeBecause": {
+        "description": "A row of the home with its reason.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id",
+            "description": "The film or series that was watched."
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "items"
         ],
         "type": "object"
       },
@@ -2845,6 +2948,17 @@
           "id": {
             "$ref": "#/components/schemas/Id"
           },
+          "itemId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Id",
+                "description": "The entry this file belongs to when it is not the one asked for: a version of the film in a\nfolder of its own. Matching it again names this id."
+              }
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -2884,6 +2998,63 @@
           "name",
           "size"
         ],
+        "type": "object"
+      },
+      "NextEpisode": {
+        "description": "`GET /items/{id}/next`: where a series goes on, or what follows an episode that is playing.",
+        "properties": {
+          "episode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Item",
+                "description": "Absent when nothing follows."
+              }
+            ]
+          },
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NextMode",
+                "description": "Only for a series."
+              }
+            ]
+          },
+          "season": {
+            "description": "Only for a series: every episode of the season `episode` stands in, in order. Absent when\nthere are more than 200; `GET /items?parentId=` has them page by page.",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "NextMode": {
+        "description": "Why a series goes on with this episode.",
+        "enum": [
+          "start",
+          "resume",
+          "next"
+        ],
+        "type": "string"
+      },
+      "NotOut": {
+        "description": "Something that is requested and not out yet.",
+        "properties": {
+          "on": {
+            "description": "`yyyy-mm-dd`; `null` while nobody knows the day.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "OptimizedInfo": {
@@ -3196,6 +3367,65 @@
         ],
         "type": "object"
       },
+      "PlanLevel": {
+        "description": "One quality of a film a player may move to while it plays.",
+        "properties": {
+          "bitrateKbps": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fileId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Id",
+                "description": "The file behind it (`original` and `file`)."
+              }
+            ]
+          },
+          "hdr": {
+            "type": "boolean"
+          },
+          "height": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stays the same while the level exists; the order is that of the list behind `levelsUrl`.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`original` (the file of this plan), `file` (another file of the same film), `prepared` (a copy the server made before) or\n`live` (converted while it plays).",
+            "type": "string"
+          },
+          "name": {
+            "description": "\"4K\", \"1080p\", \"720p\".",
+            "type": "string"
+          },
+          "width": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "bitrateKbps"
+        ],
+        "type": "object"
+      },
       "PlanPart": {
         "description": "One version of a file in a plan.\nOne file of a film in parts.",
         "properties": {
@@ -3236,6 +3466,10 @@
               "null"
             ]
           },
+          "automatic": {
+            "description": "With `levels`: nobody chose a quality. Then `maxBitrateKbps` is what the line carries and no limit, and `followLine` says\nwhether the list is to be played.",
+            "type": "boolean"
+          },
           "burnSubtitle": {
             "description": "Burn the chosen subtitle into the picture even when the client could draw it itself (a\nstyled track a player shows badly, a TV that hides tracks). Needs a conversion; the plan\nsays so in `subtitle` when it cannot be done.",
             "type": "boolean"
@@ -3256,6 +3490,13 @@
               "null"
             ]
           },
+          "failed": {
+            "description": "Ways of this file the player tried and could not play: the plan goes on with the next one.",
+            "items": {
+              "$ref": "#/components/schemas/PlayMethod"
+            },
+            "type": "array"
+          },
           "fileId": {
             "oneOf": [
               {
@@ -3268,6 +3509,10 @@
           },
           "itemId": {
             "$ref": "#/components/schemas/Id"
+          },
+          "levels": {
+            "description": "The client can play one list of qualities and move between them by itself (HLS): the answer names `levels` and `levelsUrl`.",
+            "type": "boolean"
           },
           "maxBitrateKbps": {
             "description": "What the client's line carries, in kbit/s. At or below 10000 the plan serves the\noptimized version (an HLS ladder) when the file has one.",
@@ -3284,6 +3529,10 @@
               "string",
               "null"
             ]
+          },
+          "probe": {
+            "description": "Only asked, nothing will be played for it: the answer is the same, and the session stays as\nits last real plan left it. Needs `play_session_id`.",
+            "type": "boolean"
           },
           "startMs": {
             "format": "int64",
@@ -3353,6 +3602,10 @@
           "fileId": {
             "$ref": "#/components/schemas/Id"
           },
+          "followLine": {
+            "description": "Only for a request with `automatic`: `levelsUrl` is what to play now. Else `url` is: the line carries the file many times over,\nor there is nothing to move between.",
+            "type": "boolean"
+          },
           "fonts": {
             "description": "Fonts attached to the file (MKV attachments), for a player that draws ASS itself. Served\nat `/play/{id}/fonts/{index}?sig=`.",
             "items": {
@@ -3364,6 +3617,29 @@
             "description": "One master playlist with the original (copy remux) and the optimized levels, for a player\nwhose own ABR switches between them. Present when the file has a ready ladder and the\nclient's line is under 30 Mbit/s (`maxBitrateKbps`).",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "levels": {
+            "description": "The qualities of this film, best first: what lies there, then what would be converted. Only for a request with `levels`.",
+            "items": {
+              "$ref": "#/components/schemas/PlanLevel"
+            },
+            "type": "array"
+          },
+          "levelsUrl": {
+            "description": "One HLS list with all of `levels`. The player moves between them by its own measure of the line.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lineKbps": {
+            "description": "What this person's line carried from this network the last time, in kbit/s.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -3743,6 +4019,15 @@
               "null"
             ]
           },
+          "lineKbps": {
+            "description": "What the line carries, in kbit/s, measured by the player from the pieces of this film. Kept for the next start.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "paused": {
             "type": "boolean"
           },
@@ -3925,6 +4210,9 @@
           "subtitle_extraction",
           "subtitle_burn_in",
           "not_probed",
+          "bitrate_unknown",
+          "dolby_vision_unconvertible",
+          "playback_failed",
           "unknown"
         ],
         "type": "string"
@@ -6674,6 +6962,44 @@
         }
       }
     },
+    "/admin/music-charts": {
+      "get": {
+        "operationId": "get_admin_musiccharts",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "put": {
+        "operationId": "put_admin_musiccharts",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/admin/music-lidarr": {
       "delete": {
         "operationId": "delete_admin_musiclidarr",
@@ -7043,6 +7369,44 @@
     "/admin/music-slskd/test": {
       "post": {
         "operationId": "post_admin_musicslskd_test",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/admin/music-sound": {
+      "get": {
+        "operationId": "get_admin_musicsound",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patch_admin_musicsound",
         "responses": {
           "200": {
             "description": "OK"
@@ -8696,6 +9060,26 @@
         }
       }
     },
+    "/admin/tasks/night-window": {
+      "put": {
+        "operationId": "put_admin_tasks_nightwindow",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/admin/tasks/{name}/cancel": {
       "post": {
         "operationId": "post_admin_tasks_name_cancel",
@@ -8893,6 +9277,24 @@
       }
     },
     "/admin/update/run": {
+      "delete": {
+        "operationId": "delete_admin_update_run",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
       "post": {
         "operationId": "post_admin_update_run",
         "responses": {
@@ -9119,6 +9521,44 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/admin/watch-sync": {
+      "get": {
+        "operationId": "get_admin_watchsync",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "put": {
+        "operationId": "put_admin_watchsync",
         "responses": {
           "200": {
             "description": "OK"
@@ -10299,6 +10739,43 @@
         }
       }
     },
+    "/items/{id}/next": {
+      "get": {
+        "operationId": "get_items_id_next",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NextEpisode"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/items/{id}/people": {
       "get": {
         "operationId": "get_items_id_people",
@@ -11358,6 +11835,26 @@
         }
       }
     },
+    "/me/plays": {
+      "post": {
+        "operationId": "post_me_plays",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/me/scrobbling": {
       "delete": {
         "operationId": "delete_me_scrobbling",
@@ -11525,6 +12022,82 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/me/watch-sync": {
+      "delete": {
+        "operationId": "delete_me_watchsync",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_me_watchsync",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "put": {
+        "operationId": "put_me_watchsync",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/me/watch-sync/simkl/start": {
+      "post": {
+        "operationId": "post_me_watchsync_simkl_start",
         "responses": {
           "200": {
             "description": "OK"
@@ -12452,6 +13025,144 @@
         }
       }
     },
+    "/music/request-groups": {
+      "get": {
+        "operationId": "get_music_requestgroups",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/music/request-groups/{id}": {
+      "delete": {
+        "operationId": "delete_music_requestgroups_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_music_requestgroups_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/music/request-groups/{id}/approve": {
+      "post": {
+        "operationId": "post_music_requestgroups_id_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/music/request-groups/{id}/decline": {
+      "post": {
+        "operationId": "post_music_requestgroups_id_decline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/music/requests": {
       "get": {
         "operationId": "get_music_requests",
@@ -13070,6 +13781,44 @@
         }
       }
     },
+    "/play/{id}/levels/{*rest}": {
+      "get": {
+        "operationId": "get_play_id_levels_rest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rest",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/play/{id}/optimized/{*rest}": {
       "get": {
         "operationId": "get_play_id_optimized_rest",
@@ -13521,6 +14270,46 @@
         }
       }
     },
+    "/playlists/import": {
+      "post": {
+        "operationId": "post_playlists_import",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/playlists/import/preview": {
+      "post": {
+        "operationId": "post_playlists_import_preview",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/playlists/{id}": {
       "delete": {
         "operationId": "delete_playlists_id",
@@ -13705,6 +14494,96 @@
         }
       }
     },
+    "/playlists/{id}/missing": {
+      "get": {
+        "operationId": "get_playlists_id_missing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/playlists/{id}/missing/remove": {
+      "post": {
+        "operationId": "post_playlists_id_missing_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/playlists/{id}/missing/request": {
+      "post": {
+        "operationId": "post_playlists_id_missing_request",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
     "/requests": {
       "get": {
         "operationId": "get_requests",
@@ -13784,6 +14663,224 @@
       },
       "put": {
         "operationId": "put_requests_auto",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions": {
+      "get": {
+        "operationId": "get_requests_deletions",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_requests_deletions",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions/item/{id}": {
+      "get": {
+        "operationId": "get_requests_deletions_item_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions/{id}/approve": {
+      "post": {
+        "operationId": "post_requests_deletions_id_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions/{id}/decline": {
+      "post": {
+        "operationId": "post_requests_deletions_id_decline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions/{id}/done": {
+      "post": {
+        "operationId": "post_requests_deletions_id_done",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions/{id}/files": {
+      "get": {
+        "operationId": "get_requests_deletions_id_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/deletions/{id}/withdraw": {
+      "post": {
+        "operationId": "post_requests_deletions_id_withdraw",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -14268,6 +15365,64 @@
     "/requests/{id}/approve": {
       "post": {
         "operationId": "post_requests_id_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      }
+    },
+    "/requests/{id}/complete": {
+      "delete": {
+        "operationId": "delete_requests_id_complete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error body {code, message, requestId, number}"
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_requests_id_complete",
         "parameters": [
           {
             "in": "path",

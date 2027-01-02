@@ -273,6 +273,8 @@ impl Cell<'_> {
             subtitle_index: None,
             burn_subtitle: false,
             video_transcode_allowed: self.switch,
+            dv5_convertible: false,
+            failed: &[],
         };
         let d = if !self.ffmpeg {
             DirectPlayDecider.decide(&input)
@@ -296,6 +298,7 @@ impl Cell<'_> {
                 transcoder: self.ffmpeg,
                 switch: self.switch,
                 right: self.right,
+                dv5: false,
             },
         )
     }
@@ -644,6 +647,7 @@ fn an_app_that_wants_no_conversion_or_says_nothing_is_named() {
         transcoder: true,
         switch: true,
         right: true,
+        dv5: false,
     };
     let mut p = ClientProfile::new(&CLIENTS[2].profile);
     p.max_bitrate = Some(8_000_000);
@@ -726,6 +730,8 @@ fn a_file_not_read_yet_does_not_slip_past_the_limit() {
             subtitle_index: None,
             burn_subtitle: false,
             video_transcode_allowed: switch,
+            dv5_convertible: false,
+            failed: &[],
         };
         let d = if ffmpeg {
             LadderDecider { transcoder: true }.decide(&input)
@@ -825,6 +831,8 @@ fn real_files_without_a_rate_keep_the_limit() {
                 subtitle_index: None,
                 burn_subtitle: false,
                 video_transcode_allowed: true,
+                dv5_convertible: false,
+                failed: &[],
             });
             let swiftly = d.method == PlayMethod::Transcode;
             assert_eq!(swiftly, converts, "Swiftly API: {name} at {limit}: {d:?}");
@@ -834,6 +842,7 @@ fn real_files_without_a_rate_keep_the_limit() {
                 transcoder: true,
                 switch: true,
                 right: true,
+                dv5: false,
             };
             let v = judge(&src, Some(&p), None, rules);
             let jellyfin = v.decision.as_ref().is_some_and(|d| d.video == Vid::H264);

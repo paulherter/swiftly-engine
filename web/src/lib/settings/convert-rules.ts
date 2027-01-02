@@ -1,5 +1,5 @@
 // What the server found out about its graphics cards, and its smaller copies, in words.
-import type { DeviceReport, OptimizedVersion } from '../api/admin';
+import type { DeviceReport, HardwareView, OptimizedVersion } from '../api/admin';
 import { lang, t } from '../i18n';
 
 const CODECS = [['h264', 'H.264'], ['hevc8', 'HEVC'], ['hevc10', 'HEVC 10-bit'], ['av1', 'AV1'], ['vp9', 'VP9']] as const;
@@ -17,6 +17,16 @@ const HINTS: Record<string, string> = {
 };
 /** Why a card does not work; '' when there is simply none. */
 export const cardProblem = (hint: string | null | undefined): string => (!hint || hint === 'no_render_node' ? '' : t(HINTS[hint] ?? 'Die Hardware-Prüfung hat ein Problem gemeldet.'));
+
+/** The row "Grafikkarte": the card in use, else why there is none. */
+export function cardName(hw: HardwareView | null): string {
+  if (!hw) return '';
+  if (hw.testing) return t('Wird geprüft …');
+  const all = hw.report?.devices ?? [];
+  const d = all.find((x) => x.method) ?? all[0];
+  return d ? (d.name ?? d.vendor) : t('Keine');
+}
+export const cardTrouble = (hw: HardwareView | null): string | undefined => cardProblem(hw?.report?.hint ?? hw?.report?.devices.find((d) => d.errors.length && !d.method)?.errors[0]?.hint) || undefined;
 
 /** Offered numbers as a list; the saved one joins them when it is another. */
 export const numbers = (offered: number[], saved: number, word: (n: number) => string): [number, string][] => [...new Set([...offered, saved])].sort((a, b) => a - b).map((n) => [n, word(n)]);

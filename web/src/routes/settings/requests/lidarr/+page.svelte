@@ -11,6 +11,7 @@
   import { bare } from '#lib/settings/arr-rules';
   import Choice from '#lib/settings/Choice.svelte';
   import Form from '#lib/settings/Form.svelte';
+  import KeepCharts from '#lib/settings/KeepCharts.svelte';
   import { lidarr } from '#lib/settings/lidarr.svelte';
   import { MONITOR, MONITOR_NEW, oneFolder, oneOf } from '#lib/settings/lidarr-rules';
   import { href } from '#lib/settings/pages';
@@ -41,29 +42,26 @@
 
 <Wait {view} again={() => void lidarr.load()}>
   {#snippet children(x)}
-    <Cells title={t('Verbindung')} number={probe?.state === 'bad' ? probe.number : undefined}>
-      <Cell n="link" title={t('Adresse')} value={bare(x.url)} end="go" onclick={() => (sheet = true)} />
-      <Cell n="key" title={t('API-Schlüssel')} value="••••••••••••" end="go" onclick={() => (sheet = true)} />
-      <Cell n="sync" title={t('Verbindung prüfen')} verb={t('Prüfen')} sub={probe?.why} badSub={probe?.state === 'bad'} value={word} badValue={probe?.state === 'bad'} disabled={probe?.state === 'wait'} onclick={() => void lidarr.test(true)} />
+    <Cells number={probe?.state === 'bad' ? probe.number : undefined}>
+      <Cell n="link" title={t('Verbindung')} sub={probe?.why ?? bare(x.url)} badSub={probe?.state === 'bad'} value={word} badValue={probe?.state === 'bad'} end="go" verb={t('Ändern')} onclick={() => (sheet = true)} />
+      <Cell n="requests" title={t('Musik anfragen')} on={x.enabled} onclick={() => lidarr.set({ enabled: !x.enabled })} />
     </Cells>
     <Cells title={t('Vorgaben')}>
       <Choice n="sliders" title={t('Qualitätsprofil')} list={oneOf(lists?.qualityProfiles, x.qualityProfileId)} value={x.qualityProfileId} disabled={!lists} change={(v) => lidarr.set({ qualityProfileId: v })} />
       <Choice n="tag" title={t('Metadatenprofil')} list={oneOf(lists?.metadataProfiles, x.metadataProfileId)} value={x.metadataProfileId} disabled={!lists} change={(v) => lidarr.set({ metadataProfileId: v })} />
       <Choice n="folder" title={t('Zielordner')} list={oneFolder(lists?.rootFolders, x.rootFolder)} value={x.rootFolder} disabled={!lists} change={(v) => lidarr.set({ rootFolder: v })} />
+      <Cell n="person" title={t('Wer angefragt hat, als Tag')} on={x.tagRequests ?? false} onclick={() => lidarr.set({ tagRequests: !(x.tagRequests ?? false) })} />
     </Cells>
     <Cells title={t('Wenn jemand einen Künstler anfragt')}>
       <Choice n="stack" title={t('Alben')} list={MONITOR()} value={x.monitor} change={(v) => lidarr.set({ monitor: v })} />
       <Choice n="cal" title={t('Spätere Alben')} list={MONITOR_NEW()} value={x.monitorNewItems} change={(v) => lidarr.set({ monitorNewItems: v })} />
     </Cells>
-    <Cells foot={t('Lidarr holt ganze Alben und Künstler, keine einzelnen Lieder.')}>
-      <Cell n="requests" title={t('Musik anfragen')} on={x.enabled} onclick={() => lidarr.set({ enabled: !x.enabled })} />
-      {#if x.enabled}<Cell n="gauge" title={t('Limits und Rechte')} end="go" href={href('requests/limits')} />{/if}
-    </Cells>
+    {#if x.enabled}<KeepCharts profiles={lists?.qualityProfiles} />{/if}
     <Cells><Cell n="trash" tone="kill" title={t('{name} entfernen', { name: 'Lidarr' })} onclick={() => void drop()} /></Cells>
     {#if sheet}
       <Form
         title="Lidarr"
-        ok={t('Speichern')}
+        ok={probe?.state === 'bad' ? t('Nochmal') : t('Speichern')}
         fields={[
           { key: 'url', label: t('Adresse'), type: 'url', value: x.url },
           { key: 'key', label: t('API-Schlüssel'), type: 'password', placeholder: '••••••••••••', may: true }

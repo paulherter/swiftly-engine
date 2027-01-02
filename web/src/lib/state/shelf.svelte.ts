@@ -4,6 +4,8 @@ import type { LibraryFilter, Sorting } from '../library-rules';
 class ShelfState {
   sort = $state<Sorting>('latest');
   turned = $state(false);
+  /** the random order that stays while the page is open; picking it again rolls anew */
+  seed = $state(1);
   filter = $state<LibraryFilter>('all');
 }
 export const shelf = new ShelfState();

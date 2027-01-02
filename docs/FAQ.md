@@ -27,12 +27,13 @@ Apps whose video player cannot send a sign-in header (Findroid, Finamp) open the
 Yes. Use another port for one of them (`8097:8096`) and turn off discovery on one (`SWIFTLY_DISCOVERY=false`), because both
 answer on UDP 7359.
 
-## Why is video conversion off?
+## Does the server convert video?
 
-A new server never converts video unless you turn it on. Files a client can play as they are, or with only the sound
-converted, play normally: sound (music, offline copies, the sound of a film) is converted for everyone who may convert,
-whatever the switch says. When a video needs conversion, the app is told why and an admin sees where to switch it on. Servers
-that already had libraries keep it on. Turn it on in Settings > Transcoding; the hardware test is on the same page.
+Yes, when it is switched on and a device or browser cannot play a file as it is, and only as much as it needs: often it is enough to pack the file
+differently or to convert only the sound, which costs next to nothing. A new server switches the
+conversion of pictures on by itself once its graphics chip passed the test. A new server without one, and a server that was
+running before, keep it off until an admin switches it on in Settings > Transcoding. While it is off, the app is told why such a
+film does not play.
 
 ## Does it need a graphics chip?
 
@@ -59,7 +60,7 @@ Release builds already bring a TMDB key, so nothing is needed. If you prefer you
 
 ## How do I get the German public broadcasters without clicking?
 
-Channel packs are hidden in this beta. Bring them back first (see "Where are scrobbling and the other extras?"), then switch
+Channel packs are hidden in this beta. Bring them back first (see "Where are the extras?"), then switch
 on "Öffentlich-rechtliche Sender" under Settings > Live TV. Without a login (a test instance, a
 provisioned install) set `SWIFTLY_LIVETV_PRESETS=oeffentlich-rechtlich` (a comma list of list ids). The lists are
 switched on at every start if they are not on yet; the variable never switches one off.
@@ -143,6 +144,9 @@ of this beta, so leave it off unless you only want to look at them.
 The server measures at night how loud your songs without a ReplayGain tag are, so that apps can play every album equally loud. It pauses
 while somebody watches or listens. `PATCH /swiftly/v1/admin/music-loudness` with `{"enabled": false}` switches it off ([API](API.md)).
 
+It also listens to three short pieces of every song, so that a radio and "similar" find music that sounds alike. That happens on your server
+only, at the same quiet times. `PATCH /swiftly/v1/admin/music-sound` with `{"enabled": false}` switches it off.
+
 ## Which music apps work, and how do I sign in?
 
 Any app that speaks OpenSubsonic (Subsonic, Navidrome) or the Jellyfin API. No plugin and no second account:
@@ -169,10 +173,17 @@ for now it is made through the [API](API.md#opensubsonic-music-apps-under-rest).
 For these apps the server keeps everybody's password encrypted. An administrator can switch that off under Settings > Connections:
 the saved passwords are deleted, and apps that send only the check value then work with an app password only.
 
-## Where are scrobbling and the other extras?
+## How do I link Last.fm, ListenBrainz or Simkl?
+
+Settings > Account > Linked accounts. ListenBrainz takes the token from your profile there. Last.fm and Simkl need a key that the
+administrator enters once in the same place: for Last.fm the API key and secret from last.fm/api/account/create, for Simkl the client ID
+of an app from simkl.com/settings/developer (type "TV, devices & command line"). Music goes to Last.fm and ListenBrainz, films and series
+to Simkl. Simkl first shows how many titles are new on each side and changes nothing until you agree; it never unmarks anything.
+
+## Where are the extras?
 
 The beta hides what most people do not need, so there are fewer switches that can go wrong:
-scrobbling, channel packs, request override rules and the automatic request, incoming webhooks and
+channel packs, request override rules and the automatic request, incoming webhooks and
 scheduled calls, and fixed limits for video conversion. Their code is still there. A server that already used one of them keeps it.
 Request rules that came over in a move from Seerr work at once, but their page shows up only with the switch.
 To bring all of them back, an administrator switches on Settings > System > Hidden features
@@ -241,13 +252,14 @@ server has no account system and no telemetry.
 
 ## Does it update itself?
 
-No. It looks once a day for a newer version and tells the administrators (`SWIFTLY_UPDATE_CHECK=false` switches this off). In this beta you
-install it by pulling the new image, see [Updating](../README.md#updating); an update button comes in a later beta. The
+No. It looks once a day for a newer version and tells the administrators (`SWIFTLY_UPDATE_CHECK=false` switches this off).
+You pull the new image yourself, see [Updating](../README.md#updating). The server never gets access to Docker for this. The
 database is migrated on start, after a checked backup; an older server refuses to open a database from a newer version.
 
 ## Can I use it outside my home?
 
-Yes. Never open the port of the server (8096) directly to the internet: put Caddy or another reverse proxy with HTTPS in front, or use a VPN.
+Yes. Never open port 8096 to the internet: let the server get a certificate for your domain and open its HTTPS port, put Caddy or another
+reverse proxy with HTTPS in front, or use a VPN. [Own domain and HTTPS](OWN-DOMAIN.md) shows both ways step by step.
 
 **The setup.** [caddy.yml](compose/caddy.yml) is a complete Compose file for Docker on Linux: the server and Caddy, both on the network of
 the host. There the real address of every visitor arrives, and nothing else has to be set. With `ports:` instead of `network_mode: host`
@@ -264,9 +276,9 @@ replace it with an address of their own: the server can not tell home and outsid
    ```
 
 2. The server trusts it. A proxy on the same machine that calls `127.0.0.1` is trusted already, when the server is on the network of the
-   host too. For every other one write its address, as the server sees it, into the file `engine.toml` in the config folder (create it if it
-   is not there) and restart: `trusted_proxies = ["192.168.1.10"]`. List the proxy only, not your whole home network. For a proxy in a
-   container give that container a fixed address. Without this everybody behind the proxy counts as outside, at home too.
+   host too. Every other one shows up in Settings > Connections > Remote access with its address: press "Trust". Or write it into the file
+   `engine.toml` in the config folder and restart: `trusted_proxies = ["192.168.1.10"]`. List the proxy only, not your whole home network.
+   Without this everybody behind the proxy counts as outside, at home too.
 
 **Check it** after the setup, signed out. First at home: open `http://192.168.1.30:8096/Users/Public` in a browser, with the address of your
 server. It must show names of accounts. With `[]` the check from outside proves nothing, because that is also the answer when every account

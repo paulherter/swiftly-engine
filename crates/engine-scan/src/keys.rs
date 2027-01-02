@@ -127,12 +127,14 @@ pub fn episode_key(series_key: &str, season: u32, episode: u32) -> String {
     format!("{series_key}:S{season}E{episode}")
 }
 
+/// `artist` is the [`norm`] of the name, with what tells this artist from others of that name.
 pub fn artist_key(artist: &str) -> String {
-    format!("name:artist:{}", norm(artist))
+    format!("name:artist:{artist}")
 }
 
+/// `artist` as in [`artist_key`].
 pub fn album_key(artist: &str, album: &str) -> String {
-    format!("name:album:{}:{}", norm(artist), norm(album))
+    format!("name:album:{artist}:{}", norm(album))
 }
 
 pub fn track_key(album_key: &str, disc: u32, no: u32, title: &str) -> String {

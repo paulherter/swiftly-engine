@@ -23,7 +23,7 @@
   const opened = performance.now();
   let menu = false;
   function beside(e: MouseEvent) {
-    if (menu || here.unsaved || e.detail > 1 || e.timeStamp - opened < 500) return; // as in parts/Sheet.svelte
+    if (menu || e.detail > 1 || e.timeStamp - opened < 500) return; // as in parts/Sheet.svelte
     shut();
   }
 </script>
@@ -35,7 +35,7 @@
 
 <svelte:window onpointerdowncapture={() => (menu = !!document.querySelector('.s-menu'))} />
 
-<div bind:this={el} class="over" class:still class:out={here.leaving} inert={here.leaving} oninput={(e) => here.typing(e)} onsubmit={() => here.sending()}>
+<div bind:this={el} class="over" class:still class:out={here.leaving} inert={here.leaving}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   {#if here.wide}<div class="beside" onclick={beside}></div>{/if}
   <Frame>{@render inner(0)}</Frame>

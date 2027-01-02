@@ -104,7 +104,8 @@ export const unmatchedSorted = (r: ImportReport) => [...r.unmatched].sort((a, b)
 export const IMPORT_DIR = '/config/import';
 /** Where the old server's own folder can be mounted read-only. */
 export const MOUNT_DIR = '/import';
-export const looksLikeImportPath = (p: string) => [IMPORT_DIR, MOUNT_DIR].some((d) => p.trim().startsWith(d + '/')) && !p.includes('..');
+/** `found`: what the server named itself is right wherever it lies (without a container the folder has another name). */
+export const looksLikeImportPath = (p: string, found: readonly string[] = []) => found.includes(p.trim()) || [IMPORT_DIR, MOUNT_DIR].some((d) => p.trim().startsWith(d + '/')) && !p.includes('..');
 
 /** Something to show or to do; otherwise the people come right away. */
 export const worthShowing = (p: LibrariesReport) => p.leftOut.length > 0 || p.libraries.some((l) => l.action !== 'keep');

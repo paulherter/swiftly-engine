@@ -8,6 +8,7 @@ use std::time::Duration;
 use engine_api_swiftly::HealthBoard;
 use engine_core::{Core, TitleSight};
 use engine_db::Store;
+use engine_domain::delete_asks::{DeleteAsk, DeleteAskRepo, DeleteAskState};
 use engine_domain::issues::IssueRepo;
 use engine_domain::notice::{Notice, NoticeDevice};
 use engine_domain::requests::{RequestKind, RequestRepo, RequestRights, TitleRatingRepo};
@@ -219,10 +220,7 @@ impl Facts {
             self.store.rights(user, p.is_administrator)
         };
         // Nothing in the library is closed to this person, so nothing could be.
-        let sees_all = p.enable_all_folders
-            && p.parental_rating.is_none()
-            && p.block_unrated_items.is_empty()
-            && !p.has_tag_rules();
+        let sees_all = p.enable_all_folders && !p.is_limited();
         // A title outside the library: only the age limit speaks about it, by the rating the server
         // knows. The list of requests follows the same rule; who decides about requests sees them all.
         let decides = rights.manage() || rights.manage_issues();
@@ -231,6 +229,9 @@ impl Facts {
                 return true;
             }
             let about = match (n.request_id, n.issue_id) {
+                (Some(r), _) if n.event.is_delete_request() => DeleteAskRepo::get(&self.store.0, r)
+                    .ok()
+                    .and_then(|r| Some((r.kind.video()?, r.tmdb_id?))),
                 (Some(r), _) => RequestRepo::get(&self.store.0, r)
                     .ok()
                     .and_then(|r| Some((r.kind, r.tmdb_id?))),
@@ -269,10 +270,17 @@ impl Facts {
                 use NotifyEvent as E;
                 let about = subjects.get(&n.id);
                 let own = about.is_some_and(|s| s.owner == user);
+                // Nobody waits for a song the charts brought.
+                let by_charts = |n: &Notice| {
+                    n.request_id
+                        .is_some_and(|r| engine_requests::asked_by_charts(&self.store.0, r))
+                };
                 let right = match n.event {
                     E::Test => return true,
                     // About the server itself: no title, only a right.
                     E::UpdateAvailable | E::PasswordNeeded => return p.is_administrator,
+                    // Written for this one person, without a title.
+                    E::AccountRefused => return true,
                     E::PluginMessage => return n.item_id.is_none() || open(n.item_id),
                     E::NewEpisode => return open(n.item_id),
                     // Rows from before the album's id went along tell nothing that could be closed to somebody
@@ -286,10 +294,19 @@ impl Facts {
                         own || rights.view_all()
                     }
                     E::RequestPending => rights.manage(),
+                    // Taken back: there is nothing to decide any more.
+                    E::DeleteRequestPending => {
+                        rights.manage()
+                            && n.request_id.is_some_and(|r| {
+                                DeleteAskRepo::get(&self.store.0, r)
+                                    .is_ok_and(|a| a.state != DeleteAskState::Withdrawn)
+                            })
+                    }
+                    E::DeleteRequestDone | E::DeleteRequestDeclined => own,
                     E::MusicRequestApproved
                     | E::MusicRequestAvailable
-                    | E::MusicRequestDeclined => own,
-                    E::MusicRequestFailed => own || decides_music(),
+                    | E::MusicRequestDeclined => own && !by_charts(n),
+                    E::MusicRequestFailed => (own || decides_music()) && !by_charts(n),
                     E::MusicRequestPending => decides_music(),
                     E::IssueCreated => rights.manage_issues(),
                     E::IssueComment | E::IssueResolved => {
@@ -407,6 +424,10 @@ impl Facts {
                     }
                 })
             }
+            E::DeleteRequestPending | E::DeleteRequestDone | E::DeleteRequestDeclined => {
+                let a = DeleteAskRepo::get(&self.store.0, n.request_id?).ok()?;
+                a.kind.video().map(|k| video(k, a.tmdb_id, None))
+            }
             _ => match (n.request_id, n.issue_id) {
                 (Some(r), _) => {
                     let r = RequestRepo::get(&self.store.0, r).ok()?;
@@ -430,6 +451,10 @@ impl NoticeFacts for Facts {
             .into_iter()
             .filter_map(|(id, s)| (s == TitleSight::Open).then_some(id))
             .collect()
+    }
+
+    fn unread(&self, titles: &[Id]) -> bool {
+        engine_domain::MetaRepo::any_unread(&self.store.0, titles).unwrap_or(false)
     }
 
     fn may_see(&self, user: Id, rows: &[Notice]) -> Vec<bool> {
@@ -475,6 +500,13 @@ impl NoticeFacts for Facts {
             .filter(|u| !u.policy.is_disabled && Lookup::manages(&self.store, u.id, false))
             .map(|u| u.id)
             .collect()
+    }
+
+    fn delete_ask(&self, id: Id) -> Option<(DeleteAsk, String)> {
+        let ask = DeleteAskRepo::get(&self.store.0, id).ok()?;
+        let first = ask.people.first().map(|p| p.user_id);
+        let name = first.and_then(|u| UserRepo::get(&self.store.0, u).ok()?);
+        Some((ask, name.map_or_else(String::new, |u| u.name)))
     }
 
     fn music_managers(&self) -> Vec<Id> {
@@ -561,6 +593,28 @@ impl NoticeFacts for Facts {
 
     fn music_request(&self, id: Id) -> Option<MusicBrief> {
         use engine_domain::music_requests::MusicRequestRepo;
+        use engine_domain::playlist_import::{GroupState, PlaylistImportRepo};
+        use engine_domain::requests::RequestState;
+        // A whole playlist is asked for and decided once; its songs say nothing of their own.
+        if let Ok(Some(p)) = self.store.0.import(id) {
+            return Some(MusicBrief {
+                state: match p.group {
+                    GroupState::Pending => RequestState::Pending,
+                    GroupState::Running => RequestState::Approved,
+                    GroupState::Declined => RequestState::Declined,
+                    GroupState::None => return None,
+                },
+                owner: p.owner,
+                approved_by: p.approved_by,
+                title: p.name,
+                artist: None,
+                kind: "playlist".to_owned(),
+                error: None,
+            });
+        }
+        if self.store.0.in_group(id).unwrap_or(false) {
+            return None;
+        }
         let r = MusicRequestRepo::get(&self.store.0, id).ok()?;
         Some(MusicBrief {
             state: r.state,

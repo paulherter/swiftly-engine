@@ -12,12 +12,14 @@ mod listen;
 mod listenbrainz;
 mod outcome;
 mod service;
+pub mod simkl;
 mod tracker;
 
 pub use listen::{Listen, TrackLookup, TrackMeta};
 pub use outcome::Outcome;
 pub use service::{
-    AccountView, AdminConfig, AdminPatch, ScrobbleConfig, Scrobbler, md5_hex, percent_encode,
+    AccountView, AdminConfig, AdminPatch, OnRefused, ScrobbleConfig, Scrobbler, md5_hex,
+    percent_encode,
 };
 pub use tracker::{MAX_NEEDED_MS, MIN_TRACK_MS, needed_ms};
 

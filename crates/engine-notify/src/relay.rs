@@ -672,7 +672,8 @@ impl Relay {
             title: w.title,
             sub: w.sub,
             item_id: text(n.item_id),
-            request_id: text(n.request_id),
+            // Apps open this as a request to load something.
+            request_id: text(n.request_id.filter(|_| !n.event.is_delete_request())),
             issue_id: text(n.issue_id),
             created_at: n.created_at,
         };

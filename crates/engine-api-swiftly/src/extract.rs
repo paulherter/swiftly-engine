@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
+use engine_api_jellyfin::big::Place;
 use engine_api_jellyfin::extract::Peer;
 use engine_core::Session;
 use engine_domain::EngineError;
@@ -39,6 +40,8 @@ pub struct Authed {
     pub token: String,
     /// The client is on the LAN (the Jellyfin adapter's `Peer` rule).
     pub local: bool,
+    /// Where the request came from, as the line speeds are kept (`Core::line_of`).
+    pub from: String,
 }
 
 impl FromRequestParts<V1State> for Authed {
@@ -93,6 +96,7 @@ impl FromRequestParts<V1State> for Authed {
         let (local, place) = (peer.local, peer.place());
         let core = state.core.clone();
         let t = token.clone();
+        let from = peer.key.clone();
         let session = tokio::task::spawn_blocking(move || core.authenticate(&t, Some(&peer.key)))
             .await
             .map_err(|_| ApiError(EngineError::Io("join".into())))??;
@@ -110,7 +114,21 @@ impl FromRequestParts<V1State> for Authed {
             session,
             token,
             local,
+            from,
         })
+    }
+}
+
+/// [`Authed`] with the place for a large body (`engine_api_jellyfin::big`), taken before the body is read.
+pub struct AuthedBig(pub Authed, pub Place);
+
+impl FromRequestParts<V1State> for AuthedBig {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &V1State) -> Result<Self, ApiError> {
+        let a = Authed::from_request_parts(parts, state).await?;
+        let place = engine_api_jellyfin::big::place(a.session.user.id)?;
+        Ok(AuthedBig(a, place))
     }
 }
 

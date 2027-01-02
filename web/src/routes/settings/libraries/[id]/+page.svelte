@@ -9,22 +9,26 @@
   import { ask } from '#lib/parts/ask';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
-  import type { SignName } from '#lib/parts/Sign.svelte';
   import { toast } from '#lib/parts/toast';
   import Choice from '#lib/settings/Choice.svelte';
+  import DetailRow from '#lib/settings/DetailRow.svelte';
   import Form from '#lib/settings/Form.svelte';
   import { goto } from '#lib/settings/go';
-  import { infoChoices, libraryTrouble } from '#lib/settings/library-rules';
+  import { infoChoices, libraryDetails, libraryTrouble, nfoChoices, nfoOf, nfoPatch, PREPARED, preparedList, preparedPatch, preparedWord, type Prepared } from '#lib/settings/library-rules';
+  import MusicUpload from '#lib/settings/MusicUpload.svelte';
   import { missingCount } from '#lib/settings/missing-rules';
   import { href } from '#lib/settings/pages';
   import { place } from '#lib/settings/place.svelte';
+  import PickSheet from '#lib/settings/PickSheet.svelte';
   import Wait from '#lib/settings/Wait.svelte';
+  import { features } from '#lib/state/features.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
 
   const id = here.at?.params.id ?? '';
   type Data = { library: AdminLibrary; options: LibraryOptions; missing: number };
   let view = $state<Load<Data>>(loading);
   let naming = $state(false);
+  let preparing = $state(false);
   let removing = $state(false);
   const find = async () => {
     const l = (await admin.libraries()).find((x) => x.id === id);
@@ -67,6 +71,10 @@
       toast(t('Das hat nicht geklappt'), 'warn');
     }
   }
+  function prepare(now: Prepared[]) {
+    const patch = view.kind === 'ready' ? preparedPatch(view.data.options, now) : {};
+    if (Object.keys(patch).length) void save(patch);
+  }
   async function rename(v: Record<string, string>) {
     try {
       const { name } = await v1.renameLibrary(id, v.name.trim());
@@ -100,10 +108,8 @@
       toast(t('Das hat nicht geklappt'), 'warn');
     }
   }
-  type Flag = 'nfoRead' | 'nfoWrite' | 'chapterImages' | 'trickplay' | 'introDetection' | 'watch';
 </script>
 
-{#snippet flag(o: LibraryOptions, key: Flag, n: SignName, title: string, sub?: string)}<Cell {n} {title} {sub} on={o[key]} onclick={() => void save({ [key]: !o[key] })} />{/snippet}
 
 <Wait {view} again={() => void load()}>
   {#snippet children({ library, options, missing })}
@@ -115,23 +121,22 @@
     <Cells title={t('Einlesen')}>
       <Cell n="reload" title={reading ? t('Wird gelesen …') : t('Neu einlesen')} verb={t('Einlesen|Verb')} sub={libraryTrouble(library) || undefined} badSub disabled={reading} onclick={() => void scan()} />
       {#if missing}<Cell n="eyeOff" title={missingCount(missing)} end="go" href={href(`libraries/${id}/missing`)} />{/if}
-      {@render flag(options, 'watch', 'eye', t('Ordner beobachten'))}
-      {@render flag(options, 'nfoRead', 'doc', t('NFO-Dateien lesen'))}
-      {@render flag(options, 'nfoWrite', 'pencil', t('NFO-Dateien schreiben'), t('Wenn du einen Titel bearbeitest'))}
-    </Cells>
-    <Cells title={t('Beim Abspielen')}>
-      {@render flag(options, 'chapterImages', 'image', t('Kapitelbilder'))}
-      {@render flag(options, 'trickplay', 'film2', t('Vorschau beim Spulen'))}
-      {@render flag(options, 'introDetection', 'ffO', t('Intro und Abspann finden'))}
+      <Choice n="doc" title={t('NFO-Dateien')} list={nfoChoices(options)} value={nfoOf(options)} change={(v) => void save(nfoPatch(v))} />
+      {#if library.kind !== 'music'}<Cell n="film2" title={t('Vorbereiten')} value={preparedWord(options)} end="menu" onclick={() => (preparing = true)} />{/if}
     </Cells>
     <Cells title={t('Infos')} foot={t('Gilt für alles, was ab jetzt gelesen wird.')}>
       <Choice n="globe" title={t('Sprache')} list={infoChoices('language', options.language)} value={options.language ?? ''} change={(language) => void save({ language })} />
-      <Choice n="home" title={t('Land')} list={infoChoices('region', options.country)} value={options.country ?? ''} change={(country) => void save({ country })} />
     </Cells>
+    {#if library.kind === 'music' && features.musicFetch}<MusicUpload library={id} />{/if}
+    <DetailRow to={`libraries/${id}`} own={libraryDetails(options)} />
     <Cells><Cell n="trash" tone="kill" title={removing ? t('Wird entfernt …') : t('Mediathek entfernen')} disabled={removing} onclick={() => void remove(library.name)} /></Cells>
   {/snippet}
 </Wait>
 
+{#if preparing && view.kind === 'ready'}
+  {@const o = view.data.options}
+  <PickSheet title={t('Vorbereiten')} list={preparedList()} chosen={PREPARED.filter((k) => o[k])} done={(now) => ((preparing = false), prepare(now))} />
+{/if}
 {#if naming && view.kind === 'ready'}
   <Form
     title={t('Name der Mediathek')}

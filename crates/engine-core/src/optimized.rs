@@ -179,8 +179,7 @@ impl Core {
     /// convert video at all ("Live-Transcoding"): one switch above the other.
     pub fn optimize_on(&self) -> bool {
         let st = self.settings();
-        st.get_bool(Key::OptimizeEnabled).unwrap_or(false)
-            && st.get_bool(Key::TranscodingEnabled).unwrap_or(false)
+        st.get_bool(Key::OptimizeEnabled).unwrap_or(false) && self.transcoding_enabled()
     }
 
     /// The finished pre-made copy of a file as the API shows it: `(levels, ready_at ms)`. One
@@ -661,10 +660,16 @@ impl Core {
                 content_type: "video/mp4",
                 body,
             },
-            _ => ServedFile {
-                content_type: "video/iso.segment",
-                body,
-            },
+            _ => {
+                // The level before may still be converting: it is not needed beside a copy that lies here.
+                if let Some(t) = self.inner.transcoder.as_ref() {
+                    t.end_if_quiet(&session.user.to_string(), &session.id);
+                }
+                ServedFile {
+                    content_type: "video/iso.segment",
+                    body,
+                }
+            }
         })
     }
 }

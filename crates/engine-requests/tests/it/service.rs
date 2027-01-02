@@ -77,7 +77,11 @@ impl ArrApi for FakeApi {
         } else {
             "Radarr"
         };
+        let proxy = *self.0.mode.lock().unwrap() == "proxy";
         Box::pin(async move {
+            if proxy {
+                return Err(ArrError::Parse);
+            }
             Ok(ArrStatus {
                 app: app.into(),
                 version: "5".into(),
@@ -275,7 +279,7 @@ impl FakeApi {
         match *self.0.mode.lock().unwrap() {
             "net" | "timeout" => Err(ArrError::Network("down".into())),
             "refuse" => Err(ArrError::Http(400, "Path is invalid".into())),
-            "gone" => Err(ArrError::NotFound),
+            "gone" | "proxy" => Err(ArrError::NotFound),
             "busy" => Err(ArrError::Http(503, "overloaded".into())),
             "unfinished" => Err(ArrError::Unfinished("Staffel 2 noch nicht".into())),
             _ => {
@@ -715,8 +719,12 @@ fn quota_stops_the_next_request_and_a_manager_is_exempt() {
         g.quota_movies = Some(2);
         g.quota_days = 7;
     });
+    let left = |a: &Actor| r.svc.quota_left(a).unwrap();
+    assert_eq!((left(&u).movies, left(&u).series), (Some(2), None));
     r.svc.create(&u, movie_req(1)).unwrap();
+    assert_eq!(left(&u).movies, Some(1));
     r.svc.create(&u, movie_req(2)).unwrap();
+    assert_eq!(left(&u).movies, Some(0));
     assert!(matches!(
         r.svc.create(&u, movie_req(3)),
         Err(EngineError::Refused {
@@ -909,6 +917,31 @@ fn decline_keeps_the_reason_and_delete_follows_the_state() {
         "approved: only managers delete"
     );
     r.svc.delete(&r.admin, b.id).unwrap();
+}
+
+/// "404" of a proxy whose Radarr is away is not Radarr's: the wish waits and goes out when it is back.
+#[tokio::test]
+async fn a_proxy_in_front_of_a_radarr_that_is_away_fails_nothing() {
+    let r = rig();
+    radarr(&r);
+    let a = r.svc.create(&r.admin, movie_req(1)).unwrap();
+    *r.fake.mode.lock().unwrap() = "proxy";
+    let held = r.svc.dispatch(a.id).await.unwrap();
+    assert_eq!(held.state, RequestState::Approved);
+    let note = held.error.unwrap();
+    assert!(
+        note.ends_with("Es wird später noch mal versucht."),
+        "{note}"
+    );
+    *r.fake.mode.lock().unwrap() = "ok";
+    *r.now.lock().unwrap() += 31_000;
+    let sent = r.svc.dispatch(a.id).await.unwrap();
+    assert_eq!(sent.state, RequestState::Processing);
+    // Radarr is well and says so: it is about this title.
+    let b = r.svc.create(&r.admin, movie_req(2)).unwrap();
+    *r.fake.mode.lock().unwrap() = "gone";
+    let failed = r.svc.dispatch(b.id).await.unwrap();
+    assert_eq!(failed.state, RequestState::Failed);
 }
 
 // REQ-22
@@ -4968,6 +5001,82 @@ async fn managers_mark_a_request_available_or_not_and_see_how_many_wait() {
         r.svc.mark_available(&r.admin, b.id),
         Err(EngineError::Invalid { .. })
     ));
+}
+
+/// A series that comes in different releases: an administrator says that is all, and may take it back.
+#[tokio::test]
+async fn an_administrator_marks_a_request_as_complete_and_takes_it_back() {
+    let r = rig();
+    let u = user(2);
+    let m = user(3);
+    grant(&r, &m, |g| g.grant(RequestPerm::MANAGE_REQUESTS));
+    let a = r.svc.create(&u, tv_req(5, &[(1, 8), (2, 8)])).unwrap();
+    let mut a = r.svc.approve(&r.admin, a.id).unwrap();
+    // One season is here, of the other something is missing for good.
+    a.state = RequestState::PartiallyAvailable;
+    a.seasons[0].state = RequestState::Available;
+    a.seasons[1].state = RequestState::Processing;
+    engine_domain::requests::RequestRepo::update(&r.store, &a).unwrap();
+    for who in [&u, &m] {
+        assert!(matches!(
+            r.svc.complete(who, a.id),
+            Err(EngineError::Forbidden)
+        ));
+        assert!(matches!(
+            r.svc.not_complete(who, a.id),
+            Err(EngineError::Forbidden)
+        ));
+    }
+    assert!(
+        r.svc.not_complete(&r.admin, a.id).is_err(),
+        "nothing to undo"
+    );
+    let done = r.svc.complete(&r.admin, a.id).unwrap();
+    assert_eq!(done.state, RequestState::Available);
+    assert_eq!(r.svc.completed(std::slice::from_ref(&done)), [true]);
+    // The library does not open it again.
+    r.svc.evaluate_open().unwrap();
+    assert_eq!(
+        r.svc.get(&r.admin, a.id).unwrap().state,
+        RequestState::Available
+    );
+
+    let back = r.svc.not_complete(&r.admin, a.id).unwrap();
+    assert_eq!(back.state, RequestState::PartiallyAvailable);
+    let seasons: Vec<_> = back.seasons.iter().map(|s| s.state).collect();
+    assert_eq!(seasons, [RequestState::Available, RequestState::Processing]);
+    assert_eq!(back.approved_by, a.approved_by);
+    assert_eq!(r.svc.completed(std::slice::from_ref(&back)), [false]);
+    assert!(r.svc.not_complete(&r.admin, a.id).is_err());
+
+    // Asked for once more since: that request tells of it.
+    r.svc.complete(&r.admin, a.id).unwrap();
+    let mut again = a.clone();
+    again.id = Id::from_bytes([77; 16]);
+    again.state = RequestState::Approved;
+    engine_domain::requests::RequestRepo::insert(&r.store, &again).unwrap();
+    assert!(r.svc.not_complete(&r.admin, a.id).is_err());
+    // What was declined is not complete.
+    let b = r.svc.create(&u, movie_req(6)).unwrap();
+    r.svc.decline(&r.admin, b.id, None).unwrap();
+    assert!(r.svc.complete(&r.admin, b.id).is_err());
+}
+
+#[tokio::test]
+async fn a_request_that_waits_says_when_it_was_last_searched_for() {
+    let r = rig();
+    radarr(&r);
+    let q = r.svc.create(&r.admin, movie_req(603)).unwrap();
+    assert_eq!(r.svc.searched_at(std::slice::from_ref(&q)), [None]);
+    let mut q = sent(&r, &q).await;
+    let at = *r.now.lock().unwrap();
+    assert_eq!(r.svc.searched_at(std::slice::from_ref(&q)), [Some(at)]);
+    q.progress = Some(4);
+    assert_eq!(
+        r.svc.searched_at(std::slice::from_ref(&q)),
+        [None],
+        "it loads"
+    );
 }
 
 /// Delegates to the store; `get` and `approved` block the calling thread like a busy writer.

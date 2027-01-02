@@ -518,6 +518,17 @@ a.tile[data-going] {
   opacity: 1;
 }
 
+/* A poster in a wide tile, or the other way round: whole and in the middle, on its own picture, blurred as behind the remote player. */
+.pic.whole > img {
+  object-fit: contain;
+}
+
+.pic > .behind {
+  position: absolute;
+  inset: calc(-1 * var(--space-4));
+  filter: var(--player-blur-backdrop) brightness(0.6);
+}
+
 .pic .name {
   position: absolute;
   inset: auto var(--p-10) var(--p-10);

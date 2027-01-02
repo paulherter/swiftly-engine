@@ -8,6 +8,7 @@ use engine_requests::{DeleteCode, Listed, PartView, Refusal, Sight, TitleDeleted
 use super::arr_delete::{Disk, raw, sql, there, uid};
 use super::*;
 
+mod asked;
 mod checked;
 mod gone_before;
 mod list;

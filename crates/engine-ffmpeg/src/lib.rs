@@ -17,7 +17,9 @@ pub mod manager;
 pub mod mkv_cues;
 pub mod proc;
 pub mod report;
+pub mod samecut;
 pub mod segments;
+pub mod soundprint;
 pub mod subs;
 pub mod tonemap;
 pub mod trickplay;
@@ -26,7 +28,7 @@ pub use argv::{AudioMode, Hw, JobSpec, VideoMode, build_argv, build_probe_argv};
 pub use chain::{ASS_FONTS, ASS_SRC, AssBurn};
 pub use hw::{HwInfo, cached, detect};
 pub use keyframes::{KeyframeIndex, Segment, SegmentPlan, playlist};
-pub use live::{LivePicture, LiveSound, LiveSpec};
+pub use live::{LiveCard, LivePicture, LiveSound, LiveSpec};
 pub use manager::{
     ActiveJob, Limits, OpenRequest, SegmentFile, SessionInfo, TranscodeManager, Waiter,
 };

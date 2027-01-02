@@ -138,6 +138,7 @@ impl BackupHost for Files {
             "kaputt" => Err(BackupError::Invalid(
                 "Diese Sicherung ist beschädigt.".into(),
             )),
+            "voll" => Err(BackupError::Failed("disk full".into())),
             _ => Err(BackupError::NotFound),
         }
     }
@@ -325,6 +326,9 @@ async fn backups_list_create_and_restore_with_confirmation() {
     let r = w.send(restore("kaputt", json!({"confirm": true}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["message"], "Diese Sicherung ist beschädigt.");
+    let r = w.send(restore("voll", json!({"confirm": true}))).await;
+    assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(r.json()["code"], "disk_full");
     let r = w.send(restore("unknown", json!({"confirm": true}))).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }

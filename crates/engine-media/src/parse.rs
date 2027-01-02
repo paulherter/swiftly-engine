@@ -285,6 +285,11 @@ fn music_tags(format: Option<&Value>, raw: &[Value], streams: &[StreamRow]) -> O
             .and_then(|v| mbid(&v)),
         mb_recording_id: get(&["musicbrainz_trackid", "musicbrainz track id"])
             .and_then(|v| mbid(&v)),
+        isrc: get(&["isrc", "tsrc"]).and_then(|v| {
+            // Some files carry more than one.
+            let first = v.split([';', '/', ',', '\0', '\\']).next()?;
+            engine_domain::playlist_import::clean_isrc(first)
+        }),
         mb_album_id: get(&["musicbrainz_albumid", "musicbrainz album id"]).and_then(|v| mbid(&v)),
         mb_release_group_id: get(&["musicbrainz_releasegroupid", "musicbrainz release group id"])
             .and_then(|v| mbid(&v)),

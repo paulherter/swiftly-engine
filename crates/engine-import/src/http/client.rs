@@ -18,6 +18,10 @@ use super::Flavor;
 use super::ahead::Ahead;
 use crate::progress::Progress;
 
+/// Somebody waits in front of the sign-in.
+const SIGN_IN_WITHIN: Duration = Duration::from_secs(8);
+/// The answer to a sign-in.
+const MAX_SIGN_IN: usize = 1024 * 1024;
 /// Largest single answer (a page of 500 items with paths is far below this).
 const MAX_BODY: usize = 32 * 1024 * 1024;
 
@@ -182,6 +186,59 @@ impl Api {
             }
         }
         Ok(u)
+    }
+
+    /// Signs in with a name and a password and out again. The id of the account, or `None` when the server says no.
+    pub async fn who(&self, name: &str, password: &str) -> Result<Option<String>> {
+        let broke =
+            |e: reqwest::Error| err(format!("the server does not answer: {}", e.without_url()));
+        let me = format!(
+            "MediaBrowser Client=\"Swiftly Engine\", Device=\"Swiftly Engine\", DeviceId=\"{}\", Version=\"1\"",
+            engine_domain::model::ASKS_OLD_SERVER
+        );
+        let secret = |v: String| {
+            let mut v = HeaderValue::from_str(&v).map_err(|_| err("the answer is not readable"))?;
+            v.set_sensitive(true);
+            Ok::<_, EngineError>(v)
+        };
+        let body = serde_json::json!({ "Username": name, "Pw": password }).to_string();
+        let mut res = self
+            .client
+            .post(self.url("Users/AuthenticateByName", &[])?)
+            .timeout(SIGN_IN_WITHIN)
+            .header("authorization", secret(me.clone())?)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(broke)?;
+        if !res.status().is_success() {
+            return Ok(None);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(broke)? {
+            if body.len() + chunk.len() > MAX_SIGN_IN {
+                return Ok(None);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let mut v: Value = serde_json::from_slice(&body).unwrap_or_default();
+        pascal(&mut v);
+        // Nothing of this stays there.
+        if let Some(token) = v.get("AccessToken").and_then(Value::as_str) {
+            let out = self
+                .client
+                .post(self.url("Sessions/Logout", &[])?)
+                .timeout(SIGN_IN_WITHIN)
+                .header("authorization", secret(format!("{me}, Token=\"{token}\""))?)
+                .send()
+                .await;
+            if out.is_err() {
+                tracing::debug!("the sign-in on the old server could not be ended");
+            }
+        }
+        let id = v.get("User").and_then(|u| u.get("Id"));
+        Ok(id.and_then(Value::as_str).map(str::to_owned))
     }
 
     /// GET `path` (relative to the server address) and parse the JSON answer.

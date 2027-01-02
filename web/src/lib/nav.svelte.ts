@@ -28,7 +28,7 @@ export function navRows(music: boolean): NavRow[] {
     { id: '/library/movies', label: t('Filme'), href: resolve('/library/[kind]', { kind: 'movies' }), sign: 'movies', lit: 'moviesF' },
     { id: '/library/series', label: t('Serien'), href: resolve('/library/[kind]', { kind: 'series' }), sign: 'series', lit: 'seriesF' },
     liveFlag.enabled && { id: '/livetv', label: t('Live TV'), href: resolve('/livetv'), sign: 'livetv', lit: 'livetvF' },
-    requestsFlag.enabled && { id: '/requests', label: t('Anfragen'), href: resolve('/requests'), sign: 'requests', lit: 'requestsF' },
+    requestsFlag.open && { id: '/requests', label: t('Anfragen'), href: resolve('/requests'), sign: 'requests', lit: 'requestsF' },
     photosFlag.available && { id: '/photos', label: t('Fotos'), href: resolve('/photos'), sign: 'image' },
     booksFlag.available && { id: '/books', label: t('Bücher'), href: resolve('/books'), sign: 'book' }
   ];

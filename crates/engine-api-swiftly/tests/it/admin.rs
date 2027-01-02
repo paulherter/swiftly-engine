@@ -218,8 +218,36 @@ async fn transcoding_admin_routes_are_admin_only_and_patch_saves() {
         ),
         (json!(true), json!(3), json!(5))
     );
+    // The details about the card come back as they were sent, and an empty object forgets them.
+    assert_eq!(v["tuning"]["card"], json!(null));
+    for (sent, decoders) in [
+        (
+            json!({"card": "none", "decodeOff": ["av1"], "aheadSeconds": 60}),
+            json!(["av1"]),
+        ),
+        (json!({}), json!(null)),
+    ] {
+        let r = w
+            .send(
+                get("/admin/transcoding")
+                    .method(Method::PATCH)
+                    .token(&root)
+                    .json(json!({"tuning": sent})),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
+        let v = r.json();
+        assert_eq!(v["tuning"]["decodeOff"], decoders);
+        assert_eq!(v["tuning"]["toneMapOnCpu"], false);
+    }
     // Bad input is refused and changes nothing.
     for bad in [
+        json!({"tuning": {"card": "/dev/sda"}}),
+        json!({"tuning": {"decodeOff": ["h264; rm"]}}),
+        json!({"tuning": {"aheadSeconds": 1}}),
+        json!({"tuning": {"what": 1}}),
+        json!({"tuning": {"cpuPreset": "slow; x"}}),
+        json!({"tuning": {"cpuCrf": 99}}),
         json!({"maxPerUser": 0}),
         json!({"maxConcurrent": 1000}),
         json!({"nope": 1}),

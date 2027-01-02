@@ -1,85 +1,109 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { databaseNotes, lightLine, proxyTitle } from '#lib/admin-labels';
-  import { admin, type AdminHealth, type ServerInfo } from '#lib/api/admin';
+  import { admin, type ServerInfo, type UpdateInfo } from '#lib/api/admin';
   import { api } from '#lib/api/core';
   import { errorText } from '#lib/api/error-text';
-  import { size } from '#lib/format';
   import { t } from '#lib/i18n';
-  import { OUTSIDE_URL, RELEASES_URL } from '#lib/links';
+  import { RELEASES_URL } from '#lib/links';
   import { ask } from '#lib/parts/ask';
   import Cell from '#lib/parts/Cell.svelte';
   import Cells from '#lib/parts/Cells.svelte';
+  import Sign from '#lib/parts/Sign.svelte';
   import { toast } from '#lib/parts/toast';
   import { saveFile } from '#lib/save-file';
   import Form from '#lib/settings/Form.svelte';
-  import { mostMissing } from '#lib/settings/missing-rules';
   import { href } from '#lib/settings/pages';
   import { place } from '#lib/settings/place.svelte';
+  import { room } from '#lib/settings/storage';
+  import { waitForRestart } from '#lib/settings/restart';
+  import { askAgain, FIRST_START_MS, updateLine } from '#lib/settings/update-rules';
+  import UpdateSheet from '#lib/settings/UpdateSheet.svelte';
   import { newerVersion } from '#lib/settings/values';
   import Wait from '#lib/settings/Wait.svelte';
   import { dayTime, since } from '#lib/settings/when';
-  import { features } from '#lib/state/features.svelte';
   import { settle, loading, type Load } from '#lib/state/load';
 
   let view = $state<Load<ServerInfo>>(loading);
-  let lights = $state<AdminHealth['lights']>([]);
-  /** what the server did with its database at the last start */
-  let notes = $state<string[]>([]);
-  let newer = $state('');
+  let space = $state(room([]));
+  let update = $state<UpdateInfo>({ available: false });
+  const newer = $derived(newerVersion(update));
+  let reading = $state(false);
   let backup = $state('');
-  /** the library the warning leads to; '' = nothing is missing any more, null = not known */
-  let missingFrom = $state<string | null>(null);
   let running = $state(false);
   /** null: this server does not have the switch */
   let history = $state<boolean | null>(null);
-  let hidden = $state<boolean | null>(null);
   let naming = $state(false);
   const flag = (r: { enabled: boolean }) => (typeof r.enabled === 'boolean' ? r.enabled : null);
 
-  async function missing(named?: string) {
-    const all = await admin.libraries();
-    return mostMissing(await Promise.all(all.map(async ({ id }) => ({ id, total: (await admin.missing(id, 0, 1)).total }))), named);
-  }
   async function load() {
     view = loading;
     // Each of these is one row: what does not come leaves its row out, not the page.
     const extras = Promise.allSettled([
-      admin.health().then(async (h) => {
-        notes = databaseNotes(h.problems, t);
-        const now = h.lights ?? [];
-        const warning = now.find((l) => l.code === 'media_vanished');
-        missingFrom = warning ? await missing(warning.args?.library).catch(() => null) : null;
-        lights = now;
-      }),
-      admin.update().then((u) => (newer = newerVersion(u))),
+      admin.health().then((h) => (space = room(h.lights ?? []))),
+      admin.update().then((u) => (update = u)),
       admin.backups().then((b) => (backup = b.backups?.length ? dayTime(Math.max(...b.backups.map((x) => x.createdAt))) : '')),
       admin.tasks().then((r) => (running = r.tasks.some((x) => x.state === 'running'))),
-      admin.playHistory().then((r) => (history = flag(r))),
-      admin.advanced().then((r) => (hidden = flag(r)))
+      admin.playHistory().then((r) => (history = flag(r)))
     ]);
     view = await settle(async () => {
       const [server] = await Promise.all([admin.server(), extras]);
       return server;
     });
-    place.values.system = newer ? t('Update') : '';
   }
   onMount(() => void load());
+  $effect(() => {
+    if (view.kind === 'ready') place.values.system = newer ? t('Update') : '';
+  });
 
-  const light = (id: string) => lights.find((l) => l.id === id);
-  const mb = (id: string, arg: string): string => {
-    const n = light(id)?.args?.[arg];
-    return n && Number.isFinite(Number(n)) ? size(Number(n) * 1024 ** 2) : '';
+  // An update that runs or waits is followed until the server goes down for it; then the page waits for the one that comes back.
+  $effect(() => {
+    const { progress, current } = update;
+    const wait = askAgain(update);
+    if (!wait || view.kind !== 'ready') return;
+    const before = view.data.startedAt;
+    if (progress?.phase === 'restarting') return void down(before, current);
+    const timer = setTimeout(async () => {
+      try {
+        const u = await admin.update();
+        if (u.current !== current) return location.reload();
+        update = u;
+      } catch {
+        // The copy of the database is the last thing before the server ends. Anything else is the connection: ask again.
+        if (progress?.phase === 'saving') void down(before, current);
+        else update = { ...update };
+      }
+    }, wait);
+    return () => clearTimeout(timer);
+  });
+  let covered = false;
+  async function down(before: number, was?: string) {
+    if (covered) return;
+    covered = true;
+    await waitForRestart(before, FIRST_START_MS);
+    // The new version brings its own pages.
+    const now = await admin.update().catch(() => null);
+    if (now?.current !== was) return location.reload();
+    covered = false;
+    void load();
+  }
+  const change = async (to: Promise<UpdateInfo>) => {
+    try {
+      update = await to;
+    } catch (e) {
+      toast(errorText(e), 'warn');
+    }
   };
-  const vanished = () => light('media')?.code === 'media_vanished';
-  const bad = (id: string) => ['degraded', 'broken'].includes(light(id)?.status ?? '');
+  async function open() {
+    // Who plays now, not when the page was opened.
+    await change(admin.update());
+    reading = true;
+  }
+  async function look() {
+    await change(admin.checkUpdate());
+    if (!newer) toast(update.state === 'current' ? t('Du hast die neueste Version') : t('Das hat nicht geklappt'), update.state === 'current' ? undefined : 'warn');
+  }
 
-  const mediaGone = (): string => {
-    const l = light('media');
-    // The warning stands until the next look of the server; when nothing is missing any more it is over.
-    if (!l || !bad('media') || (vanished() && missingFrom === '')) return '';
-    return lightLine(l, t);
-  };
+  const up = (s: ServerInfo) => t('Läuft seit {when}', { when: since(s.startedAt) });
 
   async function keep(on: boolean) {
     history = on;
@@ -108,46 +132,33 @@
       toast(errorText(e), 'warn');
     }
   }
-  async function show(on: boolean) {
-    hidden = on;
-    try {
-      const r = await admin.setAdvanced(on);
-      hidden = r.enabled;
-      await features.refresh();
-    } catch {
-      hidden = !on;
-      toast(t('Das hat nicht geklappt'), 'warn');
-    }
-  }
 </script>
 
 <Wait {view} again={() => void load()}>
   {#snippet children(s)}
-    {#if newer}<Cells><Cell n="sparkle" title={t('Version {version} ist da', { version: newer })} /></Cells>{/if}
-    {#if notes.length}<Cells>{#each notes as note (note)}<Cell n="box" title={t('Datenbank')} sub={note} badSub end="go" href={href('system/backups')} />{/each}</Cells>{/if}
-    {#if mediaGone()}
-      {@const list = vanished() && missingFrom ? href(`libraries/${missingFrom}/missing`) : undefined}
-      <Cells foot={list && t('Hast du sie selbst gelöscht, kannst du die Einträge hier entfernen.')}><Cell n="folder" title={t('Medienordner')} sub={mediaGone()} badSub end={list ? 'go' : undefined} href={list} /></Cells>
-    {/if}
-    {#if light('home') || light('proxy')}
+    {#if newer}
+      {@const line = updateLine(update, t)}
       <Cells>
-        {#if light('home')}<Cell n="warnO" title={t('Zu Hause und außen nicht unterscheidbar')} sub={lightLine(light('home')!, t)} badSub />{/if}
-        {#if light('proxy')}<Cell n="warnO" title={proxyTitle(light('proxy')!, t)} sub={lightLine(light('proxy')!, t)} badSub />{/if}
-        <Cell n="external" title={t('Anleitung öffnen')} verb={t('Öffnen')} onclick={() => window.open(OUTSIDE_URL, '_blank', 'noopener')} />
+        {#if update.whenFree && !update.progress}
+          <Cell n="sparkle" title={t('Version {version} ist da', { version: newer })} sub={line.text} value={t('Abbrechen')} verb={t('Abbrechen')} aria-label={t('Abbrechen')} onclick={() => void change(admin.cancelUpdate())} />
+        {:else if update.installable && !update.progress}
+          <Cell n="sparkle" title={t('Version {version} ist da', { version: newer })} sub={line.text || undefined} badSub={line.bad} verb={t('Aktualisieren|Verb')} end="go" onclick={() => void open()} />
+        {:else}<Cell n="sparkle" title={t('Version {version} ist da', { version: newer })} sub={line.text || undefined} badSub={line.bad} />{/if}
       </Cells>
     {/if}
     <Cells title={t('Server')}>
       <Cell n="pencil" title={t('Name')} value={s.name} end="go" onclick={() => (naming = true)} />
-      <Cell n="drives" title={t('Version')} value={s.version} />
-      <Cell n="clock" title={t('Läuft seit')} value={since(s.startedAt)} />
-      <Cell n="external" title={t('Neue Versionen ansehen')} verb={t('Ansehen|Verb')} onclick={() => window.open(RELEASES_URL, '_blank', 'noopener')} />
-      {#if light('database')}<Cell n="box" title={t('Datenbank')} sub={bad('database') ? t('Beschädigt') : undefined} badSub value={mb('database', 'size')} />{/if}
-      {#if mb('disk', 'mb')}<Cell n="folder" title={t('Freier Platz')} value={mb('disk', 'mb')} badValue={bad('disk')} />{/if}
-      {#if mb('cache', 'used')}<Cell n="image" title={t('Zwischenspeicher')} value={mb('cache', 'used')} />{/if}
+      {#if update.supported && !newer}<Cell n="drives" title={t('Version')} sub={up(s)} value={s.version} verb={t('Suchen|Verb')} aria-label={t('Nach neuer Version suchen')} onclick={() => void look()} />
+      {:else}<Cell n="drives" title={t('Version')} sub={up(s)} value={s.version} verb={t('Ansehen|Verb')} aria-label={t('Neue Versionen ansehen')} onclick={() => window.open(RELEASES_URL, '_blank', 'noopener')}>{#snippet tail()}<Sign n="external" />{/snippet}</Cell>{/if}
+      {#if update.supported}
+        <Cell n="moon" title={t('Automatisch aktualisieren')} sub={update.window?.replace('-', '–')} on={update.auto ?? false} onclick={() => void change(admin.setAutoUpdate(!update.auto))} />
+      {/if}
+      {#if space.free || space.database}<Cell n="folder" title={t('Speicher')} value={space.free ? t('{n} frei', { n: space.free }) : ''} badValue={space.bad} end="go" href={href('system/storage')} />{/if}
     </Cells>
     <Cells title={t('Pflege')}>
       <Cell n="copy" title={t('Sicherungen')} value={backup} end="go" href={href('system/backups')} />
       <Cell n="playlist" title={t('Aufgaben')} value={running ? t('Läuft') : ''} end="go" href={href('system/tasks')} />
+      <Cell n="library" title={t('Umzug von einem anderen Server')} end="go" href={href('system/move')} />
       <Cell n="down2" title={t('Diagnose-Datei laden')} verb={t('Laden')} onclick={() => saveFile(api('/admin/support-bundle'), 'swiftly-engine-support.json')} />
     </Cells>
     {#if history !== null}
@@ -156,10 +167,10 @@
         <Cell n="trash" tone="kill" title={t('Verlauf löschen')} verb={t('Löschen')} onclick={() => void wipe()} />
       </Cells>
     {/if}
-    {#if hidden !== null}<Cells><Cell n="eyeOff" title={t('Versteckte Funktionen')} on={hidden} onclick={() => void show(!hidden)} /></Cells>{/if}
   {/snippet}
 </Wait>
 
+{#if reading}<UpdateSheet info={update} close={() => (reading = false)} go={() => { reading = false; void change(admin.runUpdate()); }} />{/if}
 {#if naming && view.kind === 'ready'}
   <Form
     title={t('Name des Servers')}

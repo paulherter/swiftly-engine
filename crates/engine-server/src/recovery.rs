@@ -7,7 +7,7 @@ use std::path::Path;
 
 use engine_db::Store;
 use engine_domain::requests::ArrRepo;
-use engine_domain::{Id, NotifyRepo, ScrobbleRepo, SettingRepo, UserRepo};
+use engine_domain::{Id, NotifyRepo, ScrobbleRepo, SettingRepo, UserRepo, WatchSyncRepo};
 use engine_requests::crypto::Seal;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -185,6 +185,14 @@ fn sealed(store: &Store) -> engine_domain::Result<Vec<Sealed>> {
                 music: false,
             });
         }
+    }
+    for l in store.watch_links(engine_scrobble::simkl::SERVICE)? {
+        all.push(Sealed {
+            name: "Simkl".to_owned(),
+            aad: format!("watch:{}:{}", l.user_id, l.service).into_bytes(),
+            blob: l.secret_sealed,
+            music: false,
+        });
     }
     Ok(all)
 }

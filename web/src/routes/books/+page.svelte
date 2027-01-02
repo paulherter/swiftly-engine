@@ -73,7 +73,7 @@
     <div class="state" role="alert">
       <Icon lucide="lock" role="hero" />
       <h1>{t('Keine Berechtigung')}</h1>
-      <p>{t('Für dein Konto ist hier nichts freigegeben. Frag den Admin des Servers.')}</p>
+      <p>{t('Für dein Konto ist hier nichts freigegeben. Frag den Administrator des Servers.')}</p>
     </div>
   {:else}
     <StateView state={view} retry={load}>

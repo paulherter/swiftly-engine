@@ -10,8 +10,8 @@ export function linkState(l: Pick<ScrobbleLink, 'linked' | 'enabled' | 'lastErro
   return l.enabled ? 'active' : 'paused';
 }
 
-/** Last.fm is hidden while the administrator has set no key; ListenBrainz needs nothing. */
-export const visibleLinks = (all: readonly ScrobbleLink[]): ScrobbleLink[] => all.filter((l) => l.service === 'listenbrainz' || l.available);
+/** Without the administrator's key a service is there only for the administrator, to set it up. */
+export const visibleLinks = (all: readonly ScrobbleLink[], admin = false): ScrobbleLink[] => all.filter((l) => l.service === 'listenbrainz' || l.available || admin);
 
 /** A pasted token without blanks and line breaks; null when nothing is left. */
 export const cleanToken = (raw: string): string | null => raw.replace(/\s+/g, '') || null;

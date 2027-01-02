@@ -481,7 +481,11 @@ fn the_admin_hears_of_a_proxy_that_is_not_listed_or_names_nobody() {
             "proxy_range",
             "statt des Bereichs 192.168.1.10",
         ),
-        (Lost::Unlisted, "proxy_unlisted", "trusted_proxies"),
+        (
+            Lost::Unlisted,
+            "proxy_unlisted",
+            "Fernzugriff und vertrau 192.168.1.10",
+        ),
         (Lost::Quiet, "proxy_quiet", "X-Forwarded-For"),
     ] {
         note(why);

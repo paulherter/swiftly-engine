@@ -97,6 +97,8 @@ pub struct StreamPlan {
     pub outcome: StreamOutcome,
     /// Ends the answer with the right to it (see `reach`).
     pub slot: Option<engine_hub::StreamSlot>,
+    /// Nobody deletes the media file meanwhile; none for what the engine made itself.
+    pub in_use: Option<engine_domain::in_use::InUse>,
 }
 
 pub fn content_type_for(name: &str) -> &'static str {
@@ -244,6 +246,7 @@ impl Core {
             mtime_ns: i64::try_from(mtime).unwrap_or(0),
             outcome,
             slot: Some(self.running_item(s, item)),
+            in_use: Some(engine_domain::in_use::InUse::new(&opened.path)),
         })
     }
 
@@ -290,6 +293,51 @@ impl Core {
             .filter(|l| !l.trim().is_empty()))
     }
 
+    /// A song heard to its end at `at` (Unix ms), told afterwards by an app that kept its plays
+    /// while it was offline; `None`: just now. `false`: this play is counted already (the app sent
+    /// it again).
+    pub fn heard(&self, s: &Session, item: Id, at: Option<i64>) -> Result<bool> {
+        let row = self.item(s, item)?.row;
+        if row.kind != ItemKind::Track {
+            return Err(EngineError::NotFound);
+        }
+        let now = self.now();
+        if let Some(at) = at
+            && !self
+                .r()
+                .data
+                .note_heard(s.user.id, &row.content_key, at.min(now))?
+        {
+            return Ok(false);
+        }
+        let at = at.map_or(now, |t| t.min(now));
+        let extra = PlayExtra {
+            heard_at: Some(at),
+            ..PlayExtra::default()
+        };
+        match row.runtime_ms.filter(|r| *r > 0) {
+            Some(runtime) => self.report_progress_ex(
+                s,
+                ProgressReport {
+                    kind: ProgressKind::Stop,
+                    item,
+                    position_ms: Some(runtime),
+                },
+                extra,
+            )?,
+            None => {
+                self.set_played(s, item, true, Some(at))?;
+                let stop = ProgressReport {
+                    kind: ProgressKind::Stop,
+                    item,
+                    position_ms: None,
+                };
+                self.tell_play_sink(s, &row, &stop, &extra, 0, self.now());
+            }
+        }
+        Ok(true)
+    }
+
     /// Start / progress / stop of a play session become `UserItemData` (position, played).
     pub fn report_progress(&self, s: &Session, report: ProgressReport) -> Result<()> {
         self.report_progress_ex(s, report, PlayExtra::default())
@@ -312,6 +360,7 @@ impl Core {
                 self.transcode_stop(s, id);
             } else {
                 self.transcode_ping(s, id);
+                self.transcode_paused(s, id, extra.paused);
             }
         }
         let now = self.now();
@@ -456,7 +505,7 @@ impl Core {
             tracing::warn!(error = %e, "the chosen tracks were not remembered");
         }
         self.note_live(s, &report, &extra, pos, now, completed);
-        self.tell_play_sink(s, &row, &report, &extra, pos, heard_at.unwrap_or(now));
+        self.tell_play_sink(s, &row, &report, &extra, pos, now);
         // A progress report that just moved the mark of the video tells open clients at once.
         if report.kind != ProgressKind::Progress || mark_moved {
             self.user_data_changed(s, report.item, false);
@@ -560,6 +609,7 @@ impl Core {
             paused: extra.paused,
             duration_ms,
             at_ms: now,
+            heard_at: extra.heard_at.map(|t| t.min(now)),
         });
     }
 

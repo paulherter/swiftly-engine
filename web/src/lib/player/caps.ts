@@ -9,8 +9,12 @@ export interface Support {
   /** Per codec: plays the common profile / plays the 10-bit profile. */
   video: Record<'h264' | 'hevc' | 'vp9' | 'av1', { main: boolean; ten: boolean }>;
   audio: Record<'aac' | 'mp3' | 'ac3' | 'eac3' | 'opus' | 'flac', boolean>;
+  /** The same codecs inside a Matroska file, and in the pieces of a stream: some browsers know a codec only in one place. */
+  audioInMkv?: Support['audio'];
+  audioInStream?: Support['audio'];
+  videoInStream?: Record<keyof Support['video'], boolean>;
   mse: boolean;
-  /** An HDR picture (PQ, Rec.2020) decodes AND the screen shows it. */
+  /** An HDR picture (PQ, Rec.2020) decodes and looks right: the screen shows it, or the browser maps it to an SDR screen itself. */
   hdr: boolean;
   /** Some decoder the browser offers is not hardware (not power efficient). */
   softwareDecode: boolean;
@@ -18,22 +22,39 @@ export interface Support {
   wasm: boolean;
   workers: boolean;
   maxHeight?: number;
+  /** The screen in real pixels. */
+  display?: [number, number];
   /** The experimental side-audio path can run: setting on, decoder file present, isolation and worklets there. */
   sideAudio?: boolean;
 }
 
+/** A zoomed page says a smaller `screen` and a larger ratio, so the product stays the screen itself. */
+function realPixels(): [number, number] | undefined {
+  const r = globalThis.devicePixelRatio || 1;
+  const px = [globalThis.screen?.width, globalThis.screen?.height].map((n) => Math.round((n ?? 0) * r));
+  return px[0] > 0 && px[1] > 0 ? [px[0], px[1]] : undefined;
+}
+
 export function buildCaps(s: Support): Capabilities {
   const v = s.video;
-  // A codec counts only when both its 8-bit and 10-bit profile play: the engine knows a file's codec,
-  // not always its bit depth, and a 10-bit file on a 8-bit-only decoder is a black picture.
-  const both = (c: { main: boolean; ten: boolean }) => c.main && c.ten;
+  // A codec that plays only in 8 bit is named in `eightBitCodecs` too: a 10-bit file on such a decoder is a black picture.
+  const videoCodecs = (Object.keys(v) as (keyof Support['video'])[]).filter((k) => v[k].main);
   const drawsSubs = s.wasm && s.workers;
+  const known = <K extends string>(r: Record<K, boolean>) => (Object.keys(r) as K[]).filter((k) => r[k]);
+  const audioCodecs = known(s.audio);
   return {
     containers: ['mp4', 'm4v', ...(s.containers.webm ? ['webm'] : []), ...(s.containers.mkv ? ['mkv', 'matroska'] : [])],
-    videoCodecs: [...(v.h264.main ? ['h264'] : []), ...(both(v.hevc) ? ['hevc'] : []), ...(both(v.vp9) ? ['vp9'] : []), ...(both(v.av1) ? ['av1'] : [])],
-    audioCodecs: (Object.keys(s.audio) as (keyof Support['audio'])[]).filter((k) => s.audio[k]),
+    videoCodecs,
+    audioCodecs,
+    eightBitCodecs: videoCodecs.filter((k) => !v[k].ten),
+    mkvAudioCodecs: s.audioInMkv && known(s.audioInMkv),
+    // MP3 in the pieces of a stream: Firefox says yes and then plays nothing. As AAC it costs next to nothing.
+    streamAudioCodecs: s.audioInStream && known(s.audioInStream).filter((k) => k !== 'mp3'),
+    streamVideoCodecs: s.videoInStream && known(s.videoInStream),
     subtitles: ['vtt', 'srt', ...(drawsSubs ? ['ass', 'pgs'] : [])],
     maxHeight: s.maxHeight,
+    displayWidth: s.display?.[0],
+    displayHeight: s.display?.[1],
     hdr: s.hdr,
     dv: false,
     mse: s.mse,
@@ -44,7 +65,7 @@ export function buildCaps(s: Support): Capabilities {
 }
 
 const VIDEO_PROBES = {
-  h264: { main: 'video/mp4; codecs="avc1.640028"', ten: 'video/mp4; codecs="avc1.640028"' },
+  h264: { main: 'video/mp4; codecs="avc1.640028"', ten: 'video/mp4; codecs="avc1.6E0028"' },
   hevc: { main: 'video/mp4; codecs="hvc1.1.6.L153.B0"', ten: 'video/mp4; codecs="hvc1.2.4.L153.B0"' },
   vp9: { main: 'video/webm; codecs="vp09.00.10.08"', ten: 'video/webm; codecs="vp09.02.10.10"' },
   av1: { main: 'video/mp4; codecs="av01.0.08M.08"', ten: 'video/mp4; codecs="av01.0.12M.10"' }
@@ -58,6 +79,15 @@ const AUDIO_PROBES = {
   opus: 'audio/webm; codecs="opus"',
   flac: 'audio/mp4; codecs="flac"'
 } as const;
+
+/** The names a codec has inside a container; one that is known is enough. */
+const CODEC_NAMES = { aac: ['mp4a.40.2'], mp3: ['mp3', 'mp4a.69'], ac3: ['ac-3'], eac3: ['ec-3'], opus: ['opus', 'Opus'], flac: ['flac', 'fLaC'] } as const;
+
+/**
+ * Does this browser bring an HDR picture to an SDR screen in its real colours? Chrome, Edge and Safari do (measured with an HDR10
+ * film against its SDR twin); Firefox shows it grey, so there only an HDR screen counts.
+ */
+const mapsHdrItself = () => !('mozHasAudio' in (globalThis.HTMLVideoElement?.prototype ?? {}));
 
 async function decodes(contentType: string, hdr = false): Promise<{ ok: boolean; efficient: boolean }> {
   const mc = typeof navigator !== 'undefined' ? navigator.mediaCapabilities : undefined;
@@ -117,26 +147,33 @@ async function probe(): Promise<Capabilities> {
   const screenHdr = typeof matchMedia === 'function' && matchMedia('(dynamic-range: high)').matches;
   // Everything is asked at once: the first film waits for these answers.
   const [hdrPlays, sideAudio] = await Promise.all([
-    screenHdr ? decodes(VIDEO_PROBES.hevc.ten, true).then((r) => r.ok) : false,
+    screenHdr && !mapsHdrItself() ? decodes(VIDEO_PROBES.hevc.ten, true).then((r) => r.ok) : false,
     sideAudioAvailable(),
     ...(Object.entries(VIDEO_PROBES) as [keyof Support['video'], { main: string; ten: string }][]).map(async ([name, p]) => {
-      const [m, t] = await Promise.all([decodes(p.main), p.ten === p.main ? null : decodes(p.ten)]);
-      video[name] = { main: m.ok, ten: t ? t.ok : m.ok };
-      if ((m.ok && !m.efficient) || (t?.ok && !t.efficient)) soft = true;
+      const [m, t] = await Promise.all([decodes(p.main), decodes(p.ten)]);
+      video[name] = { main: m.ok, ten: t.ok };
+      if ((m.ok && !m.efficient) || (t.ok && !t.efficient)) soft = true;
     })
   ]);
   const audio = {} as Support['audio'];
   for (const [name, type] of Object.entries(AUDIO_PROBES) as [keyof Support['audio'], string][]) audio[name] = can(type) || ('MediaSource' in window && MediaSource.isTypeSupported(type));
+  const source = (globalThis as { MediaSource?: typeof MediaSource; ManagedMediaSource?: typeof MediaSource }).MediaSource ?? (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
+  const named = (plays: (codec: string) => boolean) => Object.fromEntries(Object.entries(CODEC_NAMES).map(([k, names]) => [k, names.some(plays)])) as Support['audio'];
+  const streams = (type: string) => source?.isTypeSupported(type) ?? true;
   return buildCaps({
+    audioInMkv: named((c) => can(`video/x-matroska; codecs="${c}"`)),
+    audioInStream: named((c) => streams(`audio/mp4; codecs="${c}"`)),
+    videoInStream: { h264: true, hevc: true, vp9: streams('video/mp4; codecs="vp09.00.10.08"'), av1: streams(VIDEO_PROBES.av1.main) },
     containers: { mp4: true, webm: can('video/webm'), mkv: can('video/x-matroska') },
     video,
     audio,
     mse: 'MediaSource' in window || 'ManagedMediaSource' in window,
-    hdr: hdrPlays,
+    hdr: hdrPlays || (mapsHdrItself() && (video.hevc.ten || video.av1.ten || video.vp9.ten)),
     softwareDecode: soft,
     wasm: typeof WebAssembly === 'object',
     workers: typeof Worker === 'function' && typeof HTMLCanvasElement !== 'undefined',
     maxHeight: undefined,
+    display: realPixels(),
     sideAudio
   });
 }

@@ -18,6 +18,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig;
+
+use crate::admit::{Door, Plain, admit, group};
 
 /// `docker stop` (SIGTERM) or Ctrl-C. It listens from the moment it is made: a stop that comes while
 /// the server still starts its background work is kept until somebody asks. A listener made only
@@ -63,10 +67,24 @@ impl StopSignal {
     }
 }
 
+/// This part of the connections is for private addresses only.
+const KEPT_FOR_HOME: usize = 16;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_connections: usize,
+    /// Connections of one peer that is no trusted proxy, and requests in flight of one visitor, also
+    /// behind a proxy ([`crate::admit`]).
     pub max_per_ip: usize,
+    /// Requests in flight of everybody together as long as nobody asked who is signed in: the rest of the
+    /// connections is for people who are, and for those at home.
+    pub max_guests: usize,
+    /// How long a request waits for a place when its visitor has too many in flight.
+    pub place_timeout: Duration,
+    /// The body of a request from outside must be complete within this, unless its sender is signed in.
+    pub body_timeout: Duration,
+    /// A body of which nothing comes for this long ends its request, whoever sends it.
+    pub body_stall: Duration,
     /// The first request's headers must be complete within this (slowloris).
     pub header_timeout: Duration,
     /// How long an idle keep-alive connection may wait for its next request (Kestrel: 130 s).
@@ -82,6 +100,10 @@ impl Default for Limits {
         Limits {
             max_connections: 1024,
             max_per_ip: 64,
+            max_guests: 768,
+            place_timeout: Duration::from_secs(5),
+            body_timeout: Duration::from_secs(10),
+            body_stall: Duration::from_secs(15),
             header_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(130),
             write_stall: Duration::from_secs(60),
@@ -102,7 +124,7 @@ struct IpSlot {
 
 impl PerIp {
     fn take(&self, ip: IpAddr, max: usize) -> Option<IpSlot> {
-        let ip = ip.to_canonical();
+        let ip = group(ip, engine_auth::is_private(ip));
         let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let n = m.entry(ip).or_insert(0);
         if *n >= max {
@@ -145,6 +167,28 @@ impl<T> StallGuard<T> {
             waiting: false,
         }
     }
+
+    /// Passes on how far the write, the flush or the goodbye got, or fails it once it stalled too long.
+    fn in_time<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        got: Poll<std::io::Result<R>>,
+    ) -> Poll<std::io::Result<R>> {
+        if got.is_ready() {
+            self.waiting = false;
+            return got;
+        }
+        if !self.waiting {
+            self.waiting = true;
+            self.timer
+                .as_mut()
+                .reset(tokio::time::Instant::now() + self.limit);
+        }
+        if self.timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
+        }
+        Poll::Pending
+    }
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for StallGuard<T> {
@@ -163,33 +207,19 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for StallGuard<T> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        let this = &mut *self;
-        match Pin::new(&mut this.inner).poll_write(cx, data) {
-            Poll::Ready(r) => {
-                this.waiting = false;
-                Poll::Ready(r)
-            }
-            Poll::Pending => {
-                if !this.waiting {
-                    this.waiting = true;
-                    this.timer
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + this.limit);
-                }
-                if this.timer.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
-                }
-                Poll::Pending
-            }
-        }
+        let got = Pin::new(&mut self.inner).poll_write(cx, data);
+        self.in_time(cx, got)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        // TLS takes what is written into a buffer of its own: a client that stops reading shows here.
+        let got = Pin::new(&mut self.inner).poll_flush(cx);
+        self.in_time(cx, got)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        let got = Pin::new(&mut self.inner).poll_shutdown(cx);
+        self.in_time(cx, got)
     }
 }
 
@@ -222,6 +252,23 @@ async fn shed(mut stream: tokio::net::TcpStream) {
     let _ = tokio::time::timeout(Duration::from_secs(1), work).await;
 }
 
+/// What a connection is read from and written to: the socket itself, or TLS on it.
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+/// The TLS of a connection, in time. `None`: none came about, or the certificate authority only asked its
+/// question, which the handshake alone answers.
+async fn open_tls(
+    tls: &TlsAcceptor,
+    stream: tokio::net::TcpStream,
+    limits: Limits,
+) -> Option<Box<dyn Io>> {
+    let shake = tokio::time::timeout(limits.header_timeout, tls.accept(stream));
+    let stream = shake.await.ok()?.ok()?;
+    (stream.get_ref().1.alpn_protocol() != Some(crate::outside::tls::ACME_ALPN))
+        .then(|| Box::new(stream) as Box<dyn Io>)
+}
+
 /// Serves `router` until `shutdown` completes, then lets running requests finish (10 s).
 /// Every request carries the peer address as `ConnectInfo<SocketAddr>`, as
 /// `into_make_service_with_connect_info` would add it.
@@ -231,9 +278,49 @@ pub async fn serve(
     limits: Limits,
     shutdown: impl Future<Output = ()>,
 ) {
+    serve_at(listener, router, limits, Arc::new(Plain), shutdown).await;
+}
+
+/// [`serve`] with somebody who knows the trusted proxies and who is signed in.
+pub async fn serve_at(
+    listener: TcpListener,
+    router: Router,
+    limits: Limits,
+    door: Arc<dyn Door>,
+    shutdown: impl Future<Output = ()>,
+) {
+    serve_on(listener, router, limits, door, None, shutdown).await;
+}
+
+/// [`serve_at`] with the same limits, over TLS when a configuration is given: then every request carries
+/// [`engine_auth::OverTls`].
+pub async fn serve_on(
+    listener: TcpListener,
+    router: Router,
+    limits: Limits,
+    door: Arc<dyn Door>,
+    tls: Option<Arc<ServerConfig>>,
+    shutdown: impl Future<Output = ()>,
+) {
     // Every request runs in its own task: a panicking handler costs that request only.
-    let router = crate::isolate::guard(router);
+    // How many may run is decided in front of it, by who asks.
+    let guard = crate::isolate::ReqLimits {
+        max_in_flight: limits.max_connections,
+        ..Default::default()
+    };
+    let router = crate::isolate::guard_with(router, guard);
+    let router = admit(router, Arc::clone(&door), limits);
+    // Outside of `admit`: it judges where a request comes from, and has to know by which port.
+    let router = match &tls {
+        Some(_) => router.layer(axum::Extension(engine_auth::OverTls)),
+        None => router,
+    };
+    let tls = tls.map(TlsAcceptor::from);
     let permits = Arc::new(Semaphore::new(limits.max_connections));
+    // Who comes from outside, also through a proxy, leaves some connections to the house. The own HTTPS port is
+    // there for outside only and keeps none.
+    let kept = limits.max_connections / KEPT_FOR_HOME;
+    let outside = Arc::new(Semaphore::new(limits.max_connections - kept));
     let shedders = Arc::new(Semaphore::new(64));
     let per_ip = PerIp::default();
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -252,11 +339,23 @@ pub async fn serve(
                 continue;
             }
         };
-        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+        // A proxy brings everybody over its own address: there the requests are counted, by visitor.
+        // The own HTTPS port has no proxy in front: a trusted address there is a router or Docker.
+        let proxy = tls.is_none() && door.is_proxy(peer.ip());
+        let permit = if tls.is_some() || (engine_auth::is_private(peer.ip()) && !proxy) {
+            Arc::clone(&permits).try_acquire_owned().map(|p| (p, None))
+        } else {
+            Arc::clone(&outside)
+                .try_acquire_owned()
+                .and_then(|o| Ok((Arc::clone(&permits).try_acquire_owned()?, Some(o))))
+        };
+        let Ok(permit) = permit else {
             // The 1,025th connection is not queued: it gets a short 503 with Retry-After (a
             // client that retries is served once room is free), and only while few such
             // answers are being written; beyond that the socket is just closed.
-            if let Ok(p) = Arc::clone(&shedders).try_acquire_owned() {
+            if tls.is_none()
+                && let Ok(p) = Arc::clone(&shedders).try_acquire_owned()
+            {
                 tokio::spawn(async move {
                     shed(stream).await;
                     drop(p);
@@ -264,7 +363,11 @@ pub async fn serve(
             }
             continue;
         };
-        let Some(slot) = per_ip.take(peer.ip(), limits.max_per_ip) else {
+        let slot = if proxy {
+            None
+        } else if let Some(slot) = per_ip.take(peer.ip(), limits.max_per_ip) {
+            Some(slot)
+        } else {
             drop(stream);
             continue;
         };
@@ -282,8 +385,16 @@ pub async fn serve(
                 },
             ));
         let mut stop = stop_rx.clone();
+        let tls = tls.clone();
         conns.spawn(async move {
             let (_permit, _slot) = (permit, slot);
+            let stream: Box<dyn Io> = match tls {
+                None => Box::new(stream),
+                Some(tls) => match open_tls(&tls, stream, limits).await {
+                    Some(s) => s,
+                    None => return,
+                },
+            };
             let mut builder = http1::Builder::new();
             builder
                 .timer(TokioTimer::new())
@@ -335,6 +446,55 @@ mod tests {
     use axum::extract::ws::{Message, WebSocketUpgrade};
     use axum::routing::get;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// One line outside has a whole /64; at home every device counts alone.
+    #[test]
+    fn connections_count_by_line() {
+        let all = PerIp::default();
+        let take = |ip: &str| all.take(ip.parse().unwrap(), 2);
+        let first = take("2001:db8:1:2::1");
+        let second = take("2001:db8:1:2:ffff::9");
+        assert!(first.is_some() && second.is_some());
+        assert!(take("2001:db8:1:2:3:4:5:6").is_none());
+        assert!(take("2001:db8:1:3::1").is_some(), "the next line");
+        drop(first);
+        assert!(take("2001:db8:1:2:3:4:5:6").is_some());
+        let home: Vec<_> = (1..5).map(|n| take(&format!("fe80::{n}"))).collect();
+        assert!(home.iter().all(Option::is_some));
+    }
+
+    /// Takes every byte and gets none of them out, as TLS does when the other side stops reading.
+    struct Full;
+
+    impl AsyncWrite for Full {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            b: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(b.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_is_let_go_while_flushing_too() {
+        let long = Duration::from_secs(5);
+        let mut s = StallGuard::new(Full, Duration::from_millis(50));
+        s.write_all(b"x").await.unwrap();
+        let r = tokio::time::timeout(long, s.flush()).await.expect("held");
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let mut s = StallGuard::new(Full, Duration::from_millis(50));
+        let r = tokio::time::timeout(long, s.shutdown())
+            .await
+            .expect("held");
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
 
     /// The server starts its background work between two waits for the stop signal.
     #[cfg(unix)]

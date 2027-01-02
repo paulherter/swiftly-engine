@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { genreRows, isWhole, keywordsOf, languageRows, newRule, ruleLine, serviceOf } from './rule-rules';
+import { genreRows, isWhole, languageRows, newRule, ruleLine, serviceOf } from './rule-rules';
 
 describe('the rules for requests', () => {
-  it('takes only the numbers of keywords', () => {
-    expect(keywordsOf('210024, 5  5')).toEqual([210024, 5]);
-    expect(keywordsOf('')).toEqual([]);
-    expect(keywordsOf('anime')).toBeNull();
-  });
   it('is whole with a name, a condition and a change', () => {
     const r = newRule(1);
     expect(isWhole(r)).toBe(false);
@@ -20,6 +15,7 @@ describe('the rules for requests', () => {
   });
   it('says for whom it is', () => {
     expect(ruleLine({ ...newRule(1), kind: 'tv', users: ['u2', 'gone'], keywords: [7] }, [['u2', 'Mara']]).split(' · ')[1].startsWith('Mara, ')).toBe(true);
+    expect(ruleLine({ ...newRule(1), keywords: [7, 8] }, [], { 7: 'anime' })).toBe('Movies · anime, Keyword 8');
     expect(ruleLine({ ...newRule(1), is4k: true, keywords: [7] }, []).split(' · ')[1]).toBe('4K');
     expect(ruleLine({ ...newRule(1), is4k: false, keywords: [7] }, [])).not.toContain('4K');
   });

@@ -175,11 +175,23 @@ pub fn trickplay_reason_text(raw: &str) -> String {
     } else if raw.contains("no layout") {
         "Die Länge der Datei ist unbekannt oder zu kurz."
     } else if raw.contains("no room") {
-        "Im Zwischenspeicher ist kein Platz."
+        "Zu wenig freier Speicher."
     } else {
         return german_error(raw);
     };
     text.to_owned()
+}
+
+/// Why a title stays hidden from people with limits, in plain German.
+pub fn unread_reason_text(raw: &str) -> String {
+    match raw {
+        "folder" => "Der Ordner ist nicht erreichbar.",
+        "link" => "Die NFO-Datei ist eine Verknüpfung.",
+        "cut off" => "Die NFO-Datei ist unvollständig.",
+        "rating" => "Die Altersfreigabe kam nicht an.",
+        _ => "Die NFO-Datei ist nicht lesbar.",
+    }
+    .to_owned()
 }
 
 impl TaskBoard {

@@ -37,11 +37,17 @@ pub(crate) fn routes() -> Vec<Entry> {
 }
 
 /// The answer to what was not done: the error body of v1, with the values of its sentence.
-struct Refused(Refusal);
+pub(crate) struct Refused(pub Refusal);
 
 impl From<EngineError> for Refused {
     fn from(e: EngineError) -> Self {
         Refused(Refusal::Engine(e))
+    }
+}
+
+impl From<ApiError> for Refused {
+    fn from(e: ApiError) -> Self {
+        e.0.into()
     }
 }
 
@@ -102,7 +108,7 @@ async fn gate(st: &V1State, svc: &Requests, seerr: &Seerr, who: &Actor) -> Resul
 }
 
 /// What the limits of the person hide: an administrator can have some, too. A key of the API sees everything.
-fn sight(st: &V1State, a: &Authed) -> Sight {
+pub(crate) fn sight(st: &V1State, a: &Authed) -> Sight {
     let (core, session) = (st.core.clone(), a.session.clone());
     std::sync::Arc::new(move |ids| core.closed_to(&session, ids))
 }
@@ -141,14 +147,14 @@ async fn preview(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Body {
-    fingerprint: String,
-    parts: Vec<String>,
-    files: Vec<String>,
+pub(crate) struct Body {
+    pub fingerprint: String,
+    pub parts: Vec<String>,
+    pub files: Vec<String>,
 }
 
 /// An app from before the list does not send what the person saw going: it deletes nothing, whatever else it says.
-fn read(body: &[u8]) -> Result<Body, Refused> {
+pub(crate) fn read(body: &[u8]) -> Result<Body, Refused> {
     let odd = |_| EngineError::invalid("body", "fingerprint, parts and files, nothing else");
     let v: serde_json::Value = serde_json::from_slice(body).map_err(odd)?;
     if v.as_object().is_some_and(|o| !o.contains_key("files")) {

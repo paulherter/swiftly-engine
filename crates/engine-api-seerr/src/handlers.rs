@@ -135,8 +135,8 @@ impl FromRequestParts<SeerrState> for Who {
     }
 }
 
-/// True when the request came over HTTPS as far as we can trust it: the socket peer is a trusted
-/// proxy (loopback or `trusted_proxies`) that says `X-Forwarded-Proto: https`. Any other client
+/// True when the request came over HTTPS as far as we can trust it: the server ended the TLS itself, or the
+/// socket peer is a trusted proxy (loopback or `trusted_proxies`) that says `X-Forwarded-Proto: https`. Any other client
 /// can write that header, so it counts for nothing from them.
 pub struct SecureHop(bool);
 
@@ -151,7 +151,8 @@ impl FromRequestParts<SeerrState> for SecureHop {
             .get("x-forwarded-proto")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.eq_ignore_ascii_case("https"));
-        Ok(SecureHop(trusted && https))
+        let own = p.extensions.get::<engine_auth::OverTls>().is_some();
+        Ok(SecureHop(own || (trusted && https)))
     }
 }
 

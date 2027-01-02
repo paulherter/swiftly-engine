@@ -7,7 +7,7 @@ use swiftly_net::{HttpTransport, Method};
 use super::{ArrError, ArrHttp};
 
 /// Where a service keeps its titles.
-pub(super) struct Shelf {
+pub(crate) struct Shelf {
     list: &'static str,
     /// The field that says which title an entry is.
     field: &'static str,
@@ -24,6 +24,11 @@ pub(super) const SHOWS: Shelf = Shelf {
     list: "/series",
     field: "tvdbId",
     numbers: "seriesIds",
+};
+pub(crate) const ARTISTS: Shelf = Shelf {
+    list: "/artist",
+    field: "foreignArtistId",
+    numbers: "artistIds",
 };
 
 impl<T: HttpTransport> ArrHttp<T> {
@@ -54,7 +59,7 @@ impl<T: HttpTransport> ArrHttp<T> {
     }
 
     /// Puts one tag on the title `number` (`on`) or takes it off.
-    pub(super) async fn set_tag(
+    pub(crate) async fn set_tag(
         &self,
         shelf: &Shelf,
         number: i64,

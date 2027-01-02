@@ -3,6 +3,7 @@
 
 mod crew;
 mod parts;
+mod posters;
 mod trailers;
 
 use std::fs;
@@ -782,6 +783,53 @@ async fn meta01_no_key_uses_the_nfo_and_makes_no_call() {
     );
     assert_eq!(f.store.people(id).unwrap().len(), 4);
     assert!(r.provider_ids.contains(&(Provider::Tmdb, "603".into())));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tags_of_an_nfo_stand_beside_the_others_and_go_with_the_file() {
+    let f = Fix::new();
+    let (id, dir) = f.add_movie("Der Film (2001)", "Der Film", Some(2001), vec![]);
+    let write = |tags: &[&str]| {
+        let tags: String = tags.iter().map(|t| format!("<tag>{t}</tag>")).collect();
+        let nfo = format!("<movie><title>Der Film</title>{tags}</movie>");
+        fs::write(dir.join("Der Film (2001).nfo"), nfo).unwrap();
+    };
+    let job = MetaJob::<NoNet>::new(f.env(), None);
+    let tags = || f.store.values(id, "tag").unwrap();
+    // One that came from somewhere else, for instance with the move from another server.
+    let other = MetaPatch {
+        tags: Some(vec!["Ab 18".into()]),
+        ..MetaPatch::default()
+    };
+    f.store.apply_meta(id, other, 1).unwrap();
+    write(&["Horror", " horror ", "ab 18"]);
+    job.read_first(&[id]).unwrap();
+    assert_eq!(tags(), ["Ab 18", "Horror"]);
+    // The normal run says the same.
+    job.run_item(id).await.unwrap();
+    assert_eq!(tags(), ["Ab 18", "Horror"]);
+    write(&["Family"]);
+    job.run_item(id).await.unwrap();
+    assert_eq!(tags(), ["Ab 18", "Family"]);
+    // A file that can not be read, or none at all, opens nothing.
+    fs::write(dir.join("Der Film (2001).nfo"), "<movie><tag>").unwrap();
+    job.run_item(id).await.unwrap();
+    assert_eq!(tags(), ["Ab 18", "Family"]);
+    // What somebody set by hand stays.
+    let edit = MetaPatch {
+        tags: Some(vec!["Mine".into()]),
+        ..MetaPatch::default()
+    };
+    f.store.edit_meta(id, edit, vec![], 2).unwrap();
+    write(&["Horror"]);
+    job.run_item(id).await.unwrap();
+    assert_eq!(tags(), ["Mine"]);
+}
+
+#[test]
+fn an_album_has_its_tags_as_styles() {
+    let n = nfo::parse(b"<album><title>x</title><style>Live</style><tag>Kids</tag></album>");
+    assert_eq!(n.unwrap().tags, ["Live", "Kids"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3115,6 +3163,222 @@ async fn musicbrainz_two_artists_with_one_name_is_a_miss_that_is_remembered() {
     assert_eq!(job.run_pass(10, &|| true).await.unwrap().requests, 0);
 }
 
+const LISA: &str = "11111111-2222-3333-4444-555555555555";
+const LISA_JP: &str = "22222222-2222-3333-4444-555555555555";
+/// As MusicBrainz answered for LISA of BLACKPINK on 01.01.2027.
+const MB_LISA: &str = r#"{"artists":[
+    {"id":"22222222-2222-3333-4444-555555555555","score":100,"name":"LiSA"},
+    {"id":"11111111-2222-3333-4444-555555555555","score":85,"name":"LISA"}]}"#;
+
+/// The artist LISA with these songs on one album.
+fn lisa_fix(album: &str, songs: &[&str]) -> (Fix, Id, Id) {
+    let (f, ..) = music_fix();
+    let lib = LibraryRepo::list(&f.store).unwrap()[0].id;
+    let up = |kind, title: &str, parent| ItemUpsert {
+        library: lib,
+        kind,
+        parent,
+        existing: None,
+        logical_key: format!("{title}-lk"),
+        content_key: format!("{title}-ck"),
+        title: title.into(),
+        original_title: None,
+        sort_title: title.to_lowercase(),
+        year: None,
+        premiere_at: None,
+        numbers: None,
+        confidence: Confidence::Strict,
+        provider_ids: vec![],
+        files: vec![],
+    };
+    let mut all = vec![
+        up(ItemKind::Artist, "LISA", None),
+        up(ItemKind::Album, album, Some(ParentRef::InBatch(0))),
+    ];
+    for s in songs {
+        all.push(up(ItemKind::Track, s, Some(ParentRef::InBatch(1))));
+    }
+    let ids = f.store.upsert_batch(all).unwrap();
+    (f, ids[0], ids[1])
+}
+
+fn made(list: &str, things: &[(&str, &str)]) -> String {
+    let one = |(title, by): &(&str, &str)| serde_json::json!({"title": title, "artist-credit": [{"artist": {"id": by}}]});
+    serde_json::json!({ list: things.iter().map(one).collect::<Vec<_>>() }).to_string()
+}
+
+fn artist_ref(f: &Fix, id: Id) -> Option<(String, Option<f64>)> {
+    let all = ProviderRefRepo::list(&f.store, id).unwrap().into_iter();
+    let mut all = all.filter(|r| r.provider == Provider::MusicBrainzArtist);
+    all.next().map(|r| (r.external_id, r.confidence))
+}
+
+/// An untagged LISA is not LiSA because MusicBrainz scores her higher: what the library holds
+/// decides, also against an id an older version guessed.
+#[tokio::test]
+async fn musicbrainz_of_two_by_one_name_the_albums_and_songs_decide() {
+    let (f, lisa, album) = lisa_fix("Alter Ego", &["Rockstar", "Moonlit Floor", "Intro"]);
+    ProviderRefRepo::set(
+        &f.store,
+        engine_domain::ProviderRef {
+            item_id: lisa,
+            provider: Provider::MusicBrainzArtist,
+            external_id: LISA_JP.into(),
+            confidence: Some(0.8),
+            fetched_at: NOW,
+        },
+    )
+    .unwrap();
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/artist", 200, MB_LISA)
+            .route(
+                "/ws/2/release-group",
+                200,
+                &made("release-groups", &[("Alter Ego", LISA)]),
+            )
+            .route(
+                "/ws/2/recording",
+                200,
+                &made(
+                    "recordings",
+                    &[
+                        ("Rockstar", LISA),
+                        ("Intro", LISA_JP),
+                        ("Moonlit Floor", LISA),
+                    ],
+                ),
+            )
+            .route("/ws/2/release", 200, r#"{"releases":[]}"#),
+    );
+    let job = mb_job(&f, &m);
+    job.run_pass(20, &|| true).await.unwrap();
+    assert_eq!(artist_ref(&f, lisa), Some((LISA.into(), Some(0.85))));
+    // Her album is looked for among hers alone.
+    let asked: Vec<String> = m.requests().iter().map(|r| format!("{r:?}")).collect();
+    assert!(
+        asked.iter().any(|r| r.contains("arid") && r.contains(LISA)),
+        "{asked:?} {album:?}"
+    );
+    assert_eq!(job.run_pass(20, &|| true).await.unwrap().requests, 0);
+}
+
+/// Nothing tells them apart: no id, and the one an older version guessed goes.
+#[tokio::test]
+async fn musicbrainz_of_two_by_one_name_nobody_is_guessed() {
+    for recordings in [
+        made("recordings", &[]),
+        // One song alone is chance.
+        made("recordings", &[("Rockstar", LISA)]),
+        // Songs of both in one entry.
+        made(
+            "recordings",
+            &[
+                ("Rockstar", LISA),
+                ("Crossing Field", LISA_JP),
+                ("Gurenge", LISA_JP),
+            ],
+        ),
+    ] {
+        let (f, lisa, _) = lisa_fix("Best", &["Rockstar", "Crossing Field", "Gurenge"]);
+        ProviderRefRepo::set(
+            &f.store,
+            engine_domain::ProviderRef {
+                item_id: lisa,
+                provider: Provider::MusicBrainzArtist,
+                external_id: LISA_JP.into(),
+                confidence: Some(0.8),
+                fetched_at: NOW,
+            },
+        )
+        .unwrap();
+        let m = Arc::new(
+            MockTransport::new()
+                .route("/ws/2/artist", 200, MB_LISA)
+                .route("/ws/2/release-group", 200, r#"{"release-groups":[]}"#)
+                .route("/ws/2/recording", 200, &recordings)
+                .route("/ws/2/release", 200, r#"{"releases":[]}"#),
+        );
+        let job = mb_job(&f, &m);
+        job.run_pass(20, &|| true).await.unwrap();
+        assert_eq!(artist_ref(&f, lisa), None, "{recordings}");
+        assert_eq!(job.run_pass(20, &|| true).await.unwrap().requests, 0);
+    }
+}
+
+/// The library has both as one: the albums say who made them, and the next scan files them there.
+#[tokio::test]
+async fn musicbrainz_two_who_are_one_in_the_library_are_told_apart_by_their_albums() {
+    let (f, lisa, alter) = lisa_fix("Alter Ego", &["Rockstar", "Moonlit Floor"]);
+    let lib = LibraryRepo::list(&f.store).unwrap()[0].id;
+    let up = |kind, title: &str, parent| ItemUpsert {
+        library: lib,
+        kind,
+        parent: Some(parent),
+        existing: None,
+        logical_key: format!("{title}-lk"),
+        content_key: format!("{title}-ck"),
+        title: title.into(),
+        original_title: None,
+        sort_title: title.to_lowercase(),
+        year: None,
+        premiere_at: None,
+        numbers: None,
+        confidence: Confidence::Strict,
+        provider_ids: vec![],
+        files: vec![],
+    };
+    let more = vec![
+        up(ItemKind::Album, "LANDER", ParentRef::Existing(lisa)),
+        up(ItemKind::Track, "Homura", ParentRef::InBatch(0)),
+        up(ItemKind::Album, "Demo", ParentRef::Existing(lisa)),
+        up(ItemKind::Track, "Nobody Knows This", ParentRef::InBatch(2)),
+    ];
+    let more = f.store.upsert_batch(more).unwrap();
+    let albums = made(
+        "release-groups",
+        &[("Alter Ego", LISA), ("LANDER", LISA_JP)],
+    );
+    let songs = made(
+        "recordings",
+        &[
+            ("Rockstar", LISA),
+            ("Moonlit Floor", LISA),
+            ("Homura", LISA_JP),
+        ],
+    );
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/artist", 200, MB_LISA)
+            .route("/ws/2/release-group", 200, &albums)
+            .route("/ws/2/recording", 200, &songs)
+            .route("/ws/2/release", 200, r#"{"releases":[]}"#),
+    );
+    let job = mb_job(&f, &m);
+    job.run_pass(20, &|| true).await.unwrap();
+    let by = |album: Id| {
+        let refs = ProviderRefRepo::list(&f.store, album).unwrap();
+        let mut refs = refs.into_iter();
+        refs.find(|r| r.provider == Provider::MusicBrainzAlbumArtist)
+            .map(|r| r.external_id)
+    };
+    assert_eq!(by(alter).as_deref(), Some(LISA));
+    assert_eq!(by(more[0]).as_deref(), Some(LISA_JP));
+    assert_eq!(by(more[2]), None, "nobody knows whose that is");
+    assert_eq!(artist_ref(&f, lisa), None);
+    assert_eq!(job.run_pass(20, &|| true).await.unwrap().requests, 0);
+}
+
+/// An accent makes no other name, however low the other one is scored.
+#[tokio::test]
+async fn musicbrainz_an_accent_does_not_make_a_name_the_only_one() {
+    let (f, artist, _) = music_fix();
+    let two = r#"{"artists":[{"id":"11111111-2222-3333-4444-555555555555","score":100,"name":"The Band"},{"id":"22222222-2222-3333-4444-555555555555","score":41,"name":"Thé Bánd"}]}"#;
+    let m = Arc::new(MockTransport::new().route("/ws/2/artist", 200, two));
+    mb_job(&f, &m).run_pass(10, &|| true).await.unwrap();
+    assert_eq!(artist_ref(&f, artist), None);
+}
+
 #[tokio::test]
 async fn musicbrainz_a_release_group_from_a_tag_decides_between_two_albums() {
     let (f, _, album) = music_fix();
@@ -3671,6 +3935,92 @@ fn identity(f: &Fix, m: &Arc<MockTransport>) -> crate::music_identify::MusicIden
         crate::musicbrainz::MusicBrainzClient::with_rate(Shared(Arc::clone(m)), 1000),
         Some(Arc::new(FakeCover)),
     )
+}
+
+#[tokio::test]
+async fn a_library_album_without_a_cover_gets_the_one_of_its_release_group() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let (f, _, album) = music_fix();
+    let m = Arc::new(MockTransport::new());
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let mut env = f.env();
+    let c = Arc::clone(&clock);
+    env.clock = Arc::new(move || c.load(Ordering::SeqCst));
+    let job = crate::music_identify::MusicIdentity::new(
+        env,
+        crate::musicbrainz::MusicBrainzClient::with_rate(Shared(Arc::clone(&m)), 1000),
+        Some(Arc::new(FakeCover)),
+    );
+    let later = || clock.fetch_add(3600 * 1000, Ordering::SeqCst);
+    let covers = || ImageRepo::list(&f.store, ImageOwner::Item, album).unwrap();
+    for _ in 0..3 {
+        assert_eq!(job.fill_covers(5).await.unwrap(), 0, "no id, no guess");
+        later();
+    }
+    crate::music_identify::MusicIdentity::new(
+        f.env(),
+        crate::musicbrainz::MusicBrainzClient::with_rate(Shared(Arc::clone(&m)), 1000),
+        None,
+    )
+    .pin(album, Provider::MusicBrainzReleaseGroup, ID_GROUP)
+    .unwrap();
+    assert_eq!(job.fill_covers(5).await.unwrap(), 0, "a scan may still run");
+    later();
+    assert_eq!(job.fill_covers(5).await.unwrap(), 1);
+    let got = covers();
+    assert_eq!((got.len(), got[0].source.as_str()), (1, "archive"));
+    // One that is there stays.
+    let mut mine = got[0].clone();
+    mine.source = "local".into();
+    mine.path = "/music/folder.jpg".into();
+    ImageRepo::set(&f.store, mine.clone()).unwrap();
+    for _ in 0..3 {
+        later();
+        assert_eq!(job.fill_covers(5).await.unwrap(), 0);
+    }
+    assert_eq!(covers()[0].path, mine.path);
+}
+
+#[tokio::test]
+async fn an_artist_of_the_library_is_read_before_somebody_opens_the_page_and_only_once() {
+    use engine_domain::music_requests::MusicCatalog;
+    let (f, artist, _) = music_fix();
+    identity(&f, &Arc::new(MockTransport::new()))
+        .pin(artist, Provider::MusicBrainzArtist, ID_ARTIST)
+        .unwrap();
+    let albums = |m: &Arc<MockTransport>| {
+        crate::MusicSearch::new(crate::musicbrainz::MusicBrainzClient::with_rate(
+            Shared(Arc::clone(m)),
+            1000,
+        ))
+        .with_shelf(f.dir.path().join("discographies"))
+    };
+    let warmer = |m: &Arc<MockTransport>| {
+        let songs =
+            crate::Songs::with_rate(Shared(Arc::clone(m)), f.dir.path().join("songs"), 1000);
+        crate::ArtistWarmer::new(f.env(), albums(m), songs)
+    };
+    let who = serde_json::json!({"id": ID_ARTIST, "name": "The Band"}).to_string();
+    let none = r#"{"release-group-count":0,"release-groups":[],"releases":[],"recordings":[]}"#;
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/artist/{ID_ARTIST}"), 200, &who)
+            .route("/ws/2/release-group", 200, none)
+            .route("/ws/2/release", 200, none)
+            .route("/ws/2/recording", 200, none),
+    );
+    assert_eq!(warmer(&m).run_pass(5, &|| false).await.unwrap(), 0);
+    assert!(m.requests().is_empty(), "not while somebody plays");
+    assert_eq!(warmer(&m).run_pass(5, &|| true).await.unwrap(), 1);
+    // After a restart the page is there and nothing is read twice.
+    let down = Arc::new(MockTransport::new());
+    let page = albums(&down).artist_so_far(ID_ARTIST).await.unwrap();
+    assert!(page.unwrap().whole);
+    assert!(down.requests().is_empty());
+    warmer(&m).run_pass(5, &|| true).await.unwrap();
+    let asked = m.requests();
+    let of = |path: &str| asked.iter().filter(|r| r.url.path() == path).count();
+    assert_eq!(of(&format!("/ws/2/artist/{ID_ARTIST}")), 1);
 }
 
 #[tokio::test]
@@ -4730,4 +5080,177 @@ async fn the_pictures_of_a_title_are_fetched_side_by_side() {
     let face = ImageRepo::list(&f.store, ImageOwner::Person, person).unwrap();
     assert_eq!(face.len(), 1);
     assert_eq!(t.open.lock().unwrap().1, 4, "all four at the same time");
+}
+
+/// Puts every title back to where a new one starts.
+fn all_new(f: &Fix) {
+    f.store
+        .db()
+        .write_blocking(|tx| {
+            tx.conn()
+                .execute_batch("INSERT OR REPLACE INTO item_unread(item_id) SELECT id FROM item")
+                .map_err(engine_db::sql::map_sql)
+        })
+        .unwrap();
+}
+
+/// Who waits for the title: everybody with limits, those with an age limit, or nobody.
+fn waits(f: &Fix, id: Id) -> &'static str {
+    let tags = f.store.inherited_tags(id).unwrap();
+    let has = |mark: &str| tags.iter().any(|t| t == mark);
+    match (
+        has(engine_domain::NFO_UNREAD),
+        has(engine_domain::RATING_UNREAD),
+    ) {
+        (true, _) => "limits",
+        (false, true) => "age",
+        (false, false) => "nobody",
+    }
+}
+
+fn why(f: &Fix) -> Option<String> {
+    let (_, l) = f.store.unread_problems(1).unwrap();
+    l.into_iter().next().map(|u| u.why)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_opens_once_its_nfo_file_was_read_and_not_when_that_fails() {
+    let f = Fix::new();
+    let (id, dir) = f.add_movie("Der Film (2001)", "Der Film", Some(2001), vec![]);
+    let nfo = dir.join("Der Film (2001).nfo");
+    let job = MetaJob::<NoNet>::new(f.env(), None);
+    let whole = "<movie><title>Der Film</title><tag>Family</tag></movie>";
+    let utf16: Vec<u8> = "<movie><tag>Hor"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let bad: [(&[u8], &str); 6] = [
+        (b"", "unreadable"),
+        (b"<?xml version=\"1.0\"?>\n", "unreadable"),
+        (b"<movie><title>Der</movie>", "unreadable"),
+        (b"<movie><title>Der Film</title><tag>Hor", "cut off"),
+        (b"<!DOCTYPE a><movie></movie>", "unreadable"),
+        (&utf16, "unreadable"),
+    ];
+    for (text, reason) in bad {
+        all_new(&f);
+        fs::write(&nfo, text).unwrap();
+        job.read_first(&[id]).unwrap();
+        let text = String::from_utf8_lossy(text);
+        assert_eq!(waits(&f, id), "limits", "{text}");
+        assert_eq!(why(&f).as_deref(), Some(reason), "{text}");
+        // The normal run opens nothing either.
+        job.run_item(id).await.unwrap();
+        assert_eq!(waits(&f, id), "limits", "{text}");
+    }
+    // Not followed, and nobody knows what is in it.
+    fs::remove_file(&nfo).unwrap();
+    let away = f.dir.path().join("away.nfo");
+    fs::write(&away, whole).unwrap();
+    std::os::unix::fs::symlink(&away, &nfo).unwrap();
+    job.read_first(&[id]).unwrap();
+    assert_eq!(why(&f).as_deref(), Some("link"));
+    // The disk is not there.
+    fs::remove_file(&nfo).unwrap();
+    let aside = dir.with_extension("aside");
+    fs::rename(&dir, &aside).unwrap();
+    job.read_first(&[id]).unwrap();
+    assert_eq!(why(&f).as_deref(), Some("folder"));
+    fs::rename(&aside, &dir).unwrap();
+    assert_eq!(waits(&f, id), "limits");
+
+    // A file for people to read, as release groups add it, and no file at all: nothing to wait for.
+    for text in [
+        Some("\u{2588}\u{2588} GRP & friends <3 \u{2588}\u{2588}"),
+        None,
+    ] {
+        all_new(&f);
+        let _ = fs::remove_file(&nfo);
+        if let Some(t) = text {
+            fs::write(&nfo, t).unwrap();
+        }
+        job.read_first(&[id]).unwrap();
+        assert_eq!(waits(&f, id), "nobody", "{text:?}");
+    }
+    all_new(&f);
+    fs::write(&nfo, whole).unwrap();
+    job.read_first(&[id]).unwrap();
+    assert_eq!(
+        (waits(&f, id), why(&f).as_deref()),
+        ("nobody", None::<&str>)
+    );
+    assert_eq!(f.store.values(id, "tag").unwrap(), ["Family"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_age_limit_waits_until_the_net_answered() {
+    let f = Fix::new();
+    let (id, _) = f.add_movie("Unknown Film (2020)", "Unknown Film", Some(2020), vec![]);
+    all_new(&f);
+    let first = MetaJob::<NoNet>::new(f.env(), None).with_net_later(true);
+    first.read_first(&[id]).unwrap();
+    assert_eq!((waits(&f, id), why(&f)), ("age", None));
+    // The net rests (a refused key): only the files were looked at.
+    first.run_item(id).await.unwrap();
+    assert_eq!(waits(&f, id), "age");
+    assert_eq!(why(&f).as_deref(), Some("rating"));
+    let m = Arc::new(MockTransport::new().route_response(
+        "/search/movie",
+        HttpResponse::new(429, b"{}".to_vec()).with_header("Retry-After", "1"),
+    ));
+    let busy = MetaJob::new(f.env(), Some(client(&m)));
+    busy.run_item(id).await.unwrap();
+    assert_eq!(waits(&f, id), "age");
+    assert_eq!(why(&f).as_deref(), Some("rating"));
+    SettingRepo::remove(&f.store, &state_key(&id)).unwrap();
+    let m = Arc::new(MockTransport::new().route("/search/movie", 200, EMPTY));
+    let job = MetaJob::new(f.env(), Some(client(&m)));
+    job.run_item(id).await.unwrap();
+    assert_eq!(waits(&f, id), "nobody");
+
+    // Without a net nothing more is going to come.
+    all_new(&f);
+    let alone = MetaJob::<NoNet>::new(f.env(), None);
+    alone.read_first(&[id]).unwrap();
+    assert_eq!(waits(&f, id), "nobody");
+}
+
+/// How long people with limits wait after an update: `cargo test --release -- --ignored first_look`.
+#[test]
+#[ignore = "a measurement"]
+fn first_look_at_5000_titles() {
+    let f = Fix::new();
+    let nfo = format!(
+        "<movie><title>Film</title><plot>{}</plot><mpaa>FSK 12</mpaa><tag>Family</tag></movie>",
+        "A line of the plot. ".repeat(150)
+    );
+    for n in 0..5000 {
+        let name = format!("Film {n} (2001)");
+        let (_, dir) = f.add_movie(&name, &format!("Film {n}"), Some(2001), vec![]);
+        fs::write(dir.join(format!("{name}.nfo")), &nfo).unwrap();
+    }
+    all_new(&f);
+    let kid = engine_domain::NewUser {
+        name: "kid".into(),
+        password_hash: None,
+        policy: engine_domain::Policy {
+            blocked_tags: vec!["Horror".into()],
+            ..Default::default()
+        },
+        now: 1,
+    };
+    engine_domain::UserRepo::create(&f.store, kid).unwrap();
+    let job = MetaJob::<NoNet>::new(f.env(), None);
+    let t = std::time::Instant::now();
+    let mut first = None;
+    loop {
+        let ids = f.store.unread(false, 200).unwrap();
+        if ids.is_empty() {
+            break;
+        }
+        job.read_first(&ids).unwrap();
+        first.get_or_insert(t.elapsed());
+    }
+    eprintln!("first 200: {first:?}, all 5000: {:?}", t.elapsed());
 }

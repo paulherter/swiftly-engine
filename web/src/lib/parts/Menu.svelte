@@ -26,7 +26,7 @@
     {#if r === 'line'}<hr />
     {:else if r.href && !r.off}
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-      <a role="menuitem" aria-label={isPath(r.label) ? r.label : undefined} href={r.href} class:s-warn={r.warn} onclick={() => pick(r)}>{@render inner(r)}</a>
+      <a role="menuitem" aria-label={isPath(r.label) ? r.label : undefined} href={r.href} {.../^https?:/.test(r.href) ? { target: '_blank', rel: 'noopener noreferrer' } : {}} class:s-warn={r.warn} onclick={() => pick(r)}>{@render inner(r)}</a>
     {:else}
       <button type="button" role={r.on === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={r.on} aria-label={isPath(r.label) ? r.label : undefined} disabled={r.off} class:s-warn={r.warn} onclick={() => pick(r)}>{@render inner(r)}</button>
     {/if}

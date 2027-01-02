@@ -1,5 +1,5 @@
 // Fixing a title by hand (administrators): /swiftly/v1/admin/items/{id}/… (crates/engine-api-swiftly/src/identify.rs).
-import { api, call, csrf, qs } from './core';
+import { api, call, csrf, qs, sendFile } from './core';
 import type { Item } from './types';
 import { ApiError } from './core';
 import { errorText } from './error-text';
@@ -93,19 +93,7 @@ export const providerPictures = (itemKind: string, kind: PictureKind): boolean =
 export const listChanged = (c: ListChange): boolean => c.add.length > 0 || c.remove.length > 0;
 
 /** An own picture goes up as the raw file (the server judges the bytes, never the name). */
-async function uploadPicture(id: string, kind: PictureKind, file: File): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch(api(`/admin/items/${id}/images/${kind}`), { method: 'PUT', headers: { 'x-csrf-token': csrf(), 'content-type': file.type || 'application/octet-stream' }, credentials: 'same-origin', body: file });
-  } catch {
-    throw new ApiError('offline', 'The server did not answer.');
-  }
-  if (res.status === 401) throw new ApiError('unauthorized', 'Signed out.', 'unauthorized');
-  if (!res.ok) {
-    const e = (await res.json().catch(() => null)) as { code?: string; message?: string } | null;
-    throw new ApiError('server', e?.message ?? `HTTP ${res.status}`, e?.code ?? '', 0, res.status);
-  }
-}
+const uploadPicture = (id: string, kind: PictureKind, file: File) => sendFile<unknown>('PUT', `/admin/items/${id}/images/${kind}`, file).then(() => {});
 
 /** The fields "Vor dem Aktualisieren schützen" stands for (engine field names). */
 export const LOCKABLE = ['title', 'sort_title', 'year', 'overview', 'genres', 'studios', 'tags', 'people', 'community_rating', 'official_rating'];

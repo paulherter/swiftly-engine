@@ -487,7 +487,7 @@ async fn downloads_at_the_same_moment_all_arrive_under_their_own_name() {
                 s.spawn(|| {
                     start.wait();
                     let to = engine_core::subs_remote::SubLocation::NextToMedia;
-                    let path = w
+                    let (path, _) = w
                         .core
                         .save_subtitle(&target, "en", false, false, t.as_bytes(), to)
                         .unwrap();
@@ -504,4 +504,75 @@ async fn downloads_at_the_same_moment_all_arrive_under_their_own_name() {
     let left = std::fs::read_dir(w.root.join("movies")).unwrap().flatten();
     let left = left.filter(|e| e.file_name().to_string_lossy().ends_with(".part"));
     assert_eq!(left.count(), 0);
+}
+
+/// A film folder nobody may write to is no error: the file goes to the engine's own folder and belongs to the film.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_film_folder_sends_the_subtitle_to_the_engines_own_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (w, _fake, root, _bob) = setup(5).await;
+    put(&w, &root, json!({"apiKey": KEY})).await;
+    let movies = w.root.join("movies");
+    let lock = |mode| std::fs::set_permissions(&movies, std::fs::Permissions::from_mode(mode));
+    lock(0o555).unwrap();
+    if std::fs::write(movies.join("probe"), "x").is_ok() {
+        lock(0o755).unwrap();
+        return; // root writes everywhere
+    }
+    let r = w
+        .send(
+            get(&format!("/items/{}/subtitles", w.movie))
+                .method(Method::POST)
+                .json(json!({"subtitleId": "os.en.-.101"}))
+                .token(&root),
+        )
+        .await;
+    lock(0o755).unwrap();
+    assert_eq!(r.status, StatusCode::OK, "{}", text(&r));
+    assert!(!movies.join("Movie (2020).en.srt").exists());
+    let view = w.core.item(&w.session(&root), w.movie).unwrap();
+    let english = view.sources[0].external.iter();
+    let english = english.filter(|e| e.language.as_deref() == Some("en"));
+    assert_eq!(english.count(), 1, "the film has it all the same");
+}
+
+#[tokio::test]
+async fn a_subtitle_file_of_ones_own_is_saved_without_opensubtitles() {
+    let (w, _fake, root, bob) = setup(5).await;
+    big_movie(&w);
+    let send = |who: String, lang: &str, body: &'static [u8]| {
+        let url = format!("/items/{}/subtitles/file?language={lang}", w.movie);
+        let app = w.app.clone();
+        async move {
+            let req = axum::http::Request::post(url)
+                .header("authorization", format!("Bearer {who}"))
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            tower::ServiceExt::oneshot(app, req).await.unwrap().status()
+        }
+    };
+    assert_eq!(
+        send(root.clone(), "de", SRT.as_bytes()).await,
+        StatusCode::OK
+    );
+    let ass = b"[Script Info]\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n";
+    assert_eq!(send(root.clone(), "en", ass).await, StatusCode::OK);
+    let at = |n: &str| w.root.join("movies").join(n);
+    assert_eq!(
+        std::fs::read(at("Movie (2020).de.srt")).unwrap(),
+        SRT.as_bytes()
+    );
+    assert_eq!(std::fs::read(at("Movie (2020).en.ass")).unwrap(), ass);
+    let view = w.core.item(&w.session(&root), w.movie).unwrap();
+    assert_eq!(view.sources[0].external.len(), 2);
+
+    for bad in [&b"just a letter"[..], b"", b"MZ\x00\x01 00:01 --> 00:02"] {
+        assert_eq!(send(root.clone(), "de", bad).await, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        send(root, "../x", SRT.as_bytes()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(send(bob, "de", SRT.as_bytes()).await, StatusCode::FORBIDDEN);
 }

@@ -78,48 +78,108 @@ pub(crate) fn match_music(
         }
     }
     // Albums: title plus album artist; a source without an artist matches by title alone when that is unique.
-    let mut by_pair: HashMap<(String, String), Vec<&str>> = HashMap::new();
-    let mut by_title: HashMap<String, Vec<&str>> = HashMap::new();
-    let mut by_artist: HashMap<String, Vec<&str>> = HashMap::new();
+    // Each with the artist as written, which tells two apart that differ in case only.
+    let mut by_pair: HashMap<(String, String), Vec<(&str, &str)>> = HashMap::new();
+    let mut by_title: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+    let mut by_artist: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
     for g in &ix.music {
         match g.kind {
             MusicKind::Album => {
+                let by = g.parent_title.as_deref().unwrap_or_default();
                 by_pair
-                    .entry((
-                        norm_name(&g.title),
-                        norm_name(g.parent_title.as_deref().unwrap_or_default()),
-                    ))
+                    .entry((norm_name(&g.title), norm_name(by)))
                     .or_default()
-                    .push(&g.content_key);
+                    .push((by, &g.content_key));
                 by_title
                     .entry(norm_name(&g.title))
                     .or_default()
-                    .push(&g.content_key);
+                    .push((by, &g.content_key));
             }
             MusicKind::Artist => by_artist
                 .entry(norm_name(&g.title))
                 .or_default()
-                .push(&g.content_key),
+                .push((&g.title, &g.content_key)),
             MusicKind::Track => {}
         }
     }
-    let one = |v: Option<&Vec<&str>>| match v.map(Vec::as_slice) {
-        Some([k]) => Some((*k).to_owned()),
-        _ => None,
+    let one = |v: Option<&Vec<(&str, &str)>>, written: &str| {
+        let all = v?;
+        let mut exact = all.iter().filter(|(by, _)| *by == written);
+        match (all.as_slice(), exact.next(), exact.next()) {
+            ([(_, k)], ..) | (_, Some((_, k)), None) => Some((*k).to_owned()),
+            _ => None,
+        }
     };
     for m in &jf.music {
         let key = match m.kind {
             MusicKind::Track => continue,
-            MusicKind::Artist => one(by_artist.get(&norm_name(&m.name))),
-            MusicKind::Album => m
-                .artist
-                .as_deref()
-                .and_then(|a| one(by_pair.get(&(norm_name(&m.name), norm_name(a)))))
-                .or_else(|| one(by_title.get(&norm_name(&m.name)))),
+            MusicKind::Artist => one(by_artist.get(&norm_name(&m.name)), &m.name),
+            MusicKind::Album => match m.artist.as_deref() {
+                Some(a) => one(by_pair.get(&(norm_name(&m.name), norm_name(a))), a),
+                None => one(by_title.get(&norm_name(&m.name)), ""),
+            },
         };
         if let Some(k) = key {
             out.insert(m.id, k);
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::matcher::EMusic;
+    use crate::source::SrcMusic;
+
+    /// The favourite LISA of the old server is not LiSA, and an album of hers not one of the same
+    /// title by somebody else.
+    #[test]
+    fn artists_and_albums_of_one_name_go_to_the_one_written_like_them() {
+        let engine = |kind, title: &str, by: Option<&str>| EMusic {
+            kind,
+            title: title.into(),
+            parent_title: by.map(Into::into),
+            content_key: format!("{title}/{}", by.unwrap_or_default()),
+        };
+        let (artist, album) = (MusicKind::Artist, MusicKind::Album);
+        let ix = EIndex {
+            music: vec![
+                engine(artist, "LiSA", None),
+                engine(artist, "LISA", None),
+                engine(artist, "Abba", None),
+                engine(album, "Best", Some("LiSA")),
+                engine(album, "Best", Some("LISA")),
+                engine(album, "LANDER", Some("LiSA")),
+            ],
+            ..EIndex::default()
+        };
+        let source = |n: u8, kind, name: &str, by: Option<&str>| SrcMusic {
+            id: Id::from_bytes([n; 16]),
+            kind,
+            name: name.into(),
+            path: None,
+            album: None,
+            artist: by.map(Into::into),
+        };
+        let jf = SrcDb {
+            music: vec![
+                source(1, artist, "LISA", None),
+                source(2, artist, "lisa", None),
+                source(3, artist, "ABBA", None),
+                source(4, album, "Best", Some("LISA")),
+                source(5, album, "LANDER", Some("Somebody")),
+                source(6, album, "LANDER", None),
+            ],
+            ..SrcDb::default()
+        };
+        let got = match_music(&jf, &ix, &[]);
+        let key = |n: u8| got.get(&Id::from_bytes([n; 16])).map(String::as_str);
+        assert_eq!(key(1), Some("LISA/"));
+        assert_eq!(key(2), None, "either of them");
+        assert_eq!(key(3), Some("Abba/"));
+        assert_eq!(key(4), Some("Best/LISA"));
+        assert_eq!(key(5), None, "somebody else's album");
+        assert_eq!(key(6), Some("LANDER/LiSA"));
+    }
 }

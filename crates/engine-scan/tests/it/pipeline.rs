@@ -965,6 +965,56 @@ fn watcher_finds_new_files_and_polling_is_the_fallback() {
     }
 }
 
+/// No event comes a second time: what came while the disk with the database was full is read once there is room.
+#[test]
+fn a_film_that_comes_while_the_disk_is_full_is_read_once_there_is_room() {
+    use std::time::{Duration, Instant};
+    let w = crate::keep::World::new(LibraryKind::Movies, 1);
+    let t = &w.roots[0];
+    t.file("A (2001)/A (2001).mkv", b"a");
+    w.scan();
+    let pages = |sql: &'static str| {
+        let done = w.store.db().write_blocking(move |tx| {
+            tx.conn()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map_err(engine_db::sql::map_sql)
+        });
+        done.unwrap();
+    };
+    let films = || {
+        let n = w.store.db().read_blocking(|c| {
+            c.query_row("SELECT count(*) FROM item WHERE kind = 'movie'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(engine_db::sql::map_sql)
+        });
+        n.unwrap()
+    };
+    let mut c = engine_scan::ScanConfig::new(w.cache.0.clone());
+    c.stable_interval = Duration::ZERO;
+    c.debounce = Duration::from_millis(300);
+    c.poll_interval = Duration::from_secs(3600);
+    let sc = std::sync::Arc::new(engine_scan::Scanner::new(
+        engine_scan::Repos::from_one(std::sync::Arc::new(w.store.clone())),
+        std::sync::Arc::<StubProbe>::clone(&w.probe),
+        c,
+    ));
+    let _h = sc.watch();
+    std::thread::sleep(Duration::from_millis(500));
+    pages("PRAGMA max_page_count = 1"); // not one page more than there are
+    for n in 0..300 {
+        t.file(&format!("B{n} (2002)/B{n} (2002).mkv"), b"b");
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(films() < 301, "the disk was not full");
+    pages("PRAGMA max_page_count = 1000000");
+    let end = Instant::now() + Duration::from_secs(60);
+    while films() < 301 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(films(), 301);
+}
+
 #[test]
 fn a_library_with_watching_off_ignores_file_events_but_its_neighbour_does_not() {
     use std::time::{Duration, Instant};
@@ -1143,6 +1193,46 @@ fn a_still_growing_file_waits_until_stable_scan_15() {
             .iter()
             .all(|i| i.missing_since.is_none())
     );
+}
+
+/// What somebody still decides on is not in the library, comes as soon as it is free, and a known file held for a while is
+/// not missing.
+#[test]
+fn a_held_back_song_stays_out_until_it_is_free() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let r = rig();
+    let t = Tmp::new("held");
+    t.file("Radiohead/Album/01 Wanted.flac", b"x");
+    t.file("Radiohead/Album/02 Extra.flac", b"x");
+    let hold = std::sync::Arc::new(AtomicBool::new(true));
+    let mut cfg = engine_scan::ScanConfig::new(r.cache.0.clone());
+    cfg.stable_interval = std::time::Duration::ZERO;
+    let flag = std::sync::Arc::clone(&hold);
+    let sc = engine_scan::Scanner::new(
+        engine_scan::Repos::from_one(std::sync::Arc::new(r.repos.clone())),
+        std::sync::Arc::<StubProbe>::clone(&r.probe)
+            as std::sync::Arc<dyn engine_domain::HeaderProbe>,
+        cfg,
+    )
+    .with_held_back(std::sync::Arc::new(move |p| {
+        flag.load(Ordering::SeqCst) && p.ends_with("02 Extra.flac")
+    }));
+    let lib = library(&r, LibraryKind::Music, &[&t.0]);
+    sc.scan_library(lib.id).unwrap();
+    assert_eq!(items(&r, ItemKind::Track).len(), 1);
+    sc.scan_library(lib.id).unwrap();
+    assert_eq!(items(&r, ItemKind::Track).len(), 1);
+    hold.store(false, Ordering::SeqCst);
+    sc.scan_library(lib.id).unwrap();
+    assert_eq!(
+        items(&r, ItemKind::Track).len(),
+        2,
+        "the folder is read again"
+    );
+    hold.store(true, Ordering::SeqCst);
+    sc.scan_library(lib.id).unwrap();
+    let all = r.repos.all_items();
+    assert!(all.iter().all(|i| i.missing_since.is_none()));
 }
 
 /// SEC-25: a root that is `/`, contains the cache dir or lies inside it is refused.

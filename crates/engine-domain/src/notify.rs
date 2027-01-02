@@ -71,13 +71,20 @@ pub enum NotifyEvent {
     PasswordNeeded,
     /// A plugin tells somebody something. Not a setting: the switch is the plugin's.
     PluginMessage,
+    /// Last.fm, ListenBrainz or Simkl does not accept the person's link any more (told once). Not a setting.
+    AccountRefused,
+    /// Somebody asks an administrator to delete a title (inbox only, like the two after it).
+    DeleteRequestPending,
+    /// It was deleted.
+    DeleteRequestDone,
+    DeleteRequestDeclined,
     /// The test notice a person sends to their own phone. Not a setting.
     Test,
 }
 
 impl NotifyEvent {
     /// What a person's inbox (`notice`) may hold. The webhook targets only pick from [`Self::ALL`].
-    pub const NOTICE_EVENTS: [NotifyEvent; 16] = [
+    pub const NOTICE_EVENTS: [NotifyEvent; 19] = [
         NotifyEvent::RequestApproved,
         NotifyEvent::RequestAvailable,
         NotifyEvent::RequestDeclined,
@@ -94,6 +101,9 @@ impl NotifyEvent {
         NotifyEvent::NewEpisode,
         NotifyEvent::NewAlbum,
         NotifyEvent::UpdateAvailable,
+        NotifyEvent::DeleteRequestPending,
+        NotifyEvent::DeleteRequestDone,
+        NotifyEvent::DeleteRequestDeclined,
     ];
 
     /// The inbox event of a string, `None` for webhook-only events.
@@ -101,15 +111,26 @@ impl NotifyEvent {
         Self::NOTICE_EVENTS.into_iter().find(|k| k.as_str() == s)
     }
 
-    /// The event of a stored row: every notice event, and the three nobody can switch off.
+    /// The event of a stored row: every notice event, and the four nobody can switch off.
     pub fn parse_stored(s: &str) -> Option<NotifyEvent> {
         Self::parse_notice(s).or([
             NotifyEvent::PasswordNeeded,
             NotifyEvent::PluginMessage,
+            NotifyEvent::AccountRefused,
             NotifyEvent::Test,
         ]
         .into_iter()
         .find(|k| k.as_str() == s))
+    }
+
+    /// About a title somebody wants deleted: the `request_id` of its rows is the id of that entry.
+    pub fn is_delete_request(self) -> bool {
+        matches!(
+            self,
+            NotifyEvent::DeleteRequestPending
+                | NotifyEvent::DeleteRequestDone
+                | NotifyEvent::DeleteRequestDeclined
+        )
     }
 
     /// Does this event raise an alert (a local notification in the app) unless the person
@@ -122,6 +143,9 @@ impl NotifyEvent {
                 | NotifyEvent::MusicRequestAvailable
                 | NotifyEvent::MusicRequestPending
                 | NotifyEvent::IssueResolved
+                | NotifyEvent::DeleteRequestPending
+                | NotifyEvent::DeleteRequestDone
+                | NotifyEvent::DeleteRequestDeclined
                 | NotifyEvent::NewEpisode
                 | NotifyEvent::NewAlbum
                 | NotifyEvent::PluginMessage
@@ -179,6 +203,10 @@ impl NotifyEvent {
             NotifyEvent::UpdateAvailable => "update_available",
             NotifyEvent::PasswordNeeded => "password_needed",
             NotifyEvent::PluginMessage => "plugin_message",
+            NotifyEvent::AccountRefused => "account_refused",
+            NotifyEvent::DeleteRequestPending => "delete_request_pending",
+            NotifyEvent::DeleteRequestDone => "delete_request_done",
+            NotifyEvent::DeleteRequestDeclined => "delete_request_declined",
             NotifyEvent::Test => "test",
         }
     }

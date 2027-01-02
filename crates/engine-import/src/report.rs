@@ -56,6 +56,9 @@ pub struct UsersReport {
     /// No password came along (read over the address, Plex, an old SHA1 hash, none there either): closed
     /// until the person sets one with an invite link.
     pub reset_required: u32,
+    /// They go on with their old password: their first sign-in asks the old server, as long as it runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub old_password: bool,
     /// Who they are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reset_names: Vec<String>,
@@ -208,6 +211,10 @@ pub struct TranscodingReport {
 #[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
 pub struct Report {
     pub dry_run: bool,
+    /// The films and series of the old server and what they are here, for their pictures. Not
+    /// part of the answer.
+    #[serde(skip)]
+    pub same: Vec<(engine_domain::Id, engine_domain::Id)>,
     pub users: UsersReport,
     pub items: BTreeMap<String, KindMatch>,
     pub data: DataReport,
@@ -230,6 +237,17 @@ pub struct Report {
     #[serde(skip_serializing_if = "none")]
     pub short_lists: u32,
     pub notes: Vec<String>,
+    /// Films and series that keep what somebody wrote on them by hand.
+    #[serde(skip_serializing_if = "none")]
+    pub own: u32,
+    /// Devices that stay signed in, and keys of other programs that keep working.
+    #[serde(skip_serializing_if = "none")]
+    pub devices: u32,
+    #[serde(skip_serializing_if = "none")]
+    pub keys: u32,
+    /// This server goes on under the id of the old one, so the apps see the server they know.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same_server: bool,
 }
 
 fn none(n: &u32) -> bool {

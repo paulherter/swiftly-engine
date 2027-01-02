@@ -40,7 +40,7 @@ export const resumeLabel = (playable: Item | null | undefined): string => {
 
 /** Click targets. A tile never leads to an episode page: Weiterschauen plays, everything else opens the series. */
 export type Hrefs = { play: (id: string) => string; item: (id: string) => string };
-export function tileHref(i: Item, h: Hrefs, series?: SeriesRef, from: 'continue' | 'other' = 'other'): string {
+export function tileHref(i: Item, h: Hrefs, series?: SeriesRef, from: 'continue' | 'next' | 'other' = 'other'): string {
   if (from === 'continue' && i.files.length > 0) return h.play(i.id);
   if (i.kind === 'episode') return series ? `${h.item(series.id)}?ep=${i.id}` : h.play(i.id);
   return h.item(i.id);
@@ -83,3 +83,9 @@ export function browserSupport(el: Pick<HTMLVideoElement, 'canPlayType'> = docum
 
 /** Whether the API lists a picture of this kind for the item: only then the page asks for it (no picture = placeholder, no request). */
 export const hasPicture = (images: Item['images'], kind: string): boolean => !!images?.[kind];
+
+/** The picture of a tile: the one of its shape, else the other one, which then stands whole in the middle (`whole`) and is never cut to the shape. */
+export function tilePicture(images: Item['images'], shape: 'poster' | 'land'): { kind: 'primary' | 'backdrop'; whole: boolean } {
+  const [own, other] = shape === 'land' ? (['backdrop', 'primary'] as const) : (['primary', 'backdrop'] as const);
+  return !hasPicture(images, own) && hasPicture(images, other) ? { kind: other, whole: true } : { kind: own, whole: false };
+}

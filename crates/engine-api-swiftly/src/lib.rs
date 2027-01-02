@@ -15,6 +15,7 @@ mod bandwidth;
 mod books_api;
 mod collections;
 mod cookie;
+mod delete_requests;
 mod discover;
 pub mod error;
 pub mod error_numbers;
@@ -50,6 +51,7 @@ mod openapi;
 mod optimized;
 mod play_audio;
 mod playback;
+mod playlist_import;
 mod playlists;
 mod plugins;
 mod quickconnect;
@@ -59,9 +61,12 @@ mod requests;
 mod requests_switch;
 mod resume_from;
 mod scrobbling;
+mod watch_sync;
 mod watchlist;
 pub use requests_switch::{SeerrProxyOn, inject_link};
 mod music_loudness;
+mod music_sound;
+pub mod outside;
 mod play_history;
 mod setup;
 mod subtitles;
@@ -290,6 +295,8 @@ pub struct FeatureSwitches {
     pub music_fetch: bool,
     /// Deleting a title with its files is released, the requests are ours, and a Radarr or Sonarr is connected.
     pub delete_title: bool,
+    /// People can ask for a title to be deleted (`/requests/deletions`): the requests are on and ours.
+    pub delete_requests: bool,
     /// The hidden features that are on and released (books, scrobbling, ...).
     pub hidden: Vec<engine_core::advanced::Feature>,
 }
@@ -305,15 +312,19 @@ pub fn features(on: FeatureSwitches) -> Vec<String> {
         "play-plan-chapters",
         "ladder",
         "transcode-levels",
+        "play-plan-levels",
         "bandwidth-test",
         "invites",
         "notifications",
         "playlists",
+        // `/playlists/import`, `/playlists/{id}/missing`, `/music/request-groups`.
+        "playlist-import",
         "import",
         "events-socket",
         "sync",
         "livetv",
         "remote-control",
+        "syncplay",
         "unknown-enum-fallback",
         "music-import",
         "music-api",
@@ -340,6 +351,9 @@ pub fn features(on: FeatureSwitches) -> Vec<String> {
     // Never `wish-delete-files` again: Swiftly Player 1.2.0 shows its entry to people who are no administrators.
     if on.delete_title {
         f.push("delete-title");
+    }
+    if on.delete_requests {
+        f.push("delete-requests");
     }
     let mut f: Vec<String> = f.into_iter().map(str::to_owned).collect();
     // The hidden features of the beta: a name is there only while the feature is on.
@@ -424,6 +438,7 @@ fn core_routes() -> Vec<Entry> {
         ("/items/{id}/similar", &["GET"], get(h::item_similar)),
         ("/items/{id}/next", &["GET"], get(h::item_next)),
         ("/items/{id}/extras", &["GET"], get(h::item_extras)),
+        ("/items/{id}/download", &["GET"], get(h::item_download)),
         ("/items/{id}/photo", &["GET"], get(h::item_photo)),
         ("/persons/{id}", &["GET"], get(h::person)),
         ("/sync", &["GET"], get(h::sync)),
@@ -463,6 +478,13 @@ fn core_routes() -> Vec<Entry> {
             "/requests/{id}/mark-available",
             &["POST"],
             post(requests::mark_available).layer(small),
+        ),
+        (
+            "/requests/{id}/complete",
+            &["POST", "DELETE"],
+            post(requests::complete)
+                .delete(requests::not_complete)
+                .layer(small),
         ),
         (
             "/requests/{id}/mark-unavailable",
@@ -554,6 +576,11 @@ fn core_routes() -> Vec<Entry> {
             get(requests::overrides)
                 .put(requests::set_overrides)
                 .layer(small),
+        ),
+        (
+            "/admin/request-overrides/keywords",
+            &["GET"],
+            get(requests::keywords),
         ),
         (
             "/admin/request-blocklist",
@@ -723,6 +750,7 @@ fn routes() -> Vec<Entry> {
     all.extend(resume_from::routes());
     all.extend(advanced::routes());
     all.extend(music_loudness::routes());
+    all.extend(music_sound::routes());
     all.extend(requests_switch::routes());
     all.extend(watchlist::routes());
     all.extend(request_cleanup::routes());
@@ -734,6 +762,7 @@ fn routes() -> Vec<Entry> {
     all.extend(music_api::routes());
     all.extend(books_api::routes());
     all.extend(scrobbling::routes());
+    all.extend(watch_sync::routes());
     all.extend(arr_hooks::routes());
     all.extend(ext_hooks::routes());
     all.extend(plugins::routes());
@@ -743,12 +772,14 @@ fn routes() -> Vec<Entry> {
     all.extend(optimized::routes());
     all.extend(tasks::routes());
     all.extend(title_delete::routes());
+    all.extend(delete_requests::routes());
     all.extend(update::routes());
     all.extend(bandwidth::routes());
     all.extend(play_audio::routes());
     all.extend(invites::routes());
     all.extend(notifications::routes());
     all.extend(subtitles::routes());
+    all.extend(playlist_import::routes());
     all.extend(playlists::routes());
     all.extend(collections::routes());
     all.extend(identify::routes());
@@ -756,6 +787,7 @@ fn routes() -> Vec<Entry> {
     all.extend(livetv_hdhr::routes());
     all.extend(livetv_user::routes());
     all.extend(remote::routes());
+    all.extend(outside::routes());
     #[cfg(feature = "openapi")]
     all.push(("/openapi.json", &["GET"], get(openapi::serve)));
     all

@@ -971,6 +971,34 @@ fn a_re_typed_item_hands_its_user_data_to_the_successor() {
 }
 
 #[test]
+fn previews_are_worth_more_for_what_is_new_or_watched() {
+    let t = open();
+    let u = user(&t.store, "alice");
+    let l = lib(&t.store, "L", "/m");
+    let batch = ["old", "seen"].map(|n| {
+        let key = format!("name:movie:{n}");
+        with_file(
+            up(l.id, ItemKind::Movie, n, &key),
+            "/m",
+            &format!("{n}.mkv"),
+        )
+    });
+    let ids = ItemRepo::upsert_batch(&t.store, batch.to_vec()).unwrap();
+    let file = |id| ItemRepo::by_id(&t.store, id).unwrap().unwrap().files[0].id;
+    let worth = || FileRepo::preview_worth(&t.store).unwrap();
+    assert_eq!(worth()[&file(ids[0])], worth()[&file(ids[1])]);
+    let mut d = UserItemData::new(u.id, "name:movie:seen", 1);
+    d.play_count = 2;
+    d.last_played_at = Some(5_000_000_000_000);
+    UserItemDataRepo::set(&t.store, d).unwrap();
+    assert_eq!(
+        worth()[&file(ids[1])],
+        5_000_000_000_000 + 2 * 30 * 86_400_000
+    );
+    assert!(worth()[&file(ids[0])] < worth()[&file(ids[1])]);
+}
+
+#[test]
 fn a_re_typed_item_keeps_the_newer_data_when_both_sides_have_some() {
     let t = open();
     let u = user(&t.store, "alice");
@@ -2564,8 +2592,8 @@ fn migration_0008_applies_on_a_0007_database_and_settings_round_trip() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    // Every later migration ran too (0061 is the newest).
-    assert_eq!(v, 61);
+    // Every later migration ran too.
+    assert_eq!(v, 76);
 }
 
 /// A wait longer than any the scrobbler gives was written while the clock ran ahead.
@@ -3132,7 +3160,7 @@ fn migration_0043_moves_the_chosen_ids_from_the_setting_to_the_library_column() 
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 61);
+    assert_eq!(v, 76);
 }
 
 #[test]
@@ -3473,4 +3501,33 @@ fn an_album_is_counted_by_its_tracks_and_linked_by_its_imported_files() {
     let mixed = files(&["/m/A/1.flac", "/m/B/1.flac"]);
     assert!(s.link_imported(&mixed, album, SONG, 5).unwrap());
     assert!(!s.album_in_library(SONG).unwrap());
+}
+
+/// Hours that were set before keep Berlin time; a server without any follows its own zone.
+#[test]
+fn hours_from_before_keep_their_zone() {
+    let t = open();
+    let st = &t.store;
+    let again = || {
+        st.db()
+            .write_blocking(|tx| {
+                tx.conn()
+                    .execute_batch(include_str!("../../migrations/0066_schedule_zone.sql"))
+                    .map_err(|e| EngineError::Db(e.to_string()))
+            })
+            .unwrap();
+        SettingRepo::get(st, "server.time_zone").unwrap()
+    };
+    let id = user(st, "kid").id;
+    assert_eq!(again(), None);
+    let mut p = UserRepo::get(st, id).unwrap().unwrap().policy;
+    p.access_schedules = vec![engine_domain::AccessSchedule {
+        day_of_week: engine_domain::ScheduleDay::Everyday,
+        start_minute: 480,
+        end_minute: 1200,
+    }];
+    UserRepo::set_policy(st, id, p).unwrap();
+    assert_eq!(again(), Some("Europe/Berlin".into()));
+    SettingRepo::set(st, "server.time_zone", "Asia/Tokyo".into(), 1).unwrap();
+    assert_eq!(again(), Some("Asia/Tokyo".into()));
 }

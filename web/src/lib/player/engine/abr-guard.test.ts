@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import Hls from 'hls.js';
-import { FEED_SECONDS, feedEstimate, feedSample, restSeconds, slowFragTarget } from './abr-guard';
+import { FEED_SECONDS, feedEstimate, feedSample, restSeconds, slowFragTarget, LatestSpeed } from './abr-guard';
 
 // The G9 ladder in hls.js' order: 720p prepared, 1080p prepared, 1080p original.
 const ladder = [2328, 8928, 5135];
@@ -50,4 +50,23 @@ describe('abr guard', () => {
     expect(h.bandwidthEstimate).toBeLessThan(4_000_000);
     h.destroy();
   });
+});
+
+it('a line that is gone for a moment begins no conversion while a smaller file is there', () => {
+  const o = { levelKbps: [1000, 1770, 10_169], level: 2, loadedBytes: 300_000, streamingMs: 4000 };
+  expect(slowFragTarget(o)).toBe(0);
+  expect(slowFragTarget({ ...o, live: [true, false, false] })).toBe(1);
+  // 1.8 Mbit/s as a mean, and now nothing (measured: 393216 bytes in 1727 ms, then a gap).
+  expect(slowFragTarget({ ...o, loadedBytes: 393_216, streamingMs: 1727, live: [true, false, false], gone: true })).toBe(1);
+  // It carries only what would be converted: then that.
+  expect(slowFragTarget({ ...o, loadedBytes: 700_000, live: [true, false, false] })).toBe(0);
+});
+
+it('knows that a line is back after a gap', () => {
+  const s = new LatestSpeed();
+  expect(s.note(0, 0)).toBeUndefined();
+  for (let t = 250; t <= 4000; t += 250) s.note(t, 50_000);
+  expect(s.note(4250, 50_000)).toBe(0);
+  s.note(4500, 675_000);
+  expect(s.note(4750, 1_300_000)).toBe(20_000);
 });

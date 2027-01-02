@@ -38,6 +38,8 @@ pub enum Key {
     /// Hardware HEVC output (10-bit when the source is) for clients that ask for it; off keeps
     /// every conversion H.264. Read at every start, so a change applies to the next stream.
     TranscodingHevcOutput,
+    /// The details about the card ([`engine_ffmpeg::hw::Tuning`] as JSON); empty = all automatic.
+    TranscodingTuning,
     /// Free space the cache must keep, in GiB.
     TranscodingMinFreeGb,
     /// A client that is not a Swiftly app signed in while transcoding was off (set once; the
@@ -62,6 +64,9 @@ pub enum Key {
     /// The loudness night job (default on): measures tracks whose tags carry no ReplayGain, one
     /// file at a time inside the night window, and stores a track gain for them.
     MusicLoudness,
+    /// Songs that sound alike (default on): the background job listens to short pieces of every
+    /// song, and the radio and "similar" go by it.
+    MusicSound,
     /// The one requests choice: `seerr` (Seerr answers), `builtin` (Swiftly Wish answers) or `off`;
     /// empty = not chosen (a connected Seerr answers, else Swiftly Wish). It replaces the old
     /// separate on/off switch `requests.enabled`. NOT in [`Key::ALL`]: only the validating admin route.
@@ -84,7 +89,8 @@ pub enum Key {
     /// From where a film or an episode stands under "Continue watching": one of [`crate::ResumeFrom::NAMES`], default
     /// `5%` as in Jellyfin. Read at every report. NOT in [`Key::ALL`]: only its own admin route.
     ResumeFrom,
-    /// Time zone for user schedules (`Policy::access_schedules`); default Europe/Berlin. UTC,
+    /// Time zone for user schedules (`Policy::access_schedules`), read through
+    /// `Core::schedule_zone`: without one the zone of the machine counts. UTC,
     /// `UTC+2` and the European zones are known, see `rights::zone_offset_secs`.
     ServerTimeZone,
     /// When the admin pressed "run now" (Unix ms as text). Internal: not in [`Key::ALL`].
@@ -120,6 +126,7 @@ impl Key {
         Key::TranscodingMaxPerUser,
         Key::TranscodingMinFreeGb,
         Key::TranscodingHevcOutput,
+        Key::TranscodingTuning,
         Key::TranscodingForeignClientSeen,
         Key::ImagesAnonymous,
         Key::SetupPending,
@@ -128,6 +135,7 @@ impl Key {
         Key::SeerrUrl,
         Key::PlayHistory,
         Key::MusicLoudness,
+        Key::MusicSound,
         Key::OptimizeEnabled,
         Key::OptimizeCapPercent,
         Key::OptimizeSlowUsers,
@@ -141,6 +149,7 @@ impl Key {
         Key::TranscodingMaxConcurrent,
         Key::TranscodingMaxPerUser,
         Key::TranscodingHevcOutput,
+        Key::TranscodingTuning,
         Key::TranscodingMinFreeGb,
         Key::TranscodingForeignClientSeen,
         Key::ImagesAnonymous,
@@ -150,6 +159,7 @@ impl Key {
         Key::SeerrUrl,
         Key::PlayHistory,
         Key::MusicLoudness,
+        Key::MusicSound,
         Key::RequestsSource,
         Key::SeerrKeySealed,
         Key::TmdbKeySealed,
@@ -179,6 +189,7 @@ impl Key {
             Key::TranscodingMaxPerUser => "transcoding.max_per_user",
             Key::TranscodingMinFreeGb => "transcoding.min_free_gb",
             Key::TranscodingHevcOutput => "transcoding.hevc_output",
+            Key::TranscodingTuning => "transcoding.tuning",
             Key::TranscodingForeignClientSeen => "transcoding.foreign_client_seen",
             Key::ImagesAnonymous => "images.anonymous",
             Key::SetupPending => "setup.pending",
@@ -187,6 +198,7 @@ impl Key {
             Key::SeerrUrl => "seerr.url",
             Key::PlayHistory => "stats.play_history",
             Key::MusicLoudness => "music.loudness",
+            Key::MusicSound => "music.sound",
             Key::RequestsSource => "requests.source",
             Key::SeerrKeySealed => "seerr.key_sealed",
             Key::TmdbKeySealed => "metadata.tmdb_key_sealed",
@@ -222,6 +234,7 @@ impl Key {
             Key::ImagesAnonymous
             | Key::PlayHistory
             | Key::MusicLoudness
+            | Key::MusicSound
             | Key::NotifyRelayEnabled => Default::Bool(true),
             Key::OptimizeCapPercent => Default::U32(10),
             Key::RemoteBitrateLimit => Default::U32(0),
@@ -236,6 +249,7 @@ impl Key {
             Key::MetadataLanguage
             | Key::MetadataCountry
             | Key::SeerrUrl
+            | Key::TranscodingTuning
             | Key::RequestsSource
             | Key::SeerrKeySealed
             | Key::TmdbKeySealed
@@ -267,7 +281,8 @@ impl Key {
             Key::TranscodingMaxConcurrent
             | Key::TranscodingMaxPerUser
             | Key::TranscodingMinFreeGb
-            | Key::TranscodingHevcOutput => Some(F::ConvertLimits),
+            | Key::TranscodingHevcOutput
+            | Key::TranscodingTuning => Some(F::ConvertLimits),
             Key::MetadataLanguage | Key::MetadataCountry => Some(F::MetadataLocale),
             _ => None,
         }
@@ -285,6 +300,7 @@ impl Key {
                 | Key::TmdbKeySealed
                 | Key::AcoustidKeySealed
                 | Key::MusicLoudness
+                | Key::MusicSound
                 | Key::OptimizeRunNowAt
                 | Key::OptimizeBandwidth
                 | Key::BootstrapPasswordUser
@@ -375,6 +391,12 @@ impl Settings {
             .stored(key)?
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| d.to_owned()))
+    }
+
+    /// The zone for the hours of people, when one was chosen.
+    pub fn time_zone(&self) -> Option<String> {
+        let v = self.stored(Key::ServerTimeZone).ok().flatten()?;
+        v.as_str().map(str::to_owned)
     }
 
     pub fn set_bool(&self, key: Key, value: bool, now: i64) -> Result<()> {
@@ -548,8 +570,8 @@ mod tests {
         let all = every_key!(
             TranscodingEnabled TranscodingMaxConcurrent TranscodingMaxPerUser
             TranscodingHevcOutput TranscodingMinFreeGb TranscodingForeignClientSeen
-            ImagesAnonymous SetupPending MetadataLanguage MetadataCountry SeerrUrl PlayHistory
-            MusicLoudness RequestsSource SeerrKeySealed TmdbKeySealed AcoustidKeySealed
+            TranscodingTuning ImagesAnonymous SetupPending MetadataLanguage MetadataCountry SeerrUrl PlayHistory
+            MusicLoudness MusicSound RequestsSource SeerrKeySealed TmdbKeySealed AcoustidKeySealed
             OptimizeEnabled OptimizeCapPercent OptimizeSlowUsers RemoteBitrateLimit
             ResumeFrom ServerTimeZone OptimizeRunNowAt OptimizeBandwidth BootstrapPasswordUser
             AdvancedFeatures AdvancedKeep NotifyRelayEnabled NotifyRelayUrl ServerName

@@ -194,6 +194,9 @@ pub struct Caps {
     pub hevc10: CodecCaps,
     pub av1: CodecCaps,
     pub vp9: CodecCaps,
+    /// DVDs and television. Asked on Intel only.
+    #[serde(default)]
+    pub mpeg2: CodecCaps,
 }
 
 impl Caps {
@@ -205,6 +208,7 @@ impl Caps {
             ("hevc", true) => self.hevc10.dec.proven(),
             ("av1", _) => self.av1.dec.proven(),
             ("vp9", _) => self.vp9.dec.proven(),
+            ("mpeg2video", false) => self.mpeg2.dec.proven(),
             _ => false,
         }
     }
@@ -231,11 +235,17 @@ pub struct DeviceReport {
     pub driver: Option<String>,
     pub method: Option<Method>,
     pub caps: Caps,
-    /// First tone-mapping method that worked: `tonemap_vaapi`, `vpp_qsv`, `tonemap_opencl`.
+    /// First tone-mapping method that worked: `tonemap_vaapi`, `vpp_qsv`, `libplacebo`, `tonemap_opencl`.
     pub tonemap: Option<String>,
     pub low_power: bool,
     /// The complete pipeline the transcoder runs (GPU decode, GPU scale, GPU H.264 encode) worked.
     pub pipeline: bool,
+    /// A subtitle was laid over the picture without the frames leaving the card.
+    #[serde(default)]
+    pub overlay: bool,
+    /// The card deinterlaced.
+    #[serde(default)]
+    pub deinterlace: bool,
     pub device_gid: Option<u32>,
     pub errors: Vec<StepError>,
 }
@@ -487,6 +497,16 @@ pub fn encode_argv(m: Method, dev: &Path, c: Codec, out: Option<&Path>) -> Optio
     Some(a)
 }
 
+/// The MPEG-2 clip, made on the CPU.
+fn mpeg2_clip_argv(out: &Path) -> Vec<OsString> {
+    let mut a = base();
+    a.extend([s("-f"), s("lavfi"), s("-i")]);
+    a.push(s("testsrc2=size=720x576:rate=25:duration=1,format=yuv420p"));
+    a.extend([s("-c:v"), s("mpeg2video"), s("-b:v"), s("4M")]);
+    a.extend([s("-y"), out.as_os_str().to_owned()]);
+    a
+}
+
 /// Software-encoded clip for the decode test of `c`.
 pub fn clip_argv(c: Codec, out: &Path) -> Vec<OsString> {
     let mut a = base();
@@ -536,6 +556,33 @@ pub fn pipeline_argv(m: Method, dev: &Path, clip: &Path) -> Option<Vec<OsString>
     Some(a)
 }
 
+/// One more filter inside the production pipeline: `overlay` (a half transparent picture over the
+/// film) or `deinterlace`, with nothing coming back from the card in between.
+pub fn extra_argv(m: Method, dev: &Path, clip: &Path, step: &str) -> Option<Vec<OsString>> {
+    let (hw, enc) = match m {
+        Method::Qsv => (Hw::Qsv, "h264_qsv"),
+        Method::Vaapi => (Hw::Vaapi, "h264_vaapi"),
+        Method::Nvenc => return None,
+    };
+    let chain = gpu_chain(hw, Some(360));
+    let graph = if step == "overlay" {
+        format!(
+            "color=c=red@0.5:s=640x360:r=10:d=1,{}[sub];[0:v:0]{chain}[t];[t][sub]{}[v]",
+            crate::chain::upload_overlay(hw),
+            crate::chain::card_overlay(hw)?
+        )
+    } else {
+        let weave = crate::chain::card_deinterlace(hw)?;
+        format!("[0:v:0]{weave},{chain}[v]")
+    };
+    let mut a = base();
+    hw_input_args(hw, dev, true, &mut a);
+    a.extend([s("-i"), crate::argv::file_arg(clip)]);
+    a.extend([s("-filter_complex"), s(graph), s("-map"), s("[v]")]);
+    a.extend([s("-c:v"), s(enc), s("-f"), s("null"), s("-")]);
+    Some(a)
+}
+
 /// HDR10-tagged 10-bit source through one tone-mapping filter, on the GPU, to the null muxer.
 pub fn tonemap_argv(m: Method, dev: &Path, filter: &str) -> Vec<OsString> {
     let mut a = base();
@@ -555,6 +602,10 @@ pub fn tonemap_argv(m: Method, dev: &Path, filter: &str) -> Vec<OsString> {
     ));
     let chain = match filter {
         "tonemap_vaapi" => "format=p010,hwupload,tonemap_vaapi=format=nv12".to_owned(),
+        "libplacebo" => format!(
+            "format=p010,hwupload,{}",
+            crate::tonemap::placebo_chain("w=-2:h=360:", "nv12")
+        ),
         "vpp_qsv" => {
             format!(
                 "format=p010,hwupload=extra_hw_frames=64,vpp_qsv=tonemap=1:format=nv12:{}",
@@ -591,10 +642,10 @@ struct Step {
     stderr: String,
 }
 
-struct Ran {
+pub(crate) struct Ran {
     ok: bool,
     timed_out: bool,
-    out: String,
+    pub out: String,
     err: String,
 }
 
@@ -623,7 +674,7 @@ fn drain(
 /// Runs one tool with a wall-clock limit; the whole process group dies at the limit. A process
 /// stuck in the driver can not be ended, not even by SIGKILL, and keeps its pipes open: neither
 /// its exit nor its output is waited for longer than a moment. `None` when it does not start.
-fn run(cmd: &mut Command, limit: Duration) -> Option<Ran> {
+pub(crate) fn run(cmd: &mut Command, limit: Duration) -> Option<Ran> {
     crate::proc::clean_env(cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -789,7 +840,7 @@ fn can_open(p: &Path) -> bool {
 
 /// Every test in the order it runs. H.264 first, so the everyday case is known before anything
 /// newer is tried; AV1, which hung a card for real, last.
-const STEPS: [&str; 12] = [
+const STEPS: [&str; 15] = [
     "vainfo",
     "encode_h264",
     "decode_h264",
@@ -802,6 +853,9 @@ const STEPS: [&str; 12] = [
     "tonemap",
     "encode_av1",
     "decode_av1",
+    "overlay",
+    "deinterlace",
+    "decode_mpeg2",
 ];
 const NVENC: [Codec; 4] = [Codec::H264, Codec::Hevc8, Codec::Hevc10, Codec::Av1];
 
@@ -810,7 +864,10 @@ fn mark_untested(d: &mut DeviceReport, from: usize, why: Hint) {
     let nvenc = d.node.is_none();
     let mut left = Vec::new();
     for s in STEPS.iter().skip(from.max(1)) {
-        let has = !nvenc || NVENC.iter().any(|c| *s == format!("encode_{}", c.name()));
+        let has = match *s {
+            "overlay" | "deinterlace" | "decode_mpeg2" => d.vendor == "intel",
+            s => !nvenc || NVENC.iter().any(|c| s == format!("encode_{}", c.name())),
+        };
         if has {
             left.push(step_error(s, why, d.node.as_deref(), d.device_gid));
         }
@@ -834,6 +891,9 @@ pub(crate) fn mark_hung(d: &mut DeviceReport, step: &str) {
     match step {
         "pipeline_h264" => d.pipeline = false,
         "tonemap" => d.tonemap = None,
+        "overlay" => d.overlay = false,
+        "deinterlace" => d.deinterlace = false,
+        "decode_mpeg2" => d.caps.mpeg2.dec = Support::No,
         _ => {
             for c in Codec::ALL {
                 if step == format!("encode_{}", c.name()) {
@@ -878,6 +938,8 @@ fn blank(env: &ProbeEnv, node: Option<&Path>) -> DeviceReport {
         tonemap: None,
         low_power: false,
         pipeline: false,
+        overlay: false,
+        deinterlace: false,
         device_gid: node.and_then(gid_of),
         errors: Vec::new(),
     }
@@ -1094,6 +1156,45 @@ impl Probe<'_> {
             std::thread::sleep(IDLE_BETWEEN);
             self.codec(node, m, va, c)?;
         }
+        self.extras(node, m)
+    }
+
+    /// What keeps burned-in subtitles and interlaced films on the card. Last, so that a card that
+    /// hangs here keeps everything else. Only Intel: no other card was ever seen doing it.
+    fn extras(&mut self, node: &Path, m: Method) -> Result<(), Stop> {
+        if self.r.vendor != "intel" || !self.r.pipeline {
+            return Ok(());
+        }
+        let clip = self.clip(Codec::H264);
+        for step in ["overlay", "deinterlace"] {
+            let Some(args) = extra_argv(m, node, &clip, step) else {
+                continue;
+            };
+            std::thread::sleep(IDLE_BETWEEN);
+            let st = self.gpu(step, &args)?;
+            match step {
+                "overlay" => self.r.overlay = st.ok,
+                _ => self.r.deinterlace = st.ok,
+            }
+            if !st.ok {
+                self.fail(step, Hint::NotSupported);
+            }
+        }
+        // No card writes MPEG-2, so the clip comes from the CPU.
+        let clip = self.clip(Codec::H264).with_extension("ts");
+        if !run_step(&self.env.ffmpeg, &mpeg2_clip_argv(&clip), CLIP_LIMIT).ok {
+            return Ok(());
+        }
+        let step = match decode_argv(m, node, &clip) {
+            Some(args) => self.gpu("decode_mpeg2", &args).map(|st| st.ok),
+            None => Ok(false),
+        };
+        let _ = std::fs::remove_file(&clip);
+        if step? {
+            self.r.caps.mpeg2.dec = Support::Yes;
+        } else {
+            self.fail("decode_mpeg2", Hint::NotSupported);
+        }
         Ok(())
     }
 
@@ -1154,6 +1255,7 @@ impl Probe<'_> {
     fn tonemap(&mut self, node: &Path, m: Method) -> Result<(), Stop> {
         let filters: &[&str] = match m {
             Method::Qsv => &["vpp_qsv", "tonemap_opencl"],
+            _ if self.r.vendor == "amd" => &["tonemap_vaapi", "libplacebo", "tonemap_opencl"],
             _ => &["tonemap_vaapi", "tonemap_opencl"],
         };
         for f in filters {

@@ -56,15 +56,16 @@ impl MusicRequests {
     /// One answer per song, in the same order.
     pub fn flag_songs(&self, a: &Actor, songs: &[OutSong]) -> Vec<SongFlags> {
         let seen = self.seen(a);
-        let single_songs = self.slskd_is_live();
+        let single_songs = self.slskd_is_live() || self.lidarr_songs();
         songs
             .iter()
             .map(|s| {
                 let here = self.have_track(&s.mbid);
                 let release = s.on.as_ref();
                 let whole = release.is_some_and(|r| self.have_album(&r.mbid));
+                let by = s.artists.first().map(|p| p.name.as_str());
                 let asked = seen
-                    .of(MusicRequestKind::Track, &s.mbid)
+                    .song(&s.mbid, &s.title, by)
                     .and_then(|q| self.unless_over(Some(q), !here))
                     .or_else(|| {
                         let q = seen.of(MusicRequestKind::Album, &release?.mbid);

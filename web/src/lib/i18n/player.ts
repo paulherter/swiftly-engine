@@ -31,6 +31,7 @@ export const playerEn: Record<string, string> = {
   'Vollbild verlassen (F)': 'Exit full screen (F)',
   'Player schließen (Esc)': 'Close player (Esc)',
   Geschwindigkeit: 'Speed',
+  'Beim Abspielen anpassen': 'Adjust while playing',
   Bild: 'Picture',
   Original: 'Original',
   Füllen: 'Fill',

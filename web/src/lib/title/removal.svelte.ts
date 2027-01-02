@@ -1,6 +1,6 @@
 import { v1 } from '../api/client';
 import { ApiError } from '../api/core';
-import type { DeleteAnswer, DeleteFile, DeletePart, DeletePreview, Item } from '../api/types';
+import type { DeleteAnswer, DeleteFile, Deletion, DeletePart, DeletePreview, Item } from '../api/types';
 import { t } from '../i18n';
 import { toast } from '../parts/toast';
 import { news } from '../state/library-news.svelte';
@@ -224,6 +224,18 @@ const status = (e: unknown): number => (e instanceof ApiError ? e.status : 0);
 const noAnswer = (e: unknown): boolean => !(e instanceof ApiError) || e.kind === 'offline' || e.status >= 500;
 
 const kept = new Map<string, Removal>();
+/** The yes to a wish: what was asked for is ticked, and the wish is answered with it. */
+export function removalFor(d: Deletion): Removal {
+  kept.get(d.itemId)?.left();
+  const old = kept.get(d.itemId);
+  // One that runs or broke off goes on as it is; the server answers the wish with any delete of the title.
+  if (old) return removalOf(old.item);
+  const api: Api = { deletePreview: v1.deletePreview, deleteTitle: (_, fingerprint, parts, files) => v1.approveDeletion(d.id, fingerprint, parts, files) };
+  const r = new Removal({ id: d.itemId, title: d.title, kind: d.kind === 'tv' ? 'series' : 'movie' }, api, undefined, { seasons: d.seasons });
+  kept.set(d.itemId, r);
+  void r.look();
+  return r;
+}
 /** The delete of a title: the one that still runs or broke off, else a new one. `about`: what it is opened from. */
 export function removalOf(item: Pick<Item, 'id' | 'title' | 'kind'>, about: About = {}): Removal {
   const old = kept.get(item.id);

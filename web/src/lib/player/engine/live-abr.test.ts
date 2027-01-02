@@ -1,6 +1,6 @@
 import Hls from 'hls.js';
 import { describe, expect, it } from 'vitest';
-import { EncoderPace, liveAbr } from './live-abr';
+import { EncoderPace, liveAbr, quickPiece } from './live-abr';
 
 // The parts that are changed are hidden in hls.js' typings: a new version must still have them.
 describe("hls.js' controller", () => {
@@ -27,5 +27,19 @@ describe('a server that is too slow for a level', () => {
     expect([1, 2, 3, 4, 5].map((sn) => line.note({ ...p, sn, waitMs: 40, tookMs: 5000 }))).not.toContain(true); // the line, not the server
     const once = new EncoderPace();
     expect([3000, 3000, 3000, 400, 3000, 3000].map((waitMs, sn) => once.note({ ...p, sn, waitMs }))).not.toContain(true);
+  });
+});
+
+describe('a piece that came at once', () => {
+  it('counts for more, at its own speed', () => {
+    // 6 s of 1.8 Mbit/s over 50 Mbit/s.
+    const more = quickPiece({ tookMs: 216, bytes: 1_350_000, durationS: 6 });
+    expect(more?.ms).toBe(1284);
+    expect(Math.round(((more?.bytes ?? 0) * 8) / (more?.ms ?? 1) / 1000)).toBe(50);
+  });
+  it('not one that took its time, nor a crumb', () => {
+    expect(quickPiece({ tookMs: 1600, bytes: 5_000_000, durationS: 6 })).toBeUndefined();
+    expect(quickPiece({ tookMs: 1400, bytes: 500_000, durationS: 2 })).toBeUndefined();
+    expect(quickPiece({ tookMs: 5, bytes: 20_000, durationS: 6 })).toBeUndefined();
   });
 });

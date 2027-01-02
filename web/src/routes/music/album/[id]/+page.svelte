@@ -14,6 +14,7 @@
   import { Visit } from '#lib/state/visit.svelte';
   import Rail from '#lib/ui/Rail.svelte';
   import { playAll } from '#lib/ui/music/actions';
+  import { askDeleteRows } from '#lib/ui/music/ask-delete.svelte';
   import { adminRows } from '#lib/ui/music/admin-rows.svelte';
   import Detail from '#lib/ui/music/Detail.svelte';
   import MusicTile from '#lib/ui/music/MusicTile.svelte';
@@ -46,7 +47,8 @@
         'line',
         { n: 'plus', label: t('Zu Playlist hinzufügen'), pick: () => addToPlaylist(d.tracks.map((x) => x.id)) },
         ...(d.album.artist ? (['line', { n: 'person', label: t('Zu {name}', { name: d.album.artist.name }), pick: () => void goto(resolve('/music/artist/[id]', { id: d.album.artist!.id })) }] as const) : []),
-        ...adminRows(d, () => void visit.load())
+        ...adminRows(d, () => void visit.load()),
+        ...(askDeleteRows(d.album.id).length ? (['line', ...askDeleteRows(d.album.id)] as const) : [])
       ]
     });
 </script>
@@ -62,6 +64,7 @@
       cover={d.album.cover}
       line={by ? line : undefined}
       facts={albumFacts(d)}
+      source={`album:${d.album.id}`}
       play={d.tracks.length ? () => playAll(d.tracks, `album:${d.album.id}`) : undefined}
       shuffle={() => playAll(d.tracks, `album:${d.album.id}`, true)}
       keep={{ on: likes.has(d.album), toggle: () => void likes.set(d.album, !likes.has(d.album)) }}

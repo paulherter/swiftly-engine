@@ -9,6 +9,7 @@ export const identifyEn: Record<string, string> = {
   'Genre hinzufügen': 'Add genre',
   'Titel im Album': 'Songs on the album',
   Künstler: 'Artist',
+  'Künstler|Viele': 'Artists',
   'Ein Name fehlt.': 'A name is missing.',
   'Der Künstler fehlt.': 'The artist is missing.',
   'Eine Nummer passt nicht.': 'A number does not fit.',

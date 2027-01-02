@@ -9,8 +9,28 @@ use engine_api_swiftly::{
 use engine_core::advanced::Feature;
 use engine_core::settings::{Key, Settings};
 use engine_db::Store;
-use engine_domain::{EngineError, Id, Result};
+use engine_domain::{EngineError, Id, Result, SettingRepo};
 use engine_import::Options;
+
+/// Where people who came over the address of a running Jellyfin had their passwords: `{"url", "until"}`.
+const OLD_SIGN_IN: &str = "move.old_sign_in";
+/// After this long nobody is asked about any more; whoever has not signed in by then gets an invite link.
+const ASKED_FOR_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
+/// Asks the Jellyfin people came from about a password (`engine_core::OldServer`).
+pub struct OldSignIn(pub Store);
+
+impl engine_core::OldServer for OldSignIn {
+    fn who(&self, name: &str, password: &str) -> Option<Id> {
+        let kept = SettingRepo::get(&self.0, OLD_SIGN_IN).ok()??;
+        if kept.get("until")?.as_i64()? < crate::now_ms() {
+            return None;
+        }
+        engine_import::who_signs_in(kept.get("url")?.as_str()?, name, password)
+            .inspect_err(|e| tracing::info!(error = %e, "the old server could not be asked about a password"))
+            .ok()?
+    }
+}
 
 /// The store, the folder where avatars live (`<config>/avatars`) and the config folder. The
 /// import reads ONLY below `<config>/import/` (SECURITY.md 2.26): an admin token must not turn
@@ -26,6 +46,10 @@ pub struct Importer(
     pub crate::media_host::MediaHost,
     /// The titles of the old server between the steps of one move.
     pub engine_import::Kept,
+    /// What keeps the pictures of the titles.
+    pub engine_meta::MetaEnv,
+    /// Told when an import took over the id of the old server.
+    pub engine_core::Core,
 );
 
 struct Run(engine_import::Progress);
@@ -143,6 +167,22 @@ fn copy_private(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where a Jellyfin keeps the pictures it fetched, seen from its database:
+/// `<config>/data/jellyfin.db` and `<config>/metadata/library`. Only in a folder the import may read.
+fn jellyfin_pictures(config_dir: &Path, ro_root: &Path, db: &Path) -> Option<std::path::PathBuf> {
+    let db = std::fs::canonicalize(db).ok()?;
+    let allowed = [import_root(config_dir), ro_root.to_path_buf()];
+    let allowed: Vec<_> = allowed
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect();
+    db.ancestors()
+        .skip(1)
+        .take(2)
+        .filter_map(|d| std::fs::canonicalize(d.join("metadata/library")).ok())
+        .find(|d| d.is_dir() && allowed.iter().any(|a| d.starts_with(a)))
+}
+
 /// A folder the import reads images from: inside `<config>/import` or the read-only mount.
 fn images_source(
     config_dir: &Path,
@@ -189,6 +229,9 @@ impl JellyfinImport for Importer {
             &Options { path_maps, dry_run },
             avatars.as_ref(),
         )?;
+        if report.same_server {
+            self.8.reload_server_id()?;
+        }
         serde_json::to_value(&report).map_err(|e| EngineError::Io(e.to_string()))
     }
 }
@@ -198,6 +241,20 @@ impl Importer {
         let p = engine_import::Progress::with_titles(&self.6);
         watch.follow(Arc::new(Run(p.clone())));
         p
+    }
+
+    /// Copies the pictures of the old server beside everything else: nobody waits for it, the titles
+    /// show them one after the other.
+    fn take_pictures(&self, library: std::path::PathBuf, same: Vec<(Id, Id)>) {
+        let job = engine_meta::MetaJob::<engine_meta::NoNet>::new(self.7.clone(), None);
+        let run = move || match job.take_over(&library, &same) {
+            Ok(taken) => tracing::info!(taken, "pictures of the old server taken over"),
+            Err(e) => tracing::warn!(error = %e, "pictures of the old server can not be read"),
+        };
+        let thread = std::thread::Builder::new().name("old pictures".into());
+        if let Err(e) = thread.spawn(run) {
+            tracing::warn!(error = %e, "pictures of the old server are not taken over");
+        }
     }
 
     /// People's rights are written once, on the first real run: never while a library that was
@@ -259,9 +316,27 @@ impl ImportService for Importer {
     fn run(&self, req: ImportRequest) -> Result<serde_json::Value> {
         self.wait_for_scan(req.dry_run)?;
         let progress = self.progress(&req.watch);
+        let pictures = (req.source == "jellyfin" && req.mode == "file" && !req.dry_run)
+            .then(|| {
+                jellyfin_pictures(&self.2, Path::new(RO_IMPORT_ROOT), Path::new(&req.location))
+            })
+            .flatten();
+        let running = (req.source == "jellyfin" && req.mode != "file" && !req.dry_run)
+            .then(|| req.location.clone());
         let req = self.request(req)?;
         let avatars = engine_auth::avatar::AvatarStore::new(self.1.clone());
         let report = engine_import::run_request_with(&self.0, &req, Some(&avatars), &progress)?;
+        if report.same_server {
+            self.8.reload_server_id()?;
+        }
+        if let Some(url) = running {
+            let now = crate::now_ms();
+            let kept = serde_json::json!({ "url": url, "until": now + ASKED_FOR_MS });
+            SettingRepo::set(&self.0, OLD_SIGN_IN, kept, now)?;
+        }
+        if let Some(library) = pictures {
+            self.take_pictures(library, report.same.clone());
+        }
         serde_json::to_value(&report).map_err(|e| EngineError::Io(e.to_string()))
     }
 
@@ -419,6 +494,24 @@ mod tests {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::fs::read(p).unwrap().hash(&mut h);
         format!("{:x}", h.finish())
+    }
+
+    #[test]
+    fn the_pictures_of_a_jellyfin_are_found_beside_its_database_and_nowhere_else() {
+        let (ours, old) = (config(), tempfile::tempdir().unwrap());
+        let pictures = old.path().join("metadata/library");
+        std::fs::create_dir_all(&pictures).unwrap();
+        std::fs::create_dir_all(old.path().join("data")).unwrap();
+        let db = old.path().join("data/jellyfin.db");
+        std::fs::write(&db, b"x").unwrap();
+        let found = jellyfin_pictures(ours.path(), old.path(), &db);
+        assert_eq!(found, Some(std::fs::canonicalize(&pictures).unwrap()));
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_eq!(
+            jellyfin_pictures(ours.path(), elsewhere.path(), &db),
+            None,
+            "outside of what the import may read"
+        );
     }
 
     #[test]

@@ -129,3 +129,89 @@ async fn a_very_long_season_leaves_its_list_out_of_the_answer() {
     assert_eq!(v["episode"]["id"], json!(e[550]));
     assert!(v.get("season").is_none());
 }
+
+async fn change(w: &World, t: &str, id: Id, body: Value) {
+    let r = w
+        .send(
+            get(&format!("/user-data/{id}"))
+                .method(Method::PATCH)
+                .token(t)
+                .json(body),
+        )
+        .await;
+    assert!(r.status.is_success());
+    w.clock
+        .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The rows "continue" and "next episode" of the start page, as ids.
+async fn start_page(w: &World, t: &str) -> (Vec<String>, Vec<String>) {
+    let home = w.send(get("/home").token(t)).await.json();
+    let ids = |k: &str| {
+        let l = home[k].as_array().unwrap().iter();
+        l.map(|i| i["id"].as_str().unwrap().to_owned()).collect()
+    };
+    (ids("continueWatching"), ids("nextUp"))
+}
+
+/// "Out of the next episodes": the show is gone for this person and comes back with what they watch of it.
+#[tokio::test]
+async fn a_show_taken_off_the_start_page_comes_back_when_they_go_on() {
+    let w = world();
+    let (alice, root) = (w.login("alice").await, w.login("root").await);
+    let (series, eps) = show(&w, 4);
+    for t in [&alice, &root] {
+        watched(&w, t, eps[0]).await;
+    }
+    let second = vec![eps[1].to_string()];
+    assert_eq!(start_page(&w, &alice).await.1, second);
+
+    change(&w, &alice, eps[1], json!({"dismissed": true})).await;
+    assert!(start_page(&w, &alice).await.1.is_empty());
+    // Only for them, and the page of the show still knows where they are.
+    assert_eq!(start_page(&w, &root).await.1, second);
+    assert_eq!(
+        next(&w, &alice, series).await["episode"]["id"],
+        eps[1].to_string()
+    );
+
+    watched(&w, &alice, eps[1]).await;
+    assert_eq!(start_page(&w, &alice).await.1, [eps[2].to_string()]);
+
+    // Out of "continue": it does not move over into the other row.
+    change(&w, &alice, eps[2], json!({"positionMs": 60_000})).await;
+    assert_eq!(start_page(&w, &alice).await.0, [eps[2].to_string()]);
+    change(
+        &w,
+        &alice,
+        eps[2],
+        json!({"positionMs": 0, "dismissed": true}),
+    )
+    .await;
+    assert_eq!(start_page(&w, &alice).await, (vec![], vec![]));
+}
+
+/// Somebody's own rating: theirs alone, taken back with `null`, left alone by every other change.
+#[tokio::test]
+async fn a_title_has_the_rating_each_person_gave_it() {
+    let w = world();
+    let (alice, root) = (w.login("alice").await, w.login("root").await);
+    let (series, _) = show(&w, 1);
+    let of = async |t: &str| {
+        let r = w.send(get(&format!("/items/{series}")).token(t)).await;
+        assert_eq!(r.status, StatusCode::OK);
+        r.json()["userData"]["rating"].clone()
+    };
+    change(&w, &alice, series, json!({"rating": 8})).await;
+    change(&w, &alice, series, json!({"isFavorite": true})).await;
+    assert_eq!(of(&alice).await, json!(8.0));
+    assert!(of(&root).await.is_null());
+
+    let too_much = get(&format!("/user-data/{series}"))
+        .method(Method::PATCH)
+        .token(&alice)
+        .json(json!({"rating": 11}));
+    assert_eq!(w.send(too_much).await.status, StatusCode::BAD_REQUEST);
+    change(&w, &alice, series, json!({"rating": null})).await;
+    assert!(of(&alice).await.is_null());
+}

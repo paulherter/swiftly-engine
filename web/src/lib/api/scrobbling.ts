@@ -22,5 +22,7 @@ export const scrobbleApi = {
   get: () => call<ScrobbleState>('GET', '/me/scrobbling'),
   put: (p: ScrobblePatch) => call<ScrobbleState>('PUT', '/me/scrobbling', p),
   unlink: (service: ScrobbleService) => call<ScrobbleState>('DELETE', `/me/scrobbling${qs({ service })}`),
+  /** The administrator's key of the Last.fm application; the secret never comes back. */
+  setApp: (lastfmApiKey: string, lastfmApiSecret: string) => call<unknown>('PUT', '/admin/scrobbling', { lastfmApiKey, lastfmApiSecret }),
   lastfmStart: () => call<{ authUrl: string }>('POST', '/me/scrobbling/lastfm/start')
 };

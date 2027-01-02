@@ -151,6 +151,19 @@ export function sendKeepalive(method: string, path: string, body: unknown): void
   }
 }
 
+/** A file as the body, as it is. */
+export async function sendFile<T>(method: 'PUT' | 'POST', path: string, file: File): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(api(path), { method, headers: { 'x-csrf-token': csrf(), 'content-type': file.type || 'application/octet-stream' }, credentials: 'same-origin', body: file });
+  } catch {
+    throw new ApiError('offline', 'The server did not answer.');
+  }
+  if (res.status === 401) throw new ApiError('unauthorized', 'Signed out.', 'unauthorized');
+  const body = (await res.json().catch(() => null)) as (T & { code?: string; message?: string }) | null;
+  if (!res.ok) throw new ApiError('server', body?.message ?? `HTTP ${res.status}`, body?.code ?? '', 0, res.status);
+  return body as T;
+}
 export function qs(q: object): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));

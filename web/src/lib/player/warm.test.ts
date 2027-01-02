@@ -10,7 +10,7 @@ describe('probeCaps', () => {
       mediaCapabilities: {
         decodingInfo: async (c: { video: { contentType: string } }) => {
           asked.push(c.video.contentType);
-          if (asked.length === 7) open();
+          if (asked.length === 8) open();
           await gate;
           return { supported: !c.video.contentType.includes('hvc1'), powerEfficient: true };
         }
@@ -20,7 +20,7 @@ describe('probeCaps', () => {
     vi.stubGlobal('document', { createElement: () => ({ canPlayType: () => '' }) });
     const { probeCaps } = await import('./caps');
     const [a, b] = await Promise.all([probeCaps(), probeCaps()]);
-    expect(asked).toHaveLength(7);
+    expect(asked).toHaveLength(8);
     expect(a).toBe(b);
     expect(a.videoCodecs).toEqual(['h264', 'vp9', 'av1']);
     vi.unstubAllGlobals();

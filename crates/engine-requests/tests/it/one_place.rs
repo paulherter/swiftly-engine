@@ -66,6 +66,8 @@ fn only_one_place_can_delete_files_of_a_title() {
             files,
             files,
             "engine-requests/src/lidarr.rs",
+            // What came beside a single song somebody asked for goes again (the owner's word, 01.01.2027).
+            "engine-requests/src/lidarr/alone.rs",
             "engine-requests/src/net.rs",
             "engine-requests/src/slskd.rs",
             "engine-requests/src/slskd.rs",
@@ -90,6 +92,15 @@ fn only_one_place_can_delete_files_of_a_title() {
     let mut cancels = places(&all, "api.cancel(");
     cancels.retain(|n| !n.starts_with("engine-requests/src/music/"));
     assert_eq!(cancels, [back, titles]);
+    // Who tells Lidarr to delete a file, and where that is decided.
+    assert_eq!(
+        places(&all, "api.drop_file("),
+        [
+            // Music an administrator said yes to delete.
+            "engine-requests/src/music/delete.rs",
+            "engine-requests/src/music/lidarr/alone.rs",
+        ]
+    );
     // The engine's own way: one line takes a file away, and nothing takes a folder.
     let own = "engine-requests/src/service/title_delete/own.rs";
     let service: Vec<(String, String)> = all

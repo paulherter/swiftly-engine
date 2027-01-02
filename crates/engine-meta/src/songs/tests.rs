@@ -1,5 +1,7 @@
 //! Made answers only: nothing here talks to a network.
 
+use std::path::Path;
+
 use swiftly_net::{HttpResponse, MockTransport};
 
 use super::*;
@@ -309,7 +311,14 @@ async fn a_search_puts_the_song_people_mean_first() {
                 RECS,
                 200,
                 &page(&[
-                    rec(1, "Glut (Pola x Jo)", &[(7, "DJ")], &[]),
+                    rec(
+                        1,
+                        "Glut (Pola x Jo)",
+                        &[(7, "DJ")],
+                        &[(31, "Mehr", "Single", "", "2020")],
+                    ),
+                    // On no release at all: nobody could bring it.
+                    rec(4, "Glut", &[(6, "Pola Nord")], &[]),
                     rec(
                         2,
                         "Glut",
@@ -330,13 +339,24 @@ async fn a_search_puts_the_song_people_mean_first() {
     let got = s.find("glut  pola\"").await.unwrap();
     assert_eq!(titles(&got), ["Glut", "Glut (Pola x Jo)"]);
     assert_eq!(got[0].on.as_ref().unwrap().mbid, id(22));
+    let asked = m.requests().len();
     s.find("GLUT pola\"").await.unwrap();
-    assert_eq!(m.requests().len(), 2);
+    assert_eq!(m.requests().len(), asked, "the same words are asked once");
     assert!(s.find("x").await.is_err());
-    assert!(
-        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
-        "the words of a search are not written down"
-    );
+    // After a restart as well, and no file says what somebody typed.
+    let down = Arc::new(MockTransport::new());
+    let again = songs(&down, dir.path()).find("glut pola\"").await;
+    assert_eq!(again.unwrap(), got);
+    assert!(down.requests().is_empty());
+    for f in std::fs::read_dir(dir.path().join("found")).unwrap() {
+        let f = f.unwrap();
+        let name = f.file_name().into_string().unwrap().to_lowercase();
+        let text = std::fs::read_to_string(f.path()).unwrap().to_lowercase();
+        assert!(
+            !name.contains("glut") && !text.contains("glut pola"),
+            "{name}"
+        );
+    }
 }
 
 fn people_named(list: &[(u32, &str)]) -> String {
@@ -663,4 +683,306 @@ async fn wikidata_is_asked_about_ten_people_at_a_time() {
         })
         .collect();
     assert_eq!(few, [10, 10, 4]);
+}
+
+/// One page of singles and nothing else.
+fn singles(list: &[Value], heard: &[(u32, u64)]) -> Arc<MockTransport> {
+    Arc::new(
+        MockTransport::new()
+            .route(RECS, 200, &page(list))
+            .route(RECS, 200, &page(&[]))
+            .route(COUNT, 200, &counts(heard))
+            .route(STATS, 200, &stats(&[])),
+    )
+}
+
+#[tokio::test]
+async fn the_songs_of_an_artist_are_the_songs_and_not_their_other_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = [(20, "Leise", "Single", "", "2020")];
+    let one = |n, title: &str| rec(n, title, &[(9, "Pola")], &on);
+    let mut noted = one(8, "Leise");
+    noted["disambiguation"] = json!("live, 2021: Kiel");
+    let m = singles(
+        &[
+            one(1, "Leise"),
+            one(2, "Leise (instrumental)"),
+            one(3, "Leise (sped up)"),
+            one(4, "Leise - Live"),
+            one(5, "Laut (Jo Remix)"),
+            one(6, "Laut (live)"),
+            one(7, "Live Forever"),
+            noted,
+        ],
+        &[
+            (1, 50),
+            (2, 900),
+            (3, 800),
+            (4, 700),
+            (5, 30),
+            (6, 20),
+            (7, 10),
+            (8, 9000),
+        ],
+    );
+    let got = songs(&m, dir.path()).popular(&id(9)).await.unwrap();
+    assert_eq!(
+        titles(&got),
+        ["Leise", "Laut (Jo Remix)", "Live Forever"],
+        "only what exists in no other way stays a version"
+    );
+    assert_eq!(got[0].mbid, id(1));
+}
+
+#[tokio::test]
+async fn a_song_knows_the_album_it_first_came_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = [
+        (20, "Leise", "Single", "", "2020"),
+        (21, "Best of", "Album", "Compilation", "2019"),
+        (22, "Fjord (Deluxe)", "Album", "", "2022"),
+        (23, "Fjord", "Album", "", "2021"),
+    ];
+    let m = singles(&[rec(1, "Leise", &[(9, "Pola")], &on)], &[(1, 5)]);
+    let got = songs(&m, dir.path()).popular(&id(9)).await.unwrap();
+    assert_eq!(got[0].album.as_deref(), Some(&*id(23)));
+    assert_eq!(
+        got[0].on.as_ref().unwrap().mbid,
+        id(20),
+        "the single still brings it"
+    );
+}
+
+#[tokio::test]
+async fn a_busy_musicbrainz_names_the_time_to_ask_again_every_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let busy = HttpResponse::new(503, "").with_header("retry-after", "30");
+    let m = Arc::new(MockTransport::new().route_response(RECS, busy));
+    let s = songs(&m, dir.path());
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let r = s.popular(&id(9)).await;
+        asked.push(m.requests().len());
+        let Err(EngineError::Busy { retry_after }) = r else {
+            panic!("{r:?}");
+        };
+        assert!(retry_after > Duration::from_secs(25) && retry_after <= Duration::from_secs(30));
+    }
+    assert_eq!(
+        asked[0], asked[1],
+        "nobody is asked before the time is over"
+    );
+    let all = m.requests();
+    let brainz = all.iter().filter(|r| r.url.path().ends_with(RECS));
+    assert_eq!(brainz.count(), 1);
+}
+
+#[tokio::test]
+async fn an_account_that_is_wanted_is_no_matter_of_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(RECS, 200, &page(&[rec(1, "Leise", &[(9, "Pola")], &[])]))
+            .route(COUNT, 401, ""),
+    );
+    let s = songs(&m, dir.path());
+    for _ in 0..2 {
+        let r = s.popular(&id(9)).await;
+        assert!(matches!(r, Err(EngineError::External { .. })), "{r:?}");
+    }
+    let n = m
+        .requests()
+        .iter()
+        .filter(|r| r.url.path() == COUNT)
+        .count();
+    assert_eq!(n, 1, "and not asked at every look");
+}
+
+/// Answers of [`MockTransport`], each after a while.
+#[derive(Clone)]
+struct Slowly(Arc<MockTransport>, Duration);
+impl HttpTransport for Slowly {
+    async fn send(
+        &self,
+        r: HttpRequest,
+    ) -> std::result::Result<HttpResponse, swiftly_net::ErrorKind> {
+        tokio::time::sleep(self.1).await;
+        self.0.send(r).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_songs_are_shown_while_the_others_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = |n, title: &str| rec(n, title, &[(9, "Pola")], &[(20, "X", "Single", "", "2020")]);
+    let m = Arc::new(
+        MockTransport::new()
+            .route(RECS, 200, &page(&[one(1, "Leise")]))
+            .route(RECS, 200, &page(&[one(2, "Laut")]))
+            .route(COUNT, 200, &counts(&[(1, 5), (2, 50)]))
+            .route(STATS, 200, &stats(&[])),
+    );
+    let s = Songs::with_rate(
+        Slowly(Arc::clone(&m), Duration::from_secs(1)),
+        dir.path().to_path_buf(),
+        1000,
+    );
+    let first = s.popular_so_far(&id(9)).await.unwrap();
+    assert_eq!((titles(&first.songs), first.whole), (vec!["Leise"], false));
+    let all = s.popular(&id(9)).await.unwrap();
+    assert_eq!(titles(&all), ["Laut", "Leise"]);
+    // Somebody who did not wait for the first ones finds them at the next look.
+    let other = id(7);
+    let look = s.popular_so_far(&other);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), look)
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!s.popular_so_far(&other).await.unwrap().whole);
+    s.popular(&other).await.unwrap();
+    assert!(lock(&s.0.running).is_empty() && lock(&s.0.early).is_empty());
+    let now = s.popular_so_far(&id(9)).await.unwrap();
+    assert_eq!((now.songs, now.whole), (all, true));
+}
+
+#[tokio::test]
+async fn a_search_looks_at_the_words_first_and_at_the_listens_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = [(20, "X", "Single", "", "2020")];
+    let m = Arc::new(
+        MockTransport::new()
+            .route(
+                RECS,
+                200,
+                &page(&[
+                    rec(1, "Other Thing", &[(9, "Pola")], &on),
+                    rec(2, "Glut", &[(9, "Pola")], &on),
+                    rec(3, "Glut", &[(8, "Jo")], &on),
+                ]),
+            )
+            .route(COUNT, 200, &counts(&[(1, 99_999), (2, 5), (3, 50)])),
+    );
+    let s = songs(&m, dir.path());
+    let got = s.find("pola glut").await.unwrap();
+    let ids: Vec<&str> = got.iter().map(|s| s.mbid.as_str()).collect();
+    assert_eq!(ids, [id(2), id(3), id(1)]);
+}
+
+#[tokio::test]
+async fn a_mistyped_word_is_looked_for_with_slips_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = [(20, "X", "Single", "", "2020")];
+    let m = Arc::new(
+        MockTransport::new()
+            .route(RECS, 200, &page(&[rec(1, "Bohemien", &[(9, "Jo")], &on)]))
+            .route(
+                RECS,
+                200,
+                &page(&[rec(2, "Bohemian Rhapsody", &[(8, "Queen")], &on)]),
+            )
+            .route(COUNT, 200, &counts(&[])),
+    );
+    let got = songs(&m, dir.path())
+        .find("bohemien rapsody queen")
+        .await
+        .unwrap();
+    assert_eq!(titles(&got), ["Bohemian Rhapsody", "Bohemien"]);
+    let loose = "(recording:bohemien~2 OR artist:bohemien~2) AND (recording:rapsody~1 OR artist:rapsody~1) \
+         AND (recording:queen~1 OR artist:queen~1) AND status:official AND primarytype:single AND primarytype:album";
+    let asked = |r: &swiftly_net::HttpRequest| r.url.query_pairs().any(|(_, v)| v == loose);
+    assert!(m.requests().iter().any(asked));
+}
+
+/// MusicBrainz sheds everything; the titles of the singles are enough for a first list.
+#[tokio::test(start_paused = true)]
+async fn the_songs_of_an_artist_come_from_their_singles_while_musicbrainz_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let group =
+        |n: u32, title: &str, kind: &str| json!({"mbid": id(n), "name": title, "type": kind});
+    let found = |n: u32, title: &str| json!({"recording_mbid": id(n), "recording_name": title});
+    let fact = |title: &str, who: u32| {
+        json!({"recording": {"name": title, "length": 200_000},
+            "artist": {"artists": [{"artist_mbid": id(who), "name": "Pola"}]},
+            "release": {"release_group_mbid": id(40), "name": title, "year": 2020}})
+    };
+    let artist = json!([{"name": "Pola", "release_group": [
+        group(21, "Glut", "Single"), group(22, "Fjord / Nebel", "Single"), group(23, "Glut (Remix)", "Single")]}]);
+    let shed = HttpResponse::new(503, "").with_header("retry-after", "1");
+    let labs = json!([
+        found(1, "Glut"),
+        found(2, "Fjord"),
+        found(3, "Glut (live)"),
+        found(4, "Glut")
+    ]);
+    let facts = json!({id(1): fact("Glut", 9), id(2): fact("Fjord", 9), id(4): fact("Glut", 8)});
+    let heard = json!([{"recording_mbid": id(1), "total_listen_count": 5},
+        {"recording_mbid": id(2), "total_listen_count": 50}]);
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/1/metadata/artist/", 200, &artist.to_string())
+            .route("/1/popularity/release-group", 200, "[]")
+            .route("/recording-search/json", 200, &labs.to_string())
+            .route("/1/metadata/recording/", 200, &facts.to_string())
+            .route(COUNT, 200, &heard.to_string())
+            .route_response(RECS, shed),
+    );
+    let s = Songs::with_rate(Shared(Arc::clone(&m)), dir.path().to_path_buf(), 1);
+    // Somebody clicked through other artists just before: late is better than nothing.
+    for _ in 0..30 {
+        s.0.labs("Pola").await.unwrap();
+    }
+    let first = s.popular_so_far(&id(9)).await.unwrap();
+    assert_eq!(titles(&first.songs), ["Fjord", "Glut"]);
+    assert!(!first.whole);
+    assert_eq!(titles(&s.popular(&id(9)).await.unwrap()), ["Fjord", "Glut"]);
+    let asked = m.requests();
+    let labs = asked
+        .iter()
+        .filter(|r| r.url.path().ends_with("/recording-search/json"));
+    assert_eq!(labs.count(), 30 + 3, "both sides, and no remix");
+    // Kept, also after a restart.
+    let down = Arc::new(MockTransport::new());
+    let kept = songs(&down, dir.path()).popular(&id(9)).await.unwrap();
+    assert_eq!(titles(&kept), ["Fjord", "Glut"]);
+}
+
+#[tokio::test]
+async fn the_album_of_the_same_name_tells_which_single_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let group =
+        |n: u32, title: &str, kind: &str| json!({"mbid": id(n), "name": title, "type": kind});
+    let heard = |n: u32, c: u32| json!({"release_group_mbid": id(n), "total_listen_count": c});
+    let counts = json!([heard(21, 50), heard(22, 1), heard(23, 900), heard(24, 400)]);
+    let m = Arc::new(MockTransport::new().route(
+        "/1/popularity/release-group",
+        200,
+        &counts.to_string(),
+    ));
+    let groups = json!([
+        group(21, "Glut", "Single"),
+        group(22, "Fjord", "Single"),
+        group(23, "Fjord", "Album"),
+        group(24, "Nebel", "Album")
+    ]);
+    let s = songs(&m, dir.path());
+    let titles = s.0.heard_titles(&groups).await.ok().unwrap();
+    assert_eq!(titles, ["Fjord", "Glut", "Nebel"]);
+}
+
+#[tokio::test]
+async fn a_check_for_browsers_is_a_no_and_nobody_asks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = HttpResponse::new(200, "<!DOCTYPE html><title>Verifying your browser</title>")
+        .with_header("content-type", "text/html; charset=utf-8");
+    let m = Arc::new(MockTransport::new().route_response("/1/metadata/artist/", check));
+    let s = songs(&m, dir.path());
+    let first = Arc::clone(&s.0).known_by_singles(&id(9)).await;
+    assert!(first.is_err_and(|m| m.0.is_some()));
+    for _ in 0..3 {
+        assert!(Arc::clone(&s.0).known_by_singles(&id(9)).await.is_err());
+        assert!(s.0.labs("Pola").await.is_err());
+    }
+    assert_eq!(m.requests().len(), 1);
 }

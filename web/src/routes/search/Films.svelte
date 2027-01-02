@@ -25,7 +25,7 @@
 
   // The field stands in the bar at the top; on a phone the page carries it.
   /** `films`: of the person whose name was typed; `cards`, `strangers` and `theirs` are not on the server (titles by name, people, titles of the person). */
-  type Hits = { movies: Item[]; shows: Item[]; episodes: Item[]; series: Record<string, SeriesRef>; people: { id: string; name: string; imageTag?: string; tmdbId?: number }[]; films: { name: string; own: Item[]; also: DiscoverCard[] }; cards: DiscoverCard[]; strangers: FoundPerson[]; theirs: { name: string; list: DiscoverCard[] } };
+  type Hits = { /** the catalogue did not answer */ down?: boolean; movies: Item[]; shows: Item[]; episodes: Item[]; series: Record<string, SeriesRef>; people: { id: string; name: string; imageTag?: string; tmdbId?: number }[]; films: { name: string; own: Item[]; also: DiscoverCard[] }; cards: DiscoverCard[]; strangers: FoundPerson[]; theirs: { name: string; list: DiscoverCard[] } };
   let view = $state<SearchView<Hits>>({ kind: 'idle' });
   if (!search.text) search.text = queryParam(page.url, 'q');
   const q = $derived(search.text.trim());
@@ -41,7 +41,8 @@
   async function find(text: string, signal: AbortSignal, part: (d: Hits) => void): Promise<Hits> {
     const [r, rights] = await Promise.all([v1.search(text, signal), requestsFlag.enabled ? v1.rights().catch(() => null) : null]);
     const none = { results: [] as DiscoverCard[], people: [] as FoundPerson[] };
-    const outside = requestsFlag.enabled && rights?.request ? v1.discoverSearch(text, signal).catch(() => none) : none;
+    let down = false;
+    const outside = requestsFlag.enabled && rights?.request ? v1.discoverSearch(text, signal).catch(() => ((down = true), none)) : none;
     const star = r.people.find((p) => nameFits(text, p.name));
     const credits = star ? v1.person(star.id).then((p) => newestFirst(p.credits), () => []) : [];
     // An episode names its series.
@@ -58,7 +59,7 @@
     const strangers = out.people.filter((f) => !r.people.some((p) => twin(f, p)));
     // The person of the library when there is one, else the best known of that name.
     const meant = (star && out.people.find((f) => twin(f, star))) ?? (star?.tmdbId ? { id: star.tmdbId, name: star.name } : out.people[0]);
-    const all: Hits = { ...own, cards, strangers };
+    const all: Hits = { ...own, cards, strangers, down };
     if (!meant || !rights?.request) return all;
     part(all);
     const listed = (c: DiscoverCard) => cards.some((x) => x.kind === c.kind && x.tmdbId === c.tmdbId);
@@ -73,7 +74,7 @@
   const live = createLiveSearch<Hits>({
     keep: 'search',
     run: find,
-    isEmpty: (d) => !here(d) && !away(d),
+    isEmpty: (d) => !here(d) && !away(d) && !d.down,
     onView: (v) => (view = v),
     onPause: (text) => {
       replaceState(`${resolve('/search')}?q=${encodeURIComponent(text)}`, page.state);
@@ -170,6 +171,8 @@
           <h3 class="group">{d.theirs.name}</h3>
           <div class="pgrid">{@render outside(d.theirs.list)}</div>
         {/if}
+      {:else if d.down && view.kind === 'results'}
+        <p class="s-hint">{n ? '' : t('Auf deinem Server gibt es dazu nichts.')} {t('Was nicht auf deinem Server ist, lässt sich gerade nicht suchen. Versuch es später noch mal.')}</p>
       {/if}
     </div>
   {:else}
@@ -202,6 +205,12 @@
 </div>
 
 <style>
+  .s-hint {
+    font-size: var(--p-15);
+    line-height: var(--p-21);
+    color: var(--color-text-secondary);
+  }
+
   .infield {
     display: none;
   }

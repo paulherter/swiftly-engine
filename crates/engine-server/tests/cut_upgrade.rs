@@ -153,10 +153,10 @@ fn seed(config_dir: &std::path::Path) {
             .unwrap();
         }
     }
-    // The SyncPlay right an earlier release stored with every person.
+    // The SyncPlay right an earlier release stored with every person, here the strictest.
     let people = c
         .execute(
-            "UPDATE user SET policy = json_set(policy, '$.sync_play_access', 'CreateAndJoinGroups')",
+            "UPDATE user SET policy = json_set(policy, '$.sync_play_access', 'None')",
             [],
         )
         .unwrap();
@@ -292,7 +292,7 @@ async fn an_install_that_had_the_removed_features_on_starts_clean_and_answers_li
         let (st, _) = send(&app.router, Method::GET, &p, &t).await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{p}");
     }
-    // SyncPlay: the answer of an account without the right, whatever the old row says.
+    // SyncPlay: the right somebody was given in the old release still counts.
     let (st, _) = send(&app.router, Method::GET, "/SyncPlay/List", &t).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, me) = send(&app.router, Method::GET, "/Users/Me", &t).await;

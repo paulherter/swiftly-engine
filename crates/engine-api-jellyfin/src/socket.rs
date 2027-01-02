@@ -52,7 +52,7 @@ fn msg(st: &AppState, kind: &str, data: Value) -> Message {
         json!({
             "MessageType": kind,
             "MessageId": engine_auth::fresh_id().to_string(),
-            "ServerId": st.core.config().server_id.to_string(),
+            "ServerId": st.core.server_id().to_string(),
             "Data": data,
         })
         .to_string()
@@ -323,4 +323,7 @@ async fn run(st: AppState, session: Session, mut slot: engine_hub::Slot, socket:
         .await;
     }
     drop(slot);
+    // Without another socket the device keeps its seat in a SyncPlay group for a while.
+    let (core, device) = (st.core.clone(), session.device.id);
+    let _ = tokio::task::spawn_blocking(move || core.syncplay_socket_closed(device)).await;
 }

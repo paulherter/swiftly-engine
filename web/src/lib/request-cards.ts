@@ -1,7 +1,7 @@
 // The cards of the requests page: one for each title and quality, however many people asked for however many seasons of it.
 import type { RequestRow, RequestStateName } from './api/types';
 import { t } from './i18n';
-import { foundNothing, isShared, markOf, seasonName, stateLabel, type Mark } from './requests';
+import { foundNothing, isShared, markOf, searchedWord, seasonName, stateLabel, type Mark, type Standing } from './requests';
 
 export interface AskedPerson { id: string; name: string; picture: boolean }
 /** Some seasons of a title that stand at the same point; none for a film or a whole series. */
@@ -41,15 +41,17 @@ function counting(newestFirst: RequestRow[]): RequestRow[] {
 
 /** The seasons by where they stand. A request of which a part is here says it for each of its seasons. */
 function linesOf(l: RequestRow[]): AskedLine[] {
-  const parts = l.flatMap((r) => {
-    const { error, progress } = r;
-    if (r.kind === 'movie' || !r.seasons.length) return [{ state: r.state, error, progress, notOut: r.notOut, seasons: [] as number[] }];
+  type Part = Standing & { shared?: boolean; seasons: number[] };
+  const parts = l.flatMap((r): Part[] => {
+    const { error, progress, completed, searchedAt } = r;
+    if (r.kind === 'movie' || !r.seasons.length) return [{ state: r.state, error, progress, completed, searchedAt, notOut: r.notOut, seasons: [] }];
     const part = r.state === 'partially_available';
-    return r.seasons.map((s) => ({ state: part ? (s.state as RequestStateName) : r.state, error, progress, shared: isShared(r), notOut: s.notOut, seasons: [s.season] }));
+    return r.seasons.map((s) => ({ state: part ? (s.state as RequestStateName) : r.state, error, progress, completed, shared: isShared(r), notOut: s.notOut, seasons: [s.season] }));
   });
   const out: AskedLine[] = [];
   for (const p of parts.sort((a, b) => rank(a) - rank(b))) {
-    const { text, tone } = p.seasons.length ? markOf(p) : stateLabel(p);
+    const { text: word, tone } = p.seasons.length ? markOf(p) : stateLabel(p);
+    const text = searchedWord(p) || word;
     const old = out.find((x) => x.text === text && x.tone === tone && !x.seasons.length === !p.seasons.length);
     if (old) old.seasons = [...new Set([...old.seasons, ...p.seasons])];
     else out.push({ text, tone, seasons: p.seasons });
@@ -83,7 +85,7 @@ export function askedRows(waiting: RequestRow[], latest: RequestRow[]): { waitin
 /** The names only help where somebody else asked, too. */
 export const manyPeople = (rows: Pick<RequestRow, 'userId'>[], me: string | undefined): boolean => rows.some((r) => !!r.userId && r.userId !== me);
 
-/** "Staffel 5", "Staffel 1–4, 6", "Staffel 2, Specials". */
+/** "Staffel 5", "Staffeln 1–4, 6", "Staffel 2, Specials". */
 export function seasonsText(seasons: number[]): string {
   const n = [...new Set(seasons)].sort((a, b) => a - b);
   const runs: number[][] = [];
@@ -93,5 +95,5 @@ export function seasonsText(seasons: number[]): string {
     else runs.push([x]);
   }
   const words = runs.map((r) => (r.length > 2 ? `${r[0]}–${r.at(-1)}` : r.join(', '))).join(', ');
-  return [words && t('Staffel {n}', { n: words }), n.includes(0) && seasonName(0)].filter(Boolean).join(', ');
+  return [words && (/\D/.test(words) ? t('Staffeln {n}', { n: words }) : t('Staffel {n}', { n: words })), n.includes(0) && seasonName(0)].filter(Boolean).join(', ');
 }

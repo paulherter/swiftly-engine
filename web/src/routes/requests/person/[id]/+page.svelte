@@ -8,7 +8,7 @@
   import { tonesOf } from '#lib/image-tone';
   import { filmsOf, sameName, shareTitle } from '#lib/outside-person';
   import Sign from '#lib/parts/Sign.svelte';
-  import State from '#lib/parts/State.svelte';
+  import RequestsOff from '#lib/ui/RequestsOff.svelte';
   import { loading, settle, type Load } from '#lib/state/load';
   import { requestsFlag } from '#lib/state/requests.svelte';
   import TitlePage from '#lib/title/TitlePage.svelte';
@@ -81,7 +81,7 @@
     {@render rail(t('Nicht auf deinem Server'), films.filter((c) => !c.inLibrary))}
   </TitlePage>
 {:else if view.kind === 'off'}
-  <div class="mid"><State n="requests" title={t('Anfragen sind aus')} text={t('Ein Verwalter kann sie einschalten.')} /></div>
+  <div class="mid"><RequestsOff /></div>
 {:else}
   <div class="content pad-top">
     <StateView state={view} retry={load}>

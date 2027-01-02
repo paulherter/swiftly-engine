@@ -38,6 +38,8 @@ struct World {
     error: Mutex<Option<String>>,
     /// The day the requested title comes out.
     not_out: Mutex<Option<String>>,
+    /// New titles are still to be read.
+    unread: Mutex<bool>,
 }
 
 struct Facts(Arc<World>);
@@ -109,6 +111,9 @@ impl NoticeFacts for Facts {
     }
     fn may_see(&self, _: Id, rows: &[Notice]) -> Vec<bool> {
         vec![true; rows.len()]
+    }
+    fn unread(&self, _: &[Id]) -> bool {
+        *self.0.unread.lock().unwrap()
     }
     fn active_user(&self, u: Id) -> bool {
         // OTHER stands for a disabled account here.
@@ -383,6 +388,39 @@ fn new_episodes_go_to_followers_of_that_series_only() {
     assert_eq!(n.item_id, Some(id(40)));
     assert_eq!(n.args["count"], 2);
     assert_eq!(n.args["title"], "Show 40");
+}
+
+/// Who may hear of a title is only known once its tags were read: the notice waits, and comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_about_a_new_title_waits_until_the_title_was_read() {
+    let r = rig();
+    *r.w.unread.lock().unwrap() = true;
+    let (tx, rx) = tokio::sync::broadcast::channel(8);
+    let _task = r.n.spawn(rx);
+    let new = engine_domain::Event::LibraryChanged {
+        added: vec![id(50)],
+        updated: vec![],
+        removed: vec![],
+    };
+    tx.send(new).unwrap();
+    let done = engine_domain::Event::ScanProgress {
+        library: id(1),
+        state: engine_domain::ScanState::Done {
+            stats: Default::default(),
+        },
+        searchable: true,
+    };
+    tx.send(done).unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(rows(&r), vec![]);
+    *r.w.unread.lock().unwrap() = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !rows(&r).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(rows(&r), vec![(OWNER, NotifyEvent::NewEpisode)]);
 }
 
 #[test]

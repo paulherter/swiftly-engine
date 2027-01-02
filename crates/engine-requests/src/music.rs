@@ -19,6 +19,9 @@ use engine_domain::{
 
 use crate::Actor;
 
+mod charts;
+mod delete;
+pub use delete::MusicDeletePlan;
 mod flags;
 mod handover;
 mod lidarr;
@@ -32,9 +35,11 @@ mod stuck;
 mod types;
 mod usenet;
 mod verify;
+pub use charts::{ChartsInput, ChartsView, asked_by_charts};
 pub use flags::{AlbumPage, ArtistPage, Flagged, FlaggedSearch, RequestRef};
+pub use lidarr::alone::SongFrom;
 pub use lidarr::{LidarrInput, LidarrProbe, LidarrProbeInput, LidarrRun, LidarrView};
-pub use outside::ArtistNow;
+pub use outside::{ArtistNow, SearchNow};
 pub use slskd::{
     ImportTrigger, QuarantineView, SlskdInput, SlskdProbe, SlskdProbeInput, SlskdRun, SlskdView,
     WantedView,
@@ -97,6 +102,9 @@ pub struct MusicRequests {
     heard: outside::Heard,
     /// The songs that came for singles, as saved (`one_song`).
     songs: Arc<Mutex<Option<one_song::Songs>>>,
+    /// Single songs through Lidarr; none until [`MusicRequests::with_songs`].
+    song_wiring: Option<lidarr::alone::SongWiring>,
+    held: Arc<Mutex<lidarr::alone::Held>>,
 }
 
 /// What a caller asks for.
@@ -170,6 +178,8 @@ impl MusicRequests {
             rounds: Arc::default(),
             looks_lock: Arc::default(),
             songs: Arc::default(),
+            song_wiring: None,
+            held: Arc::default(),
             sizes: Arc::default(),
             typed: Arc::default(),
             typing: Arc::default(),
@@ -307,9 +317,10 @@ impl MusicRequests {
         self.enabled() && self.connected()
     }
 
-    /// Whoever is connected brings whole albums only (Lidarr, Usenet); single songs come from slskd.
+    /// Whoever is connected brings whole albums only (Usenet, and a Lidarr without a look at MusicBrainz); single songs come from slskd
+    /// and, out of their release, from Lidarr.
     pub fn only_albums(&self) -> bool {
-        self.connected() && !self.slskd_is_live()
+        self.connected() && !self.slskd_is_live() && !self.lidarr_songs()
     }
 
     /// May `a` ask for music now? Without a connected service nobody may: the request would wait for nothing. What was asked
@@ -397,6 +408,16 @@ impl MusicRequests {
         self.c.settings.set(&Self::brought_key(user), v, now)
     }
 
+    /// How many albums this person may still ask for; `None`: no limit.
+    pub fn quota_left(&self, a: &Actor) -> Result<Option<u32>> {
+        let rights = self.rights(a)?;
+        let Some(limit) = rights.quota_albums.filter(|_| !a.admin && !rights.manage()) else {
+            return Ok(None);
+        };
+        let since = self.now() - i64::from(rights.quota_days.max(1)) * 86_400_000;
+        Ok(Some(limit.saturating_sub(self.quota_used(a.id, since)?)))
+    }
+
     /// Music requests of the user since `since`, kept and deleted ones, without what their artist
     /// requests brought. Video requests are never counted here: the count reads `music_request` only.
     fn quota_used(&self, user: Id, since: i64) -> Result<u32> {
@@ -426,6 +447,21 @@ impl MusicRequests {
     /// Pending, or approved at once with the auto-approve right. A title that is already
     /// requested returns the existing request.
     pub fn create(&self, a: &Actor, n: NewMusicRequest) -> Result<MusicRequest> {
+        let (r, new) = self.make(a, n, None)?;
+        if new {
+            self.emit(r.id);
+        }
+        self.visible_copy(a, r)
+    }
+
+    /// The request for a song of a playlist, by whom it stands for or by somebody else before. `true`: it is new, and nobody was
+    /// told yet ([`MusicRequests::announce`]). `freed`: who said yes to the whole playlist.
+    pub(crate) fn make(
+        &self,
+        a: &Actor,
+        n: NewMusicRequest,
+        freed: Option<Id>,
+    ) -> Result<(MusicRequest, bool)> {
         self.on()?;
         let rights = self.rights_unchecked(a)?;
         if !rights.can_request() {
@@ -447,7 +483,7 @@ impl MusicRequests {
         // Said at once, not after somebody freed it.
         let no_song = n.kind == MusicRequestKind::Track && self.only_albums();
         if no_song && let Some(old) = self.refused_song(a.id, &mbid)? {
-            return Ok(old);
+            return Ok((old, false));
         }
         let days = rights.quota_days.max(1);
         if let Some(limit) = rights.quota_albums
@@ -482,16 +518,16 @@ impl MusicRequests {
             // Should slskd come one day, it goes on only for who need not wait; else somebody decides first.
             r.approved_by = rights.auto_approves().then_some(a.id);
             if let Some(old) = self.c.repo.insert_unique(&r)? {
-                return self.visible_copy(a, old);
+                return Ok((old, false));
             }
             // It costs nothing of the limit. No event: the answer says it, a notice would say it twice.
             self.log_brought(a.id, std::slice::from_ref(&r))?;
-            return Ok(r);
+            return Ok((r, false));
         }
-        if rights.auto_approves() {
+        if rights.auto_approves() || freed.is_some() {
             r.state = transition(r.state, &RequestEvent::Approve)
                 .map_err(|e| EngineError::invalid("state", e.to_string()))?;
-            r.approved_by = Some(a.id);
+            r.approved_by = freed.or(Some(a.id));
         }
         // An album that came once and is not whole (any more) can be asked for again. So can an
         // artist: only the page knows whether albums are open, and Lidarr ends it at once if not.
@@ -506,14 +542,27 @@ impl MusicRequests {
         } else {
             self.c.repo.insert_unique(&r)?
         };
-        let shown = match made {
-            None => {
-                self.emit(r.id);
-                r
-            }
-            Some(old) => old,
-        };
-        self.visible_copy(a, shown)
+        Ok(match made {
+            None => (r, true),
+            Some(old) => (old, false),
+        })
+    }
+
+    /// Tells the others about a request [`MusicRequests::make`] made.
+    pub(crate) fn announce(&self, id: Id) {
+        self.emit(id);
+    }
+
+    /// Takes away a request for a song of a playlist that came to nothing, before the song is asked for again.
+    pub(crate) fn forget_failed(&self, id: Id) -> Result<()> {
+        for s in [RequestState::Failed, RequestState::Declined] {
+            self.c.repo.delete_if_state(id, s)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn user(&self, id: Id) -> Result<Option<engine_domain::User>> {
+        self.c.users.get(id)
     }
 
     /// The person asked for this song before and was told that only albums come: one line in the list is enough.

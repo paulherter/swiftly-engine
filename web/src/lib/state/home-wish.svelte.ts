@@ -2,7 +2,8 @@ import { v1 } from '../api/client';
 import { call } from '../api/core';
 import { meApi, type MySettings } from '../api/me';
 import type { Home, RequestRow } from '../api/types';
-import { attention, arrivals, closing, landing, underWay, type WishBlock } from '../home-wish';
+import { manyPeople } from '../request-cards';
+import { askedAhead, attention, arrivals, closing, landing, underWay, type WishBlock } from '../home-wish';
 import { t } from '../i18n';
 import { toast } from '../parts/toast';
 import { issueRights } from './issues.svelte';
@@ -18,7 +19,7 @@ const BUDGET = 1500;
 class HomeWish {
   #block = $state.raw<WishBlock | null>(null);
   #late: WishBlock | null = null;
-  #who = '';
+  #who = $state.raw('');
   /** may let requests through */
   #manages = false;
   #live: ReturnType<typeof follow> | undefined;
@@ -29,8 +30,10 @@ class HomeWish {
     if (was) [this.#who, this.#block] = was as [string, WishBlock];
   }
 
-  arrivals = $derived(this.#block ? arrivals(this.#block, this.#now) : []);
-  rail = $derived(this.#block ? underWay(this.#block.rows, this.#now) : []);
+  arrivals = $derived(this.#block ? arrivals({ ...this.#block, rows: this.#block.rows.filter((r) => !r.userId || r.userId === this.#who) }, this.#now) : []);
+  rail = $derived(this.#block ? askedAhead(this.#block.rows, this.#now) : []);
+  /** Somebody else asked for some of it: then the cards say who. */
+  others = $derived(manyPeople(this.rail.flatMap((c) => c.requests), this.#who));
   attention = $derived(this.#block ? attention(this.#block) : null);
   /** Where the line of a manager leads: to the requests, or to the problems when only those wait. */
   leads = $derived(this.#block && !this.#block.waiting ? ('issues' as const) : ('requests' as const));
@@ -62,7 +65,7 @@ class HomeWish {
     let over = false;
     const was = this.#block;
     const run = Promise.all([
-      (early?.rows ?? v1.requests(true)).catch(() => was?.rows ?? []),
+      this.#rows(early?.rows).catch(() => was?.rows ?? []),
       this.#seen(early?.mine).catch(() => null),
       (early?.problems ?? this.#problems()).catch(() => was?.problems ?? 0)
     ]).then(([rows, seen, problems]) => {
@@ -76,6 +79,11 @@ class HomeWish {
     await Promise.race([run, new Promise((ok) => setTimeout(ok, BUDGET))]);
     over = true;
     this.#live?.changed();
+  }
+  /** One's own, and for who lets requests through everybody's: of their own none is lost among those of many others. */
+  async #rows(own = v1.requests(true)): Promise<RequestRow[]> {
+    const [mine, all] = await Promise.all([own, this.#manages ? v1.requests(false).catch(() => []) : []]);
+    return [...new Map([...all, ...mine].map((r) => [r.id, r])).values()];
   }
   /** What this person closed, and since when arrivals are news to them: the first look sets it. */
   async #seen(mine = meApi.settings()): Promise<Pick<WishBlock, 'closed' | 'since'>> {
@@ -98,14 +106,14 @@ class HomeWish {
     const rows = () => this.#block?.rows ?? [];
     const live = follow({
       look: async () => {
-        const l = await v1.requests(true);
+        const l = await this.#rows();
         // The whole list: what was taken back elsewhere goes.
         if (this.#block) this.#set({ ...this.#block, rows: l.map((r) => newer(this.#block?.rows.find((x) => x.id === r.id), r)) });
         await this.#count();
       },
       needs: () => (rows().some((r) => landing(r, Date.now())) ? 'soon' : rows().some((r) => underWay([r], Date.now()).length) ? 'news' : 'off'),
       told: (r) => {
-        if (r.userId === this.#who) this.#take([r]);
+        if (this.#manages || r.userId === this.#who) this.#take([r]);
         if (r.state !== 'processing') void this.#count().catch(() => {});
       },
       gone: (id) => {

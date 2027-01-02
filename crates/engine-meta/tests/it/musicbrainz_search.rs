@@ -403,7 +403,21 @@ async fn an_artist_page_passes_a_lasting_slow_down_on() {
         search(&m).artist_detail(ARTIST).await,
         Err(EngineError::Busy { .. })
     ));
-    assert_eq!(m.requests().len(), 2, "one more try, not more");
+    assert_eq!(m.requests().len(), 6, "a few tries, not for ever");
+}
+
+/// Before, a click on an unknown artist ended in "too many requests" when MusicBrainz was busy twice.
+#[tokio::test(start_paused = true)]
+async fn an_artist_page_outlasts_a_busy_moment() {
+    use engine_domain::music_requests::MusicCatalog;
+    let shed = || HttpResponse::new(503, "").with_header("retry-after", "1");
+    let mut m = MockTransport::new();
+    for _ in 0..5 {
+        m = m.route_response("/ws/2/release-group", shed());
+    }
+    let m = Arc::new(m.route("/ws/2/release-group", 200, &groups()));
+    let d = search(&m).artist_detail(ARTIST).await.unwrap();
+    assert!(d.is_some_and(|d| !d.albums.is_empty()));
 }
 
 /// A MusicBrainz that takes its time and writes down what it was asked. Every artist has two
@@ -619,4 +633,150 @@ async fn albums_of_a_reading_that_broke_off_are_shown_as_some_and_read_again_lat
     }
     assert_eq!(m.requests().len(), n, "left alone for a moment");
     assert!(s.artist_so_far("../../secret").await.unwrap().is_none());
+}
+
+/// Pictures are asked for through a client of their own, as in the server: they have to wait all the same.
+#[tokio::test]
+async fn the_page_that_is_open_goes_before_the_pictures_on_it() {
+    use engine_domain::music_requests::MusicCatalog;
+    let t = Slow(Arc::default(), Duration::from_millis(5));
+    let dir = tempfile::tempdir().unwrap();
+    let pictures = Arc::new(engine_meta::ArtistPictures::new(
+        t.clone(),
+        dir.path().to_path_buf(),
+    ));
+    let waiting: Vec<_> = (0..4)
+        .map(|n| {
+            let pictures = Arc::clone(&pictures);
+            let id = format!("5b11f4ce-a62d-471e-81fc-a69a8278c7d{n}");
+            tokio::spawn(async move { pictures.picture(&id).await.map(|_| ()) })
+        })
+        .collect();
+    while t.asked().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let s = MusicSearch::new(MusicBrainzClient::new(t.clone()));
+    let before = t.asked().len();
+    let page = s.artist_so_far(ARTIST).await.unwrap().unwrap();
+    assert_eq!(page.detail.albums.len(), 2);
+    let asked = t.asked();
+    let between = asked[before..].iter().filter(|a| a.contains("url-rels"));
+    // One may have had its turn already.
+    assert!(between.count() <= 1, "{asked:#?}");
+    for w in waiting {
+        w.abort();
+    }
+}
+
+#[tokio::test]
+async fn half_of_a_search_is_shown_when_it_is_there_and_kept_when_the_other_half_fails() {
+    use engine_domain::music_requests::MusicCatalog;
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/artist", 200, &artists())
+            .route_response(
+                "/ws/2/release-group",
+                HttpResponse::new(503, "").with_header("retry-after", "60"),
+            )
+            .route("/ws/2/release-group", 200, &groups()),
+    );
+    let s = search(&m);
+    assert!(s.search_kept("radiohead").is_none());
+    let first = s.search_so_far("radiohead").await.unwrap();
+    assert_eq!(first.found.artists.len(), 1);
+    assert!(!first.whole);
+    while s.search_kept("radiohead").is_some() {
+        tokio::task::yield_now().await;
+    }
+    // Only the half that failed is asked again.
+    let all = s.search("radiohead").await.unwrap();
+    assert_eq!((all.artists.len(), all.albums.len()), (1, 2));
+    let paths: Vec<_> = m
+        .requests()
+        .iter()
+        .map(|r| r.url.path().to_owned())
+        .collect();
+    assert_eq!(
+        paths,
+        ["/ws/2/artist", "/ws/2/release-group", "/ws/2/release-group"]
+    );
+    let kept = s.search_kept(" Radiohead ").unwrap();
+    assert_eq!((kept.found, kept.whole, kept.reading), (all, true, false));
+}
+
+#[tokio::test]
+async fn a_search_that_is_shed_is_asked_again_after_the_named_time() {
+    let shed = || HttpResponse::new(503, "").with_header("retry-after", "1");
+    let m = Arc::new(
+        MockTransport::new()
+            .route_response("/ws/2/artist", shed())
+            .route_response("/ws/2/artist", shed())
+            .route("/ws/2/artist", 200, &artists())
+            .route("/ws/2/release-group", 200, &groups()),
+    );
+    let from = std::time::Instant::now();
+    let r = search(&m).search_text("Radiohead").await.unwrap();
+    assert_eq!((r.artists.len(), r.albums.len()), (1, 2));
+    assert!(
+        from.elapsed() >= Duration::from_secs(2),
+        "the pause is kept"
+    );
+}
+
+#[tokio::test]
+async fn the_page_of_an_album_is_there_after_a_restart() {
+    use engine_domain::music_requests::MusicCatalog;
+    let dir = tempfile::tempdir().unwrap();
+    let on = |m: &Arc<MockTransport>| search(m).with_shelf(dir.path().to_path_buf());
+    let group = json!({"id": GROUP, "title": "OK Computer"}).to_string();
+    let m = Arc::new(
+        MockTransport::new()
+            .route(&format!("/ws/2/release-group/{GROUP}"), 200, &group)
+            .route("/ws/2/release", 200, &releases()),
+    );
+    let d = on(&m).album_detail(GROUP).await.unwrap().unwrap();
+    assert_eq!(d.tracks.len(), 12);
+    let down = Arc::new(MockTransport::new());
+    assert_eq!(on(&down).album_detail(GROUP).await.unwrap(), Some(d));
+    assert!(down.requests().is_empty());
+}
+
+/// What looks like a song needs one question for songs and artists.
+#[tokio::test]
+async fn a_text_that_looks_like_a_song_asks_once_for_songs_and_their_artists() {
+    use engine_domain::music_requests::MusicCatalog;
+    let song = |n: u32, by: &str, who: u32| {
+        serde_json::json!({"id": format!("{n:08x}-1111-4111-8111-111111111111"), "title": "Nothing Else Matters",
+            "artist-credit": [{"name": by, "artist": {"name": by, "disambiguation": "a band",
+                "id": format!("{who:08x}-1111-4111-8111-111111111111")}}]})
+    };
+    let songs = serde_json::json!({"count": 3, "recordings":
+        [song(1, "Somebody", 8), song(2, "Metallica", 9), song(3, "Metallica", 9)]});
+    let m = Arc::new(
+        MockTransport::new()
+            .route("/ws/2/recording", 200, &songs.to_string())
+            .route("/ws/2/artist", 200, &artists())
+            .route("/ws/2/release-group", 200, &groups()),
+    );
+    let s = search(&m);
+    let names = |r: &[engine_domain::music_requests::MusicArtistHit]| {
+        r.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
+    };
+    let r = s.search("nothing else matters metallica").await.unwrap();
+    assert_eq!(names(&r.artists), ["Metallica", "Somebody"]);
+    assert_eq!(r.albums.len(), 2);
+    let asked = |part: &str| {
+        m.requests()
+            .iter()
+            .filter(|r| r.url.path().ends_with(part))
+            .count()
+    };
+    assert_eq!(
+        (asked("recording"), asked("artist"), asked("release-group")),
+        (1, 0, 1)
+    );
+    // A typed word that no song and nobody has: the artists are searched as well.
+    let r = s.search("nothing else matters radiohead").await.unwrap();
+    assert_eq!(names(&r.artists)[0], "Radiohead");
+    assert!(asked("artist") >= 1);
 }

@@ -23,7 +23,6 @@
   let starting = $state(false);
   let adding = $state(false);
   let collections = $state('');
-  let search = $state('');
   /** what the setup asked for; null: not known, or this server has no setup pages */
   let texts = $state<MetadataChoice | null>(null);
   const reading = $derived(starting || (view.kind === 'ready' && view.data.length > 0 && view.data.every((l) => l.scanState === 'scanning')));
@@ -39,7 +38,6 @@
     void load();
     v1.items({ kind: 'collection', recursive: true, limit: 1 }).then((p) => (collections = String(p.total)), () => undefined);
     v1.metadata().then(({ language, country }) => (texts = { language, country }), () => undefined);
-    admin.subtitles().then((s) => (search = s.configured ? t('Ein') : t('Aus')), () => undefined);
     // While something is being read the counts move: poll gently, only when the tab is visible.
     const timer = setInterval(() => {
       if (!document.hidden && some) void load(true);
@@ -99,14 +97,13 @@
     </Cells>
     {#if libraries.length}<Cells><Cell n="reload" title={reading ? t('Wird gelesen …') : t('Alle neu einlesen')} verb={t('Einlesen|Verb')} disabled={reading} onclick={() => void rescan(libraries)} /></Cells>{/if}
     {#if texts}
-      <Cells title={t('Titel und Beschreibungen')} foot={t('Eine neue Sprache kommt nach und nach: Swiftly holt die Texte im Hintergrund neu. Ein neues Land gilt nur für neue Titel. Mediatheken mit eigener Sprache bleiben, wie sie sind.')}>
+      <Cells title={t('Titel und Beschreibungen')}>
         <Choice n="globe" title={t('Sprache')} list={infoChoices('language', texts.language)} value={texts.language} change={(language) => void choose({ language })} />
         <Choice n="home" title={t('Land')} list={infoChoices('region', texts.country)} value={texts.country} change={(country) => void choose({ country })} />
       </Cells>
     {/if}
     <Cells>
       <Cell n="stack" title={t('Sammlungen')} value={collections} end="go" href={href('libraries/collections')} />
-      <Cell n="capO" title={t('Untertitel-Suche')} value={search} end="go" href={href('libraries/subtitles')} />
     </Cells>
   {/snippet}
 </Wait>

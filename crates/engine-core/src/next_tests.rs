@@ -5,7 +5,7 @@ use engine_domain::{Confidence, Id, ItemKind, ItemRow, Numbers, UserItemData};
 use super::{NextMode, Walk};
 
 /// "2x3", "1x1-2" (a double episode), "0x4" (a special), "0x2>1" (a special that airs after season 1).
-fn ep((n, name): (usize, &&str)) -> ItemRow {
+pub(crate) fn ep((n, name): (usize, &&str)) -> ItemRow {
     let (place, after) = name.split_once('>').unwrap_or((name, ""));
     let (season, no) = place.split_once('x').unwrap();
     let (no, end) = no.split_once('-').unwrap_or((no, ""));

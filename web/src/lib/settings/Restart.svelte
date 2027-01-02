@@ -5,9 +5,8 @@
   import { t } from '../i18n';
   import Btn from '../parts/Btn.svelte';
   import State from '../parts/State.svelte';
-  let { before, done }: { before: number; done: () => void } = $props();
-  /** A server that somebody has to start by hand does not come back alone. */
-  const LONG = 120_000;
+  /** `long`: after this time it is said. A server that somebody has to start by hand does not come back alone. */
+  let { before, long: LONG = 120_000, done }: { before: number; long?: number; done: () => void } = $props();
   let dlg: HTMLDialogElement;
   let long = $state(false);
   onMount(() => {

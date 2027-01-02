@@ -53,6 +53,8 @@ pub struct StubProbe {
     pub calls: Mutex<Vec<PathBuf>>,
     /// Music tags by file name.
     pub tags: Mutex<std::collections::HashMap<String, engine_domain::MusicTags>>,
+    /// How long a file is, by its name. A minute for all others.
+    pub durations: Mutex<std::collections::HashMap<String, i64>>,
 }
 
 impl StubProbe {
@@ -82,10 +84,11 @@ impl HeaderProbe for StubProbe {
             return Err(ProbeError::Corrupt);
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let long = (name.as_ref()).and_then(|n| self.durations.lock().unwrap().get(n).copied());
         let tags = name.and_then(|n| self.tags.lock().unwrap().get(&n).cloned());
         Ok(Tier1Info {
             container: "mkv".into(),
-            duration_ms: Some(60_000),
+            duration_ms: Some(long.unwrap_or(60_000)),
             bitrate: None,
             streams: Vec::new(),
             tags,

@@ -59,16 +59,17 @@ fn song(dir: &DirRef, title: &str, album: ParentRef, artist: &str) -> ItemUpsert
     n
 }
 
-struct Lib {
-    store: Store,
-    core: Core,
-    _tmp: tempfile::TempDir,
+pub(crate) struct Lib {
+    pub(crate) store: Store,
+    pub(crate) core: Core,
+    pub(crate) _tmp: tempfile::TempDir,
 }
 
 impl Lib {
-    fn new() -> Lib {
+    pub(crate) fn new() -> Lib {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(&tmp.path().join("e.db"), DbOptions::default()).unwrap();
+        store.nothing_unread();
         let core = Core::new(
             Repos::from_one(store.clone()),
             CoreConfig {
@@ -77,7 +78,8 @@ impl Lib {
                 quick_connect_enabled: false,
             },
         )
-        .with_music_affinity(Arc::new(store.clone()));
+        .with_music_affinity(Arc::new(store.clone()))
+        .with_music_sound(Arc::new(store.clone()));
         Lib {
             store,
             core,
@@ -85,7 +87,7 @@ impl Lib {
         }
     }
 
-    fn library(&self, name: &str) -> DirRef {
+    pub(crate) fn library(&self, name: &str) -> DirRef {
         let root = PathBuf::from(format!("/{name}"));
         let lib = LibraryRepo::create(
             &self.store,
@@ -109,7 +111,14 @@ impl Lib {
     }
 
     /// An artist with one album of one song. Gives the ids of the artist, the album and the song.
-    fn album(&self, dir: &DirRef, artist: &str, title: &str, year: i32, tag: &str) -> [Id; 3] {
+    pub(crate) fn album(
+        &self,
+        dir: &DirRef,
+        artist: &str,
+        title: &str,
+        year: i32,
+        tag: &str,
+    ) -> [Id; 3] {
         let mut album = node(
             dir.library,
             ItemKind::Album,
@@ -131,7 +140,7 @@ impl Lib {
         MetaRepo::apply_meta(&self.store, id, patch, 5).unwrap();
     }
 
-    fn genre(&self, id: Id, genre: &str) {
+    pub(crate) fn genre(&self, id: Id, genre: &str) {
         self.meta(
             id,
             MetaPatch {
@@ -141,7 +150,7 @@ impl Lib {
         );
     }
 
-    fn rate(&self, id: Id, rating: &str) {
+    pub(crate) fn rate(&self, id: Id, rating: &str) {
         self.meta(
             id,
             MetaPatch {
@@ -151,7 +160,7 @@ impl Lib {
         );
     }
 
-    fn person(&self, name: &str, policy: Policy) -> Session {
+    pub(crate) fn person(&self, name: &str, policy: Policy) -> Session {
         let new = NewUser {
             name: name.into(),
             password_hash: None,
@@ -188,8 +197,35 @@ impl Lib {
     }
 }
 
-fn titles(v: Vec<ItemView>) -> Vec<String> {
+pub(crate) fn titles(v: Vec<ItemView>) -> Vec<String> {
     v.into_iter().map(|v| v.row.title).collect()
+}
+
+/// LISA and LiSA are two people: a page, a song's guest and the kin of one are not the other's.
+#[test]
+fn two_artists_of_one_name_are_not_taken_for_each_other() {
+    let l = Lib::new();
+    let dir = l.library("one");
+    let lisa = l.album(&dir, "LISA", "Alter Ego", 2025, "LISA");
+    let jp = l.album(&dir, "LiSA", "LANDER", 2022, "LiSA");
+    let band = l.album(&dir, "Uru", "Duets", 2020, "Uru feat. LiSA");
+    let us = l.album(&dir, "Money", "Single", 2021, "Money feat. LISA");
+    for a in [lisa, jp, band, us] {
+        l.genre(a[2], "Pop");
+    }
+    let s = l.person("all", Policy::default());
+    assert_eq!(l.on(&s, lisa[0]), ["Single"]);
+    assert_eq!(l.on(&s, jp[0]), ["Duets"]);
+    assert_eq!(l.similar(&s, lisa[0]), ["LiSA", "Money", "Uru"]);
+
+    let named = |n: &str| {
+        let found = l.core.real_artist_named(&s, n).unwrap();
+        found.map(|v| v.row.id)
+    };
+    assert_eq!(named("LISA"), Some(lisa[0]));
+    assert_eq!(named("LiSA"), Some(jp[0]));
+    assert_eq!(named("lisa"), None, "either of them");
+    assert_eq!(named("URU"), Some(band[0]));
 }
 
 #[test]

@@ -667,7 +667,7 @@ impl<T: HttpTransport> ArrHttp<T> {
     }
 
     /// What lies in one folder of the disk the service sees; `None`: it does not tell.
-    pub(super) async fn lying(&self, folder: &str) -> Result<Option<Vec<Lying>>, ArrError> {
+    pub(crate) async fn lying(&self, folder: &str) -> Result<Option<Vec<Lying>>, ArrError> {
         let query = [
             ("path", folder),
             ("includeFiles", "true"),
@@ -684,7 +684,7 @@ impl<T: HttpTransport> ArrHttp<T> {
         Ok(v.get("files").and_then(|l| rows(l, row)))
     }
 
-    pub(super) async fn disks(&self) -> Result<Vec<DiskRow>, ArrError> {
+    pub(crate) async fn disks(&self) -> Result<Vec<DiskRow>, ArrError> {
         let v = match self.get("/diskspace", &[]).await {
             Err(ArrError::NotFound | ArrError::Http(..) | ArrError::Parse) => return Ok(Vec::new()),
             v => v?,

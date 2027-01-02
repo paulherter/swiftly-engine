@@ -83,7 +83,7 @@ async fn managed_gone(a: Authed) -> ApiError {
 async fn defaults(State(st): State<AppState>, _a: Authed) -> Json<Value> {
     Json(json!({
         "Type": "SeriesTimer",
-        "ServerId": st.core.config().server_id,
+        "ServerId": st.core.server_id(),
         "ServiceName": "Swiftly",
         "PrePaddingSeconds": 0,
         "PostPaddingSeconds": 0,
