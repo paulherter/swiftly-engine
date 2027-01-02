@@ -130,6 +130,7 @@
    "EpisodeBatch.svelte": "A part of one page.",
    "CastEditor.svelte": "A part of one page.",
    "AddToPlaylist.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
+   "AddToCollection.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "ApproveSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "DeclineSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",
    "DeleteRequestSheet.svelte": "Belongs to one job; open it where it is used, do not build a second one.",

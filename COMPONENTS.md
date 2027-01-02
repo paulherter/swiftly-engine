@@ -355,7 +355,7 @@ The first five songs of the charts with the way to all of them. Without an answe
 The tile of a title: picture, name, second line, and the marks for watched and progress. `shape` is a poster or landscape.
 
 - **Web:** `Tile` in [Tile.svelte](web/src/lib/ui/Tile.svelte)
-  - Takes: `Tile(item, shape = 'poster', sub = '', series, from = 'other', marks = true)`
+  - Takes: `Tile(item, shape = 'poster', sub = '', series, from = 'other', marks = true, picking, choose)`
   - Used: `<Tile item={i} />` in [+page.svelte](web/src/routes/+page.svelte), `+page`
 
 ### Rail
@@ -884,7 +884,7 @@ These belong to one page or one job. Do not build a second one, and do not use t
 - Web: `AppCard.svelte`. A part of the side bar and the start pages.
 - Web: `HomeWish.svelte`, `VideoWish.svelte`, `DiscoverRows.svelte`, `MusicWish.svelte`, `MusicFind.svelte`, `KeepCharts.svelte`, `Outside.svelte`, `PhotoViewer.svelte`, `EpisodeBatch.svelte`, `CastEditor.svelte`. A part of one page.
 - Web: `NoticePic.svelte`. A part of the bell.
-- Web: `AddToPlaylist.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `AskDeleteSheet.svelte`, `DeletionSheet.svelte`, `PluginSheet.svelte`, `InviteSheet.svelte`, `UpdateSheet.svelte`, `SongSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
+- Web: `AddToPlaylist.svelte`, `AddToCollection.svelte`, `ApproveSheet.svelte`, `DeclineSheet.svelte`, `DeleteRequestSheet.svelte`, `EditRequestSheet.svelte`, `FixTitle.svelte`, `ReportIssueSheet.svelte`, `RequestSheet.svelte`, `SubtitleSearch.svelte`, `DeleteSheet.svelte`, `AskDeleteSheet.svelte`, `DeletionSheet.svelte`, `PluginSheet.svelte`, `InviteSheet.svelte`, `UpdateSheet.svelte`, `SongSheet.svelte`, `MusicEditSheet.svelte`. Belongs to one job; open it where it is used, do not build a second one.
 - Web: `RequestsOff.svelte`. One answer for where asking is off or not allowed; put it in place of the page.
 - Web: `ChannelsMenu.svelte`, `EpisodesMenu.svelte`, `LookMenu.svelte`, `SettingsMenu.svelte`, `TracksMenu.svelte`. A menu of the video player.
 - Web: `path.ts`. Shortens the path of a folder for a row.
